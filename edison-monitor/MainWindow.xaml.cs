@@ -1,0 +1,1269 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Media;
+using System.Net.Http;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace EdisonMonitor;
+
+public partial class MainWindow : Window
+{
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    private readonly ObservableCollection<CharacterRowViewModel> _rows = new();
+    private readonly ObservableCollection<CharacterRowViewModel> _readinessRows = new();
+    private readonly ObservableCollection<CharacterRowViewModel> _profitRows = new();
+    private readonly ObservableCollection<SquadTraceRowViewModel> _traceRows = new();
+    private readonly ObservableCollection<AlertEventItem> _alertRows = new();
+    private readonly ObservableCollection<ChromiumTabRow> _browserTabRows = new();
+
+    private readonly Dictionary<string, CharacterRowViewModel> _rowByKey = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (bool dead, bool pk, bool stale, bool lowHp)> _prevAlertState = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> _lastSoundAt = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> _lastRescueAt = new(StringComparer.Ordinal);
+    private readonly List<SquadCmdTrace> _traces = new();
+
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(5) };
+    private readonly CancellationTokenSource _cts = new();
+
+    private ClientWebSocket? _ws;
+    private readonly SemaphoreSlim _wsSendLock = new(1, 1);
+    private readonly SemaphoreSlim _osActionLock = new(1, 1);
+
+    private List<CharacterTelemetry> _latestChars = new();
+    private MonitorSnapshot? _latestSnapshot;
+    private string _selectedKey = "";
+    private string _selectedLeaderKey = "";
+    private string _token = "";
+    private int _port = 38945;
+    private string _syncDir = "";
+    private bool _wsConnected;
+    private DispatcherTimer? _toastTimer;
+    private DispatcherTimer? _rescueTimer;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        CharGrid.ItemsSource = _rows;
+        ReadinessGrid.ItemsSource = _readinessRows;
+        ProfitGrid.ItemsSource = _profitRows;
+        TraceGrid.ItemsSource = _traceRows;
+        AlertsGrid.ItemsSource = _alertRows;
+        BrowserTabsGrid.ItemsSource = _browserTabRows;
+
+        Loaded += MainWindow_Loaded;
+        Closing += MainWindow_Closing;
+    }
+
+    private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        LoadSyncConfig();
+        _rescueTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _rescueTimer.Tick += (_, _) => _ = CheckAutoRescueFrozenTabsAsync();
+        _rescueTimer.Start();
+
+        _ = RunConnectionLoopAsync(_cts.Token);
+        _ = RunKeepalivePingLoopAsync(_cts.Token);
+    }
+
+    private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        _rescueTimer?.Stop();
+        _cts.Cancel();
+        try { _ws?.Dispose(); } catch { }
+        try { _http.Dispose(); } catch { }
+    }
+
+    private bool LoadSyncConfig()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        var parentDir = Directory.GetParent(baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.FullName ?? "";
+        var grandParentDir = string.IsNullOrEmpty(parentDir) ? "" : (Directory.GetParent(parentDir)?.FullName ?? "");
+
+        var candidates = new[]
+        {
+            Path.Combine(baseDir, "edison-local-sync"),
+            string.IsNullOrEmpty(parentDir) ? "" : Path.Combine(parentDir, "edison-local-sync"),
+            string.IsNullOrEmpty(grandParentDir) ? "" : Path.Combine(grandParentDir, "edison-local-sync"),
+            @"E:\edisonProject\edison-local-sync"
+        };
+
+        foreach (var dir in candidates)
+        {
+            if (string.IsNullOrEmpty(dir)) continue;
+            var keyFile = Path.Combine(dir, "data", "sync-key.json");
+            if (File.Exists(keyFile))
+            {
+                try
+                {
+                    var cfg = JsonSerializer.Deserialize<SyncKeyConfig>(File.ReadAllText(keyFile, Encoding.UTF8), JsonOpts);
+                    if (cfg != null && !string.IsNullOrWhiteSpace(cfg.Token))
+                    {
+                        _token = cfg.Token.Trim();
+                        _port = cfg.Port > 1024 && cfg.Port <= 65535 ? cfg.Port : 38945;
+                        _syncDir = dir;
+                        return true;
+                    }
+                }
+                catch { }
+            }
+            else if (File.Exists(Path.Combine(dir, "server.js")) && string.IsNullOrEmpty(_syncDir))
+            {
+                _syncDir = dir;
+            }
+        }
+        return false;
+    }
+
+    // =========================================================================
+    // Real-Time WebSocket & HTTP Connection Engine
+    // =========================================================================
+
+    private async Task RunConnectionLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            if (string.IsNullOrEmpty(_token))
+            {
+                LoadSyncConfig();
+                if (string.IsNullOrEmpty(_token))
+                {
+                    SetConnectionState(false, "🔴 找不到 sync-key.json（請先啟動本機同步服務）", showStartServer: true);
+                    await SafeDelay(2000, ct);
+                    continue;
+                }
+            }
+
+            ClientWebSocket? ws = null;
+            try
+            {
+                ws = new ClientWebSocket();
+                ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+                var uri = new Uri($"ws://127.0.0.1:{_port}/api/monitor/ws?tk={Uri.EscapeDataString(_token)}");
+                using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                connCts.CancelAfter(TimeSpan.FromSeconds(4));
+                await ws.ConnectAsync(uri, connCts.Token);
+
+                _ws = ws;
+                _wsConnected = true;
+                SetConnectionState(true, $"⚡ WebSocket 即時連線 (127.0.0.1:{_port})", showStartServer: false);
+
+                var buffer = new byte[16384];
+                using var ms = new MemoryStream();
+                while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+                {
+                    ms.SetLength(0);
+                    WebSocketReceiveResult result;
+                    do
+                    {
+                        result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+                        if (result.MessageType == WebSocketMessageType.Close) goto Disconnected;
+                        if (result.Count > 0) ms.Write(buffer, 0, result.Count);
+                    } while (!result.EndOfMessage);
+
+                    if (result.MessageType == WebSocketMessageType.Text && ms.Length > 0)
+                    {
+                        var json = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                        HandleIncomingMessage(json);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch { }
+
+        Disconnected:
+            _wsConnected = false;
+            if (ReferenceEquals(_ws, ws)) _ws = null;
+            try { ws?.Dispose(); } catch { }
+            if (ct.IsCancellationRequested) break;
+
+            LoadSyncConfig();
+            var httpOk = await TryHttpSnapshotAsync(ct);
+            if (!httpOk)
+                SetConnectionState(false, $"🔴 本機服務未啟動 (127.0.0.1:{_port}) — 自動重連中...", showStartServer: true);
+            else
+                SetConnectionState(false, $"🟠 HTTP 輪詢中 (127.0.0.1:{_port}) — 等待 WS 恢復...", showStartServer: false);
+
+            await SafeDelay(1500, ct);
+        }
+    }
+
+    private async Task RunKeepalivePingLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await SafeDelay(15000, ct);
+            if (_wsConnected) await SendWsJsonAsync("{\"type\":\"ping\"}", ct);
+        }
+    }
+
+    private async Task<bool> SendWsJsonAsync(string json, CancellationToken ct)
+    {
+        var ws = _ws;
+        if (ws == null || ws.State != WebSocketState.Open) return false;
+        await _wsSendLock.WaitAsync(ct);
+        try
+        {
+            if (ws.State != WebSocketState.Open) return false;
+            var bytes = Encoding.UTF8.GetBytes(json);
+            await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
+            return true;
+        }
+        catch { return false; }
+        finally { _wsSendLock.Release(); }
+    }
+
+    private async Task<bool> TryHttpSnapshotAsync(CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(_token)) return false;
+        try
+        {
+            var url = $"http://127.0.0.1:{_port}/api/monitor/snapshot?tk={Uri.EscapeDataString(_token)}";
+            using var resp = await _http.GetAsync(url, ct);
+            if (!resp.IsSuccessStatusCode) return false;
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            var snap = JsonSerializer.Deserialize<MonitorSnapshot>(json, JsonOpts);
+            if (snap != null && snap.Ok)
+            {
+                _ = Dispatcher.BeginInvoke(() => ApplySnapshot(snap));
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private async Task<MonitorControlResult?> SendServerControlAsync(
+        string action,
+        object targets,
+        bool skipPk = true,
+        int staggerMs = 400,
+        object? payload = null)
+    {
+        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+        if (string.IsNullOrEmpty(_token)) return null;
+        try
+        {
+            var url = $"http://127.0.0.1:{_port}/api/monitor/control?tk={Uri.EscapeDataString(_token)}";
+            var reqBody = JsonSerializer.Serialize(new
+            {
+                action,
+                targets,
+                skipPk,
+                staggerMs,
+                payload = payload ?? new { }
+            });
+            using var content = new StringContent(reqBody, Encoding.UTF8, "text/plain");
+            using var resp = await _http.PostAsync(url, content, _cts.Token);
+            var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
+            return JsonSerializer.Deserialize<MonitorControlResult>(txt, JsonOpts);
+        }
+        catch { return null; }
+    }
+
+    private void HandleIncomingMessage(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("type", out var tProp))
+            {
+                var t = tProp.GetString();
+                if (t == "pong") return;
+                if (t == "control-ack")
+                {
+                    var ack = JsonSerializer.Deserialize<MonitorControlAck>(json, JsonOpts);
+                    if (ack != null)
+                    {
+                        var prefix = ack.Ok ? "✅" : "⚠";
+                        var who = string.IsNullOrWhiteSpace(ack.CharName) ? ack.TabId : ack.CharName;
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            ShowToast($"{prefix} [{who}] {ack.Detail}");
+                            AddAlertEvent(ack.Ok ? "ok" : "warn", "遠端回執", who, ack.Detail);
+                        });
+                    }
+                    return;
+                }
+                if (t == "cmd-trace")
+                {
+                    var ev = JsonSerializer.Deserialize<SquadCmdTraceEvent>(json, JsonOpts);
+                    if (ev?.Trace != null)
+                        _ = Dispatcher.BeginInvoke(() => UpsertSquadTrace(ev.Trace));
+                    return;
+                }
+            }
+            var snap = JsonSerializer.Deserialize<MonitorSnapshot>(json, JsonOpts);
+            if (snap != null && (snap.Ok || snap.Characters != null))
+                _ = Dispatcher.BeginInvoke(() => ApplySnapshot(snap));
+        }
+        catch { }
+    }
+
+    private void SetConnectionState(bool connected, string message, bool showStartServer)
+    {
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            ConnText.Text = message;
+            ConnText.Foreground = connected ? Fmt.BrushOf("#34D399") : (showStartServer ? Fmt.BrushOf("#FF6B7A") : Fmt.BrushOf("#FB923C"));
+            ConnBadge.Background = connected ? Fmt.BrushOf("#11342E") : (showStartServer ? Fmt.BrushOf("#381520") : Fmt.BrushOf("#332312"));
+            StartServerBtn.Visibility = showStartServer ? Visibility.Visible : Visibility.Collapsed;
+        });
+    }
+
+    // =========================================================================
+    // Snapshot & Multi-Tab State Synchronization
+    // =========================================================================
+
+    private void ApplySnapshot(MonitorSnapshot snap)
+    {
+        _latestSnapshot = snap;
+        _latestChars = snap.Characters ?? new List<CharacterTelemetry>();
+
+        var s = snap.Summary ?? new MonitorSummary();
+        var ver = string.IsNullOrWhiteSpace(snap.ServerVersion) ? "—" : snap.ServerVersion;
+        var wsInfo = snap.ServerStats != null ? $" · WS {snap.ServerStats.WsSquadTotal}頁" : "";
+        MetaText.Text = $"腳本 {ver}{wsInfo} · 更新 {DateTime.Now:HH:mm:ss}";
+
+        // Tab 1 KPI Cards
+        KpiOnlineVal.Text = $"{s.OnlineCount} / {s.TotalCount}";
+        KpiOnlineSub.Text = $"世界內 {s.InWorldCount} · 死亡 {s.DeadCount} · 警示 {s.AlertCount}";
+        KpiGoldVal.Text = Fmt.Exact(s.TotalGold);
+        KpiGoldSub.Text = $"簡寫 {Fmt.Compact(s.TotalGold)}";
+        KpiGold10mVal.Text = $"+{s.TotalGold10m:N0}";
+        KpiGold10mSub.Text = $"預估 {Fmt.Compact(s.TotalGoldPerHour)} / 時";
+        KpiExp10mVal.Text = $"+{Fmt.Compact(s.TotalExp10m)}";
+        KpiExp10mSub.Text = $"10分擊殺 {s.TotalKills10m:N0} 隻";
+        KpiAutoVal.Text = $"AUTO {s.AutoTotalCount}";
+        KpiAutoSub.Text = $"遊戲 {s.AutoGameCount} · 修改器 {s.AutoEdisonCount} · PK {s.PkCount}";
+
+        var autoCnt = _latestChars.Count(c => c.EdisonAutoOn || c.GameAutoOn);
+        var pkCnt = _latestChars.Count(c => c.PkEnabled);
+        var alertCnt = _latestChars.Count(c =>
+            c.Dead || c.Reconnecting || c.Stale ||
+            (c.HpPct.HasValue && c.HpPct.Value < 35) ||
+            c.WeightWarn == "over" || c.WeightWarn == "no-attack");
+        FilterAll.Content = $"全部 ({_latestChars.Count})";
+        FilterAuto.Content = $"掛機中 ({autoCnt})";
+        FilterPk.Content = $"PK 中 ({pkCnt})";
+        FilterAlert.Content = $"異常警示 ({alertCnt})";
+
+        // Alert transition detection (Death / PK / Low HP / Stale)
+        DetectAndRecordStateAlerts(_latestChars);
+
+        // Sync Tab 1 Grid + Shared ViewModels
+        RefreshGridView();
+
+        // Sync Tab 2: Leader Channel Selector, Readiness Matrix, & Command Traces
+        RefreshLeaderDeckAndReadiness();
+        if (snap.SquadTraces != null)
+        {
+            _traces.Clear();
+            _traces.AddRange(snap.SquadTraces);
+            RebuildTraceGrid();
+        }
+
+        // Sync Tab 4: Profit Leaderboard
+        RefreshProfitLeaderboard(s.TotalGold10m);
+
+        // Sync Tab 5: Server Diagnostics
+        RefreshDiagnosticsTab(snap);
+    }
+
+    private void DetectAndRecordStateAlerts(List<CharacterTelemetry> chars)
+    {
+        foreach (var c in chars)
+        {
+            var key = string.IsNullOrEmpty(c.CharKey) ? c.TabId : c.CharKey;
+            var lowHp = c.HpPct.HasValue && c.HpPct.Value < 30 && !c.Dead;
+            var cur = (c.Dead, c.PkEnabled, c.Stale, lowHp);
+            if (_prevAlertState.TryGetValue(key, out var prev))
+            {
+                if (cur.Dead && !prev.dead)
+                {
+                    AddAlertEvent("danger", "角色死亡", c.CharName, $"在 {c.MapName} 陣亡！");
+                    MaybePlayAlertSound("death", key);
+                }
+                if (cur.PkEnabled && !prev.pk)
+                {
+                    AddAlertEvent("danger", "PK 開戰", c.CharName, string.IsNullOrWhiteSpace(c.PkTargetName) ? "進入 PK 戰鬥" : $"鎖定目標：{c.PkTargetName}");
+                    MaybePlayAlertSound("pk", key);
+                }
+                else if (!cur.PkEnabled && prev.pk)
+                {
+                    AddAlertEvent("info", "PK 結束", c.CharName, "已離開 PK 戰鬥狀態");
+                }
+                if (cur.lowHp && !prev.lowHp)
+                {
+                    AddAlertEvent("warn", "低血警示", c.CharName, $"血量偏低：{c.HpPct}% ({c.Hp}/{c.MaxHp})");
+                    MaybePlayAlertSound("lowhp", key);
+                }
+                if (cur.Stale && !prev.stale)
+                {
+                    AddAlertEvent("warn", "訊號中斷", c.CharName, $"分頁無回應超過 {Math.Round(c.AgeMs / 1000.0)} 秒");
+                    MaybePlayAlertSound("stale", key);
+                }
+            }
+            _prevAlertState[key] = cur;
+        }
+    }
+
+    private void MaybePlayAlertSound(string kind, string charKey)
+    {
+        if (SoundAlertToggle.IsChecked != true) return;
+        var allowed = kind switch
+        {
+            "death" => AlertSoundDeath.IsChecked == true,
+            "pk" => AlertSoundPk.IsChecked == true,
+            "lowhp" => AlertSoundLowHp.IsChecked == true,
+            "stale" => AlertSoundStale.IsChecked == true,
+            _ => false
+        };
+        if (!allowed) return;
+        var coolKey = kind + ":" + charKey;
+        var now = DateTime.UtcNow;
+        if (_lastSoundAt.TryGetValue(coolKey, out var last) && (now - last).TotalSeconds < 15) return;
+        _lastSoundAt[coolKey] = now;
+        try
+        {
+            if (kind == "death") SystemSounds.Hand.Play();
+            else SystemSounds.Exclamation.Play();
+        }
+        catch { }
+    }
+
+    private void AddAlertEvent(string level, string category, string charName, string message)
+    {
+        var (icon, brush) = level switch
+        {
+            "danger" => ("🚨", Fmt.BrushOf("#FF5D6C")),
+            "warn" => ("⚠", Fmt.BrushOf("#FB923C")),
+            "ok" => ("✅", Fmt.BrushOf("#34D399")),
+            _ => ("ℹ", Fmt.BrushOf("#38BDF8"))
+        };
+        _alertRows.Insert(0, new AlertEventItem
+        {
+            TimeText = DateTime.Now.ToString("HH:mm:ss"),
+            LevelIcon = icon,
+            LevelBrush = brush,
+            Category = category,
+            CharName = string.IsNullOrWhiteSpace(charName) ? "系統" : charName,
+            Message = message
+        });
+        while (_alertRows.Count > 250) _alertRows.RemoveAt(_alertRows.Count - 1);
+    }
+
+    private void UpsertSquadTrace(SquadCmdTrace tr)
+    {
+        var idx = _traces.FindIndex(x => x.CmdId == tr.CmdId);
+        if (idx >= 0) _traces[idx] = tr;
+        else _traces.Insert(0, tr);
+        while (_traces.Count > 50) _traces.RemoveAt(_traces.Count - 1);
+        RebuildTraceGrid();
+
+        // Log rejected leader commands directly into Alert Feed so user notices immediately!
+        if (tr.Responses != null)
+        {
+            foreach (var r in tr.Responses.Where(x => x.Status == "rejected"))
+                AddAlertEvent("warn", "指令拒收", r.CharName, $"拒收 {Fmt.CmdLabel(tr.Cmd)} → {r.Reason}：{r.Detail}");
+        }
+    }
+
+    private void RebuildTraceGrid()
+    {
+        _traceRows.Clear();
+        foreach (var t in _traces) _traceRows.Add(new SquadTraceRowViewModel(t));
+        TraceCountText.Text = $"共 {_traceRows.Count} 筆指令追蹤";
+    }
+
+    private void RefreshLeaderDeckAndReadiness()
+    {
+        // Populate LeaderChannelCombo
+        var leaders = _latestChars
+            .Where(c => c.SquadRole == "leader")
+            .OrderBy(c => c.Server, StringComparer.Ordinal)
+            .ThenBy(c => c.SquadChannel)
+            .Select(c => new LeaderChannelOption
+            {
+                Key = $"{c.Server}:{c.SquadChannel}:{c.TabId}",
+                Server = c.Server,
+                Channel = c.SquadChannel,
+                LeaderTabId = c.TabId,
+                LeaderName = c.CharName,
+                LeaderCapable = c.ControlCapable,
+                Display = $"[{c.Server.ToUpperInvariant()} Ch{c.SquadChannel}] 👑 {c.CharName} ({(c.ControlCapable ? "⚡可遙控" : "🖥舊版")})"
+            })
+            .ToList();
+
+        var curItems = LeaderChannelCombo.Items.OfType<LeaderChannelOption>().ToList();
+        var same = curItems.Count == leaders.Count && !curItems.Zip(leaders).Any(p => p.First.Display != p.Second.Display);
+        if (!same)
+        {
+            LeaderChannelCombo.ItemsSource = leaders;
+            var match = leaders.FirstOrDefault(x => x.Key == _selectedLeaderKey) ?? leaders.FirstOrDefault();
+            if (match != null)
+            {
+                LeaderChannelCombo.SelectedItem = match;
+                _selectedLeaderKey = match.Key;
+            }
+        }
+
+        // Update Readiness Matrix
+        _readinessRows.Clear();
+        int okReady = 0, blocked = 0;
+        foreach (var c in _latestChars)
+        {
+            var key = string.IsNullOrEmpty(c.CharKey) ? c.TabId : c.CharKey;
+            if (_rowByKey.TryGetValue(key, out var vm))
+            {
+                _readinessRows.Add(vm);
+                if (vm.SquadBlockerText.StartsWith("⛔")) blocked++;
+                else if (vm.SquadBlockerText.StartsWith("✅") || vm.SquadBlockerText.StartsWith("👑")) okReady++;
+            }
+        }
+        ReadinessSummaryText.Text = $"正常就緒 {okReady} 隻 · 存在阻斷/舊版 {blocked} 隻";
+    }
+
+    private void RefreshProfitLeaderboard(long totalGold10m)
+    {
+        var ranked = _rowByKey.Values
+            .OrderByDescending(v => v.Raw.Gold10m)
+            .ThenByDescending(v => v.Raw.Exp10m)
+            .ThenBy(v => v.CharName, StringComparer.Ordinal)
+            .ToList();
+
+        var denom = totalGold10m > 0 ? totalGold10m : Math.Max(1L, ranked.FirstOrDefault()?.Raw.Gold10m ?? 1L);
+        _profitRows.Clear();
+        for (var i = 0; i < ranked.Count; i++)
+        {
+            ranked[i].RankIndex = i + 1;
+            ranked[i].Gold10mSharePct = totalGold10m > 0 ? Math.Min(100.0, 100.0 * ranked[i].Raw.Gold10m / denom) : 0;
+            ranked[i].RefreshRankBindings();
+            _profitRows.Add(ranked[i]);
+        }
+    }
+
+    private void RefreshDiagnosticsTab(MonitorSnapshot snap)
+    {
+        DiagEndpointVal.Text = $"127.0.0.1:{_port}";
+        var ver = string.IsNullOrWhiteSpace(snap.ServerVersion) ? "—" : snap.ServerVersion;
+        DiagVerVal.Text = ver;
+        if (snap.ServerStats != null)
+        {
+            var st = snap.ServerStats;
+            var ts = TimeSpan.FromSeconds(st.UptimeSec);
+            DiagUptimeSub.Text = $"運行時間：{(int)ts.TotalHours}時 {ts.Minutes}分 {ts.Seconds}秒";
+            DiagWsVal.Text = $"{st.WsSquadTotal} 遊戲 / {st.WsMonitorTotal} 監控";
+            DiagChanSub.Text = $"活躍組隊頻道：{st.ChannelCount}";
+            DiagProfVal.Text = $"{st.ProfileCount} 組";
+            DiagRevSub.Text = $"同步修訂版：rev #{st.Rev}";
+        }
+
+        var outdated = _latestChars.Where(c => c.BasicOnly || !c.ControlCapable || (!string.IsNullOrEmpty(snap.ServerVersion) && c.Ver != snap.ServerVersion)).ToList();
+        var upToDate = _latestChars.Count - outdated.Count;
+        DiagVerParitySub.Text = _latestChars.Count > 0 ? $"最新一致：{upToDate}/{_latestChars.Count} 隻" : "尚無連線角色";
+        if (outdated.Count == 0)
+        {
+            DiagOutdatedDetail.Text = _latestChars.Count > 0
+                ? $"✅ 全部 {_latestChars.Count} 隻連線角色皆已運行最新版 {ver}，支援 100% 背景遙控與指令追蹤！"
+                : "尚無連線中的遊戲分頁。";
+            DiagOutdatedDetail.Foreground = Fmt.BrushOf("#34D399");
+        }
+        else
+        {
+            var names = string.Join("、", outdated.Select(c => $"{c.CharName}({Fmt.ShortVer(c.Ver)})"));
+            DiagOutdatedDetail.Text = $"⚠ 偵測到 {outdated.Count} 隻舊版分頁尚未更新至 {ver}：{names}";
+            DiagOutdatedDetail.Foreground = Fmt.BrushOf("#FB923C");
+        }
+    }
+
+    private void RefreshGridView()
+    {
+        var query = (SearchBox.Text ?? "").Trim();
+        var filtered = new List<CharacterTelemetry>(_latestChars.Count);
+
+        foreach (var c in _latestChars)
+        {
+            if (FilterAuto.IsChecked == true && !(c.EdisonAutoOn || c.GameAutoOn)) continue;
+            if (FilterPk.IsChecked == true && !c.PkEnabled) continue;
+            if (FilterAlert.IsChecked == true)
+            {
+                var isAlert = c.Dead || c.Reconnecting || c.Stale ||
+                              (c.HpPct.HasValue && c.HpPct.Value < 35) ||
+                              c.WeightWarn == "over" || c.WeightWarn == "no-attack";
+                if (!isAlert) continue;
+            }
+            if (!string.IsNullOrEmpty(query))
+            {
+                var hit = ContainsCI(c.CharName, query) || ContainsCI(c.ClassName, query) || ContainsCI(c.MapName, query) ||
+                          ContainsCI(c.Server, query) || ContainsCI(c.ProfileName, query) || ContainsCI($"Ch{c.SquadChannel}", query) ||
+                          ContainsCI(c.StateSummary, query) || ContainsCI(c.AutoMessage, query);
+                if (!hit) continue;
+            }
+            filtered.Add(c);
+        }
+
+        var sorted = SortCombo.SelectedIndex switch
+        {
+            1 => filtered.OrderByDescending(c => c.Gold10m).ThenBy(c => c.CharName, StringComparer.Ordinal).ToList(),
+            2 => filtered.OrderByDescending(c => c.Gold ?? -1).ThenBy(c => c.CharName, StringComparer.Ordinal).ToList(),
+            3 => filtered.OrderByDescending(c => c.Exp10m).ThenBy(c => c.CharName, StringComparer.Ordinal).ToList(),
+            4 => filtered.OrderByDescending(c => c.Level).ThenByDescending(c => c.ExpPct ?? -1).ToList(),
+            5 => filtered.OrderBy(c => c.HpPct ?? 999).ThenBy(c => c.CharName, StringComparer.Ordinal).ToList(),
+            _ => filtered
+        };
+
+        var desiredOrder = new List<CharacterRowViewModel>(sorted.Count);
+        var activeKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in sorted)
+        {
+            var key = string.IsNullOrEmpty(item.CharKey) ? item.TabId : item.CharKey;
+            activeKeys.Add(key);
+            if (_rowByKey.TryGetValue(key, out var existing))
+            {
+                existing.Apply(item);
+                desiredOrder.Add(existing);
+            }
+            else
+            {
+                var vm = new CharacterRowViewModel(item);
+                _rowByKey[key] = vm;
+                desiredOrder.Add(vm);
+            }
+        }
+
+        // Also ensure all _latestChars exist in _rowByKey even if filtered out in Tab 1 (for Tab 2 & Tab 4!)
+        foreach (var item in _latestChars)
+        {
+            var key = string.IsNullOrEmpty(item.CharKey) ? item.TabId : item.CharKey;
+            if (!_rowByKey.ContainsKey(key)) _rowByKey[key] = new CharacterRowViewModel(item);
+            else if (!activeKeys.Contains(key)) _rowByKey[key].Apply(item);
+        }
+
+        for (var i = _rows.Count - 1; i >= 0; i--)
+            if (!activeKeys.Contains(_rows[i].Key)) _rows.RemoveAt(i);
+
+        var allLiveKeys = new HashSet<string>(_latestChars.Select(c => string.IsNullOrEmpty(c.CharKey) ? c.TabId : c.CharKey), StringComparer.Ordinal);
+        foreach (var staleKey in _rowByKey.Keys.Where(k => !allLiveKeys.Contains(k)).ToList())
+            _rowByKey.Remove(staleKey);
+
+        for (var targetIdx = 0; targetIdx < desiredOrder.Count; targetIdx++)
+        {
+            var vm = desiredOrder[targetIdx];
+            var curIdx = _rows.IndexOf(vm);
+            if (curIdx < 0) _rows.Insert(targetIdx, vm);
+            else if (curIdx != targetIdx) _rows.Move(curIdx, targetIdx);
+        }
+
+        if (!string.IsNullOrEmpty(_selectedKey) && _rowByKey.TryGetValue(_selectedKey, out var selVm) && _rows.Contains(selVm))
+        {
+            if (!ReferenceEquals(CharGrid.SelectedItem, selVm)) CharGrid.SelectedItem = selVm;
+            UpdateDetailDrawer(selVm);
+        }
+        else if (CharGrid.SelectedItem is CharacterRowViewModel curSel) UpdateDetailDrawer(curSel);
+        else UpdateDetailDrawer(null);
+
+        EmptyOverlay.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_rows.Count == 0 && _latestChars.Count > 0)
+        {
+            EmptyTitle.Text = "沒有符合篩選條件的角色";
+            EmptyHint.Text = "請清除搜尋關鍵字或切換上方篩選分頁。";
+        }
+        else if (_rows.Count == 0)
+        {
+            EmptyTitle.Text = "目前尚無連線中的角色回報";
+            EmptyHint.Text = "開啟遊戲分頁後將自動回報；舊版分頁可直接按上方「🖥 強刷 Chromium」一次升級。";
+        }
+    }
+
+    private void UpdateDetailDrawer(CharacterRowViewModel? vm)
+    {
+        if (vm == null)
+        {
+            DetailLine1Text.Text = "點選角色可操作單獨 F5／遠端開關 AUTO／回城；雙擊角色列可直接切換到對應 Chromium 分頁。";
+            DetailLine2Text.Text = "";
+            DetailLine3Text.Text = "";
+            SelActionPanel.IsEnabled = false;
+            SelActionPanel.Opacity = 0.45;
+            return;
+        }
+        DetailLine1Text.Text = vm.DetailLine1;
+        DetailLine2Text.Text = vm.DetailLine2;
+        DetailLine3Text.Text = vm.DetailLine3;
+        SelActionPanel.IsEnabled = true;
+        SelActionPanel.Opacity = 1.0;
+    }
+
+    private CharacterRowViewModel? GetSelectedRow() =>
+        CharGrid.SelectedItem as CharacterRowViewModel
+        ?? (!string.IsNullOrEmpty(_selectedKey) && _rowByKey.TryGetValue(_selectedKey, out var vm) ? vm : null);
+
+    private static bool ContainsCI(string? src, string query) =>
+        !string.IsNullOrEmpty(src) && src.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    private void ShowToast(string msg, double seconds = 4.5)
+    {
+        ToastText.Text = msg;
+        _toastTimer?.Stop();
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+        _toastTimer.Tick += (_, _) => _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    private static async Task SafeDelay(int ms, CancellationToken ct)
+    {
+        try { await Task.Delay(ms, ct); } catch (OperationCanceledException) { }
+    }
+
+    // =========================================================================
+    // Auto-Rescue Frozen Tabs (>60s Stale)
+    // =========================================================================
+
+    private async Task CheckAutoRescueFrozenTabsAsync()
+    {
+        if (AutoRescueToggle.IsChecked != true || _latestChars.Count == 0) return;
+        var nowUtc = DateTime.UtcNow;
+        foreach (var c in _latestChars.Where(c => c.Stale && c.AgeMs >= 60_000 && !string.IsNullOrWhiteSpace(c.CharName)))
+        {
+            var key = string.IsNullOrEmpty(c.CharKey) ? c.TabId : c.CharKey;
+            if (_lastRescueAt.TryGetValue(key, out var lastAt) && (nowUtc - lastAt).TotalSeconds < 180) continue;
+            if (SkipPkToggle.IsChecked == true && c.PkEnabled) continue;
+
+            _lastRescueAt[key] = nowUtc;
+            var msg = $"訊號中斷 {Math.Round(c.AgeMs / 1000.0)}s，自動嘗試 F5 救援";
+            ShowToast($"🚑 [{c.CharName}] {msg}...", 5);
+            AddAlertEvent("warn", "自動救援", c.CharName, msg);
+
+            if (!await _osActionLock.WaitAsync(0)) return;
+            try
+            {
+                var osRes = await ChromiumController.ReloadSingleGameTabAsync(c.CharName, c.TabTitle, c.Server, _cts.Token);
+                ShowToast(osRes.Ok ? $"🚑 已自動 F5 救援「{c.CharName}」({osRes.Via})" : osRes.Message, 5);
+                AddAlertEvent(osRes.Ok ? "ok" : "warn", "自動救援", c.CharName, osRes.Message);
+            }
+            finally { _osActionLock.Release(); }
+            break;
+        }
+    }
+
+    // =========================================================================
+    // Tab 1 & Global Remote Control Handlers
+    // =========================================================================
+
+    private async void ReloadAllBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var skipPk = SkipPkToggle.IsChecked == true;
+        ShowToast("🔄 正在派發全體錯峰 F5 指令...");
+        var res = await SendServerControlAsync("reload", "all", skipPk, staggerMs: 400);
+        if (res == null || !res.Ok)
+        {
+            await RunOsForceReloadAllAsync(skipPk, quietStart: false);
+            return;
+        }
+
+        var parts = new List<string>();
+        var alreadyDispatchedNames = new List<string>();
+        if (res.DispatchedCount > 0)
+        {
+            parts.Add($"背景 WS/HTTP 送出 {res.DispatchedCount} 隻");
+            if (res.NeedsOsFallback != null)
+            {
+                var fbIds = new HashSet<string>(res.NeedsOsFallback.Select(x => x.TabId), StringComparer.Ordinal);
+                alreadyDispatchedNames.AddRange(_latestChars.Where(c => !fbIds.Contains(c.TabId) && !string.IsNullOrWhiteSpace(c.CharName)).Select(c => c.CharName));
+            }
+        }
+        if (res.SkippedPkCount > 0) parts.Add($"跳過 PK {res.SkippedPkCount} 隻");
+
+        if (res.FallbackCount > 0 || res.TotalMatched == 0)
+        {
+            var osRes = await RunOsForceReloadAllAsync(skipPk, quietStart: true, extraSkipNames: alreadyDispatchedNames);
+            if (osRes.Ok) parts.Add($"{osRes.Via} 補刷 {osRes.ReloadedCount} 頁");
+            else if (res.DispatchedCount == 0) parts.Add(osRes.Message);
+            else parts.Add($"另有 {res.FallbackCount} 隻舊版：{osRes.Message}");
+        }
+        var summary = "🔄 " + (parts.Count > 0 ? string.Join(" · ", parts) : "無可重整分頁");
+        ShowToast(summary, 5.5);
+        AddAlertEvent("info", "全體 F5", "全隊", summary);
+    }
+
+    private async void ForceUiaReloadBtn_Click(object sender, RoutedEventArgs e) =>
+        await RunOsForceReloadAllAsync(SkipPkToggle.IsChecked == true, quietStart: false);
+
+    private async Task<OsControlResult> RunOsForceReloadAllAsync(bool skipPk, bool quietStart = false, IEnumerable<string>? extraSkipNames = null)
+    {
+        if (!await _osActionLock.WaitAsync(0))
+        {
+            var busy = new OsControlResult { Ok = false, Message = "⏳ Chromium 分頁控制執行中，請稍候..." };
+            if (!quietStart) ShowToast(busy.Message);
+            return busy;
+        }
+        try
+        {
+            if (!quietStart) ShowToast("🖥 正在掃描 Chrome / Chromium 遊戲分頁並執行重整...", 5);
+            var knownNames = _latestChars.Select(c => c.CharName).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
+            var skipNames = skipPk
+                ? _latestChars.Where(c => c.PkEnabled).Select(c => c.CharName).Where(n => !string.IsNullOrWhiteSpace(n)).ToList()
+                : new List<string>();
+            if (extraSkipNames != null) skipNames.AddRange(extraSkipNames);
+            var osRes = await ChromiumController.ReloadAllGameTabsAsync(knownNames, skipNames, staggerMs: 350, _cts.Token);
+            if (!quietStart) ShowToast(osRes.Message, 6.0);
+            AddAlertEvent(osRes.Ok ? "ok" : "warn", "強刷瀏覽器", "Chromium", osRes.Message);
+            return osRes;
+        }
+        finally { _osActionLock.Release(); }
+    }
+
+    private async void CharRow_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is DataGridRow row && row.Item is CharacterRowViewModel vm)
+            await FocusCharacterTabAsync(vm);
+    }
+
+    private async void RowFocusTab_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow();
+        if (vm != null) await FocusCharacterTabAsync(vm);
+    }
+
+    private async Task FocusCharacterTabAsync(CharacterRowViewModel vm)
+    {
+        if (!await _osActionLock.WaitAsync(0)) { ShowToast("⏳ 分頁操作進行中，請稍候..."); return; }
+        try
+        {
+            ShowToast($"👁 正在搜尋「{vm.CharName}」的 Chromium 分頁...");
+            var r = await ChromiumController.FocusGameTabAsync(vm.Raw.CharName, vm.Raw.TabTitle, vm.Raw.Server, _cts.Token);
+            ShowToast(r.Message, 4.5);
+        }
+        finally { _osActionLock.Release(); }
+    }
+
+    private async Task ReloadSingleCharacterAsync(CharacterRowViewModel vm)
+    {
+        var c = vm.Raw;
+        ShowToast($"🔄 正在重整「{c.CharName}」...");
+        var res = await SendServerControlAsync("reload", new[] { c.TabId }, skipPk: false, staggerMs: 0);
+        if (res != null && res.Ok && res.DispatchedCount > 0)
+        {
+            ShowToast($"🔄 已背景送出「{c.CharName}」F5 重整指令！");
+            return;
+        }
+        if (!await _osActionLock.WaitAsync(0)) return;
+        try
+        {
+            var osRes = await ChromiumController.ReloadSingleGameTabAsync(c.CharName, c.TabTitle, c.Server, _cts.Token);
+            ShowToast(osRes.Message, 5);
+        }
+        finally { _osActionLock.Release(); }
+    }
+
+    private async void RowReload_Click(object sender, RoutedEventArgs e) { var vm = GetSelectedRow(); if (vm != null) await ReloadSingleCharacterAsync(vm); }
+
+    private async void RowToggleGameAuto_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "切換遊戲 AUTO", await SendServerControlAsync("game-auto", new[] { vm.Raw.TabId }, false, 0, new { on = "toggle" }));
+    }
+
+    private async void RowToggleEdisonAuto_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "切換修改器 AUTO", await SendServerControlAsync("edison-auto", new[] { vm.Raw.TabId }, false, 0, new { on = "toggle" }));
+    }
+
+    private async void RowTownRecall_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "緊急回城", await SendServerControlAsync("town-recall", new[] { vm.Raw.TabId }, false, 0));
+    }
+
+    private async void RowToggleDuty_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "切換組隊執勤", await SendServerControlAsync("squad-duty", new[] { vm.Raw.TabId }, false, 0, new { on = "toggle" }));
+    }
+
+    private async void RowSquadHeal_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "重置卡點狀態", await SendServerControlAsync("squad-heal", new[] { vm.Raw.TabId }, false, 0));
+    }
+
+    private void ReportSingleControlResult(string charName, string label, MonitorControlResult? res)
+    {
+        if (res == null || !res.Ok) ShowToast($"⚠ [{charName}] {label}失敗：本機服務未連線");
+        else if (res.DispatchedCount > 0) ShowToast($"⚡ 已向「{charName}」送出【{label}】指令");
+        else ShowToast($"⚠ 「{charName}」尚未升級 7.0.165（請先按「🖥 強刷 Chromium」升級）", 5);
+    }
+
+    // =========================================================================
+    // Tab 2: Leader Command Deck & Squad Readiness Debugger Handlers
+    // =========================================================================
+
+    private async void LeaderCmd_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string cmd) return;
+        var opt = LeaderChannelCombo.SelectedItem as LeaderChannelOption;
+        if (opt == null)
+        {
+            ShowToast("⚠ 目前沒有連線中的「👑 隊長」角色可發號施令！");
+            return;
+        }
+        _selectedLeaderKey = opt.Key;
+        var lbl = Fmt.CmdLabel(cmd);
+        ShowToast($"👑 正在透過隊長「{opt.LeaderName}」下達【{lbl}】...");
+        var res = await SendServerControlAsync("squad-leader-cmd", new[] { opt.LeaderTabId }, false, 0, new { cmd });
+        if (res != null && res.Ok && res.DispatchedCount > 0)
+        {
+            ShowToast($"👑 已送出隊長指令【{lbl}】，請查看下方流水帳追蹤每位隊員回執！");
+            AddAlertEvent("info", "隊長指令", opt.LeaderName, $"下達 {lbl}");
+        }
+        else
+        {
+            ShowToast($"⚠ 隊長「{opt.LeaderName}」尚未升級 7.0.165（請先按「🖥 強刷 Chromium」升級後即可從控制台下令！）", 5.5);
+        }
+    }
+
+    private async void SquadPingAll_Click(object sender, RoutedEventArgs e)
+    {
+        var sentAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var res = await SendServerControlAsync("squad-ping", "all", false, 0, new { sentAt });
+        if (res == null || !res.Ok) ShowToast("⚠ 無法連線本機服務");
+        else ShowToast($"📡 已對 {res.DispatchedCount} 隻已升級角色送出延遲壓測 Ping（另有 {res.FallbackCount} 隻舊版）", 5);
+    }
+
+    private async void SquadDutyAllOn_Click(object sender, RoutedEventArgs e) =>
+        await RunBulkActionAsync("squad-duty", "全體開啟組隊執勤", new { on = true });
+
+    private async void SquadHealAll_Click(object sender, RoutedEventArgs e) =>
+        await RunBulkActionAsync("squad-heal", "重置全隊卡住的跟隨／傳送狀態", new { });
+
+    private async void SquadFixLeaderNameAll_Click(object sender, RoutedEventArgs e) =>
+        await RunBulkActionAsync("squad-fix-leader-name", "清空隊員隊長名限制 & 解鎖跟隨開關", new { leaderName = "", clearOnlyChecked = true, enableFollowAll = true });
+
+    private CharacterRowViewModel? GetSelectedReadinessRow() => ReadinessGrid.SelectedItem as CharacterRowViewModel;
+
+    private async void ReadinessFocus_Click(object sender, RoutedEventArgs e) { var vm = GetSelectedReadinessRow(); if (vm != null) await FocusCharacterTabAsync(vm); }
+    private async void ReadinessReload_Click(object sender, RoutedEventArgs e) { var vm = GetSelectedReadinessRow(); if (vm != null) await ReloadSingleCharacterAsync(vm); }
+    private async void ReadinessDutyOn_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedReadinessRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "強制開啟執勤", await SendServerControlAsync("squad-duty", new[] { vm.Raw.TabId }, false, 0, new { on = true }));
+    }
+    private async void ReadinessHeal_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedReadinessRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "重置跟隨暫存", await SendServerControlAsync("squad-heal", new[] { vm.Raw.TabId }, false, 0));
+    }
+    private async void ReadinessFixLeader_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedReadinessRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "解鎖隊長名與跟隨開關", await SendServerControlAsync("squad-fix-leader-name", new[] { vm.Raw.TabId }, false, 0, new { leaderName = "", clearOnlyChecked = true, enableFollowAll = true }));
+    }
+
+    // =========================================================================
+    // Tab 3: Chromium Browser & Tab Inspector Handlers
+    // =========================================================================
+
+    private async void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        if (ReferenceEquals(e.Source, MainTabs) && MainTabs.SelectedIndex == 2 && _browserTabRows.Count == 0)
+            await ScanChromiumTabsAsync();
+    }
+
+    private async void ScanTabsBtn_Click(object sender, RoutedEventArgs e) => await ScanChromiumTabsAsync();
+
+    private async Task ScanChromiumTabsAsync()
+    {
+        if (!await _osActionLock.WaitAsync(0)) { ShowToast("⏳ 分頁掃描進行中..."); return; }
+        try
+        {
+            TabScanSummaryText.Text = "🔍 正在掃描所有 Chrome / Chromium 視窗與 CDP 埠...";
+            var known = _latestChars.Select(c => c.CharName).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
+            var list = await ChromiumController.InspectAllChromiumTabsAsync(known, _cts.Token);
+            _browserTabRows.Clear();
+            foreach (var r in list) _browserTabRows.Add(r);
+            var cdpCnt = list.Count(x => x.Via == "CDP");
+            var gameCnt = list.Count(x => x.IsGameTab);
+            TabScanSummaryText.Text = $"共掃描 {list.Count} 個分頁 · 遊戲分頁 {gameCnt} 個 · CDP {cdpCnt} 個";
+            ShowToast($"🔍 掃描完成：發現 {list.Count} 個開啟分頁（其中 {gameCnt} 個為遊戲分頁）");
+        }
+        finally { _osActionLock.Release(); }
+    }
+
+    private void SelectGameTabsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var r in _browserTabRows) r.IsSelected = r.IsGameTab;
+    }
+
+    private void UnselectAllTabsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var r in _browserTabRows) r.IsSelected = false;
+    }
+
+    private async void ReloadCheckedTabsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var picked = _browserTabRows.Where(r => r.IsSelected).ToList();
+        if (picked.Count == 0) { ShowToast("⚠ 請先勾選至少 1 個分頁"); return; }
+        if (!await _osActionLock.WaitAsync(0)) { ShowToast("⏳ 操作進行中，請稍候..."); return; }
+        try
+        {
+            ShowToast($"🔄 正在重整已勾選的 {picked.Count} 個分頁...");
+            var res = await ChromiumController.ReloadInspectorTabsAsync(picked, staggerMs: 350, _cts.Token);
+            ShowToast(res.Message, 5);
+        }
+        finally { _osActionLock.Release(); }
+    }
+
+    private async void FocusSelectedInspectorTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (BrowserTabsGrid.SelectedItem is not ChromiumTabRow row) { ShowToast("⚠ 請先點選一個分頁列"); return; }
+        if (!await _osActionLock.WaitAsync(0)) return;
+        try
+        {
+            var res = await ChromiumController.FocusInspectorTabAsync(row, _cts.Token);
+            ShowToast(res.Message);
+        }
+        finally { _osActionLock.Release(); }
+    }
+
+    private void CopyCdpFlagBtn_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Clipboard.SetText("--remote-debugging-port=9222");
+            ShowToast("📋 已複製 --remote-debugging-port=9222");
+        }
+        catch { }
+    }
+
+    // =========================================================================
+    // Tab 4 & 5: Bulk Actions, Diagnostics Bundle, Reports & Exports
+    // =========================================================================
+
+    private void BulkControlBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (BulkControlBtn.ContextMenu != null)
+        {
+            BulkControlBtn.ContextMenu.PlacementTarget = BulkControlBtn;
+            BulkControlBtn.ContextMenu.IsOpen = true;
+        }
+    }
+
+    private async void BulkReloadOutdated_Click(object sender, RoutedEventArgs e)
+    {
+        var skipPk = SkipPkToggle.IsChecked == true;
+        var res = await SendServerControlAsync("reload", "outdated", skipPk, staggerMs: 400);
+        if (res != null && res.Ok && res.DispatchedCount > 0 && res.FallbackCount == 0)
+        {
+            ShowToast($"🔄 已背景重整 {res.DispatchedCount} 個舊版分頁");
+            return;
+        }
+        if (res != null && res.TotalMatched == 0) { ShowToast("✅ 所有連線角色皆已是最新版本！"); return; }
+        await RunOsForceReloadAllAsync(skipPk, quietStart: false);
+    }
+
+    private async void BulkGameAutoOn_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("game-auto", "全體開啟遊戲 AUTO", new { on = true });
+    private async void BulkGameAutoOff_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("game-auto", "全體關閉遊戲 AUTO", new { on = false });
+    private async void BulkEdisonAutoOn_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("edison-auto", "全體開啟修改器 AUTO", new { on = true });
+    private async void BulkEdisonAutoOff_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("edison-auto", "全體關閉修改器 AUTO", new { on = false });
+    private async void BulkTownRecall_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("town-recall", "全體緊急回城", new { });
+
+    private async Task RunBulkActionAsync(string action, string label, object payload)
+    {
+        var res = await SendServerControlAsync(action, "all", false, 0, payload);
+        if (res == null || !res.Ok) ShowToast($"⚠ {label}失敗：本機服務未連線");
+        else if (res.DispatchedCount > 0) ShowToast($"⚡ {label}：已送出 {res.DispatchedCount} 隻" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版需升級）" : ""), 5);
+        else ShowToast("⚠ 目前沒有已升級 7.0.165 的可遙控分頁（請先按「🖥 強刷 Chromium」升級）", 5);
+    }
+
+    private async Task<string?> FetchDebugBundleJsonAsync()
+    {
+        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+        if (string.IsNullOrEmpty(_token)) return null;
+        try
+        {
+            var url = $"http://127.0.0.1:{_port}/api/monitor/debug-bundle?tk={Uri.EscapeDataString(_token)}";
+            using var resp = await _http.GetAsync(url, _cts.Token);
+            if (!resp.IsSuccessStatusCode) return null;
+            return await resp.Content.ReadAsStringAsync(_cts.Token);
+        }
+        catch { return null; }
+    }
+
+    private async void CopyDebugBundleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var json = await FetchDebugBundleJsonAsync();
+        if (string.IsNullOrEmpty(json)) { ShowToast("⚠ 無法取得中樞除錯診斷包"); return; }
+        try
+        {
+            Clipboard.SetText(json);
+            ShowToast($"📋 已複製完整除錯診斷包（{Math.Round(json.Length / 1024.0, 1)} KB），可直接貼上分析！", 5);
+        }
+        catch (Exception ex) { ShowToast($"⚠ 複製失敗：{ex.Message}"); }
+    }
+
+    private async void ExportDebugBundleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var json = await FetchDebugBundleJsonAsync();
+        if (string.IsNullOrEmpty(json)) { ShowToast("⚠ 無法取得中樞除錯診斷包"); return; }
+        var dlg = new SaveFileDialog
+        {
+            Filter = "JSON 診斷包 (*.json)|*.json",
+            FileName = $"EdisonDebugBundle_{DateTime.Now:yyyyMMdd_HHmmss}.json",
+            Title = "匯出完整除錯診斷包"
+        };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            File.WriteAllText(dlg.FileName, json, Encoding.UTF8);
+            ShowToast($"💾 已匯出除錯包至 {Path.GetFileName(dlg.FileName)}");
+        }
+        catch (Exception ex) { ShowToast($"⚠ 匯出失敗：{ex.Message}"); }
+    }
+
+    private void OpenProjectDirBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = @"E:\edisonProject";
+        if (Directory.Exists(dir)) Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+    }
+
+    private void OpenBackupDirBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = Path.Combine(string.IsNullOrEmpty(_syncDir) ? @"E:\edisonProject\edison-local-sync" : _syncDir, "data", "backups");
+        if (Directory.Exists(dir)) Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+        else ShowToast($"⚠ 找不到備份資料夾：{dir}");
+    }
+
+    private void CopyAlertsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var sb = new StringBuilder();
+        foreach (var a in _alertRows) sb.AppendLine($"[{a.TimeText}] {a.LevelIcon} [{a.Category}] {a.CharName}：{a.Message}");
+        try { Clipboard.SetText(sb.ToString()); ShowToast($"📋 已複製 {_alertRows.Count} 筆警報紀錄"); }
+        catch { }
+    }
+
+    private void ClearAlertsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _alertRows.Clear();
+        ShowToast("🧹 已清空事件與警報流水帳");
+    }
+
+    private void AutoRescueToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (IsLoaded) ShowToast(AutoRescueToggle.IsChecked == true ? "🚑 已開啟：分頁訊號中斷 > 60 秒自動 F5 救援" : "已關閉 60 秒斷線自動救援");
+    }
+
+    private void SoundAlertToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (IsLoaded) ShowToast(SoundAlertToggle.IsChecked == true ? "🔔 已開啟音效警報（死亡／PK／低血／斷線）" : "已關閉音效警報");
+    }
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        SearchPlaceholder.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        RefreshGridView();
+    }
+
+    private void Filter_Changed(object sender, RoutedEventArgs e) { if (IsLoaded) RefreshGridView(); }
+    private void SortCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) { if (IsLoaded) RefreshGridView(); }
+
+    private void CharGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (CharGrid.SelectedItem is CharacterRowViewModel vm) { _selectedKey = vm.Key; UpdateDetailDrawer(vm); }
+    }
+
+    private void TopmostToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        Topmost = TopmostToggle.IsChecked == true;
+        ShowToast(Topmost ? "📌 已開啟視窗置頂" : "已取消視窗置頂");
+    }
+
+    private async void RefreshBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_wsConnected && await SendWsJsonAsync("{\"type\":\"refresh\"}", _cts.Token)) { ShowToast("↻ 已即時重新整理"); return; }
+        LoadSyncConfig();
+        ShowToast(await TryHttpSnapshotAsync(_cts.Token) ? "↻ 已透過 HTTP 更新快照" : "⚠ 無法連線本機同步服務");
+    }
+
+    private async void PruneOfflineBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_wsConnected && await SendWsJsonAsync("{\"type\":\"prune-offline\"}", _cts.Token)) ShowToast("🧹 已清除離線／逾時角色");
+        else ShowToast("⚠ 尚未連線至 WebSocket");
+    }
+
+    private void StartServerBtn_Click(object sender, RoutedEventArgs e)
+    {
+        LoadSyncConfig();
+        var syncDir = string.IsNullOrEmpty(_syncDir) ? @"E:\edisonProject\edison-local-sync" : _syncDir;
+        var serverJs = Path.Combine(syncDir, "server.js");
+        if (!File.Exists(serverJs)) { ShowToast($"⚠ 找不到 {serverJs}"); return; }
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = "node", Arguments = $"\"{serverJs}\"", WorkingDirectory = syncDir, UseShellExecute = false, CreateNoWindow = true });
+            ShowToast("▶ 已於背景啟動本機同步服務，正在自動連線...");
+        }
+        catch (Exception ex) { ShowToast($"⚠ 啟動失敗：{ex.Message}"); }
+    }
+
+    private void CopyReportBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var s = _latestSnapshot?.Summary ?? new MonitorSummary();
+        var sb = new StringBuilder();
+        sb.AppendLine($"【Edison 連線角色監控報表】{DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        sb.AppendLine($"在線：{s.OnlineCount}/{s.TotalCount} ｜ 總金幣：{s.TotalGold:N0} ｜ 10分鐘獲取金幣：+{s.TotalGold10m:N0} (預估 {Fmt.Compact(s.TotalGoldPerHour)}/時) ｜ 10分經驗：+{Fmt.Compact(s.TotalExp10m)} ｜ AUTO：{s.AutoTotalCount} ｜ PK：{s.PkCount}");
+        sb.AppendLine(new string('-', 96));
+        foreach (var vm in _rows)
+            sb.AppendLine($"[{vm.ServerBadge}] {vm.CharName} ({vm.ClassLevelText}) | {vm.StateBadge} | {vm.HpText} {vm.MpText} | 經驗 {vm.ExpPctText} ({vm.Exp10mText}) | 金幣 {vm.GoldExactText} | 10分金幣 {vm.Gold10mText} ({vm.GoldPerHourText}) | {vm.SquadRoleText} ({vm.SquadDetailText}) | {vm.AutoBadge}");
+        try { Clipboard.SetText(sb.ToString()); ShowToast($"📋 已複製 {_rows.Count} 筆角色報表到剪貼簿"); }
+        catch (Exception ex) { ShowToast($"⚠ 複製失敗：{ex.Message}"); }
+    }
+
+    private void ExportCsvBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new SaveFileDialog { Filter = "CSV 檔案 (*.csv)|*.csv", FileName = $"EdisonMonitor_{DateTime.Now:yyyyMMdd_HHmmss}.csv", Title = "匯出連線角色監控資料" };
+        if (dlg.ShowDialog() != true) return;
+
+        var sb = new StringBuilder();
+        sb.AppendLine("時間,伺服器,角色名稱,職業,等級,狀態,地圖,X,Y,HP,MaxHP,HP%,MP,MaxMP,MP%,經驗%,10分經驗,持有金幣,10分鐘獲取金幣,預估時薪金幣,10分淨金幣,組隊角色,組隊頻道,組隊明細,阻斷診斷,AUTO狀態,AUTO明細,PK中,PK目標,負重%,腳本版本");
+        var ts = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+        foreach (var vm in _rows)
+        {
+            var c = vm.Raw;
+            sb.AppendLine(string.Join(",", new[]
+            {
+                Csv(ts), Csv(vm.ServerBadge), Csv(vm.CharName), Csv(c.ClassName), c.Level.ToString(),
+                Csv(vm.StateBadge), Csv(c.MapName), c.X?.ToString() ?? "", c.Y?.ToString() ?? "",
+                c.Hp?.ToString() ?? "", c.MaxHp?.ToString() ?? "", c.HpPct?.ToString() ?? "",
+                c.Mp?.ToString() ?? "", c.MaxMp?.ToString() ?? "", c.MpPct?.ToString() ?? "",
+                c.ExpPct.HasValue ? c.ExpPct.Value.ToString("0.000") : "", c.Exp10m.ToString(),
+                c.Gold?.ToString() ?? "", c.Gold10m.ToString(), c.GoldPerHour.ToString(), c.GoldNet10m.ToString(),
+                Csv(vm.SquadRoleText), c.SquadChannel.ToString(), Csv(vm.SquadDetailText), Csv(vm.SquadBlockerText),
+                Csv(vm.AutoBadge), Csv(vm.AutoDetailText), c.PkEnabled ? "Y" : "N", Csv(c.PkTargetName),
+                c.WeightPct.HasValue ? c.WeightPct.Value.ToString("0.0") : "", Csv(c.Ver)
+            }));
+        }
+        try { File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(true)); ShowToast($"💾 已匯出 {_rows.Count} 筆至 {Path.GetFileName(dlg.FileName)}"); }
+        catch (Exception ex) { ShowToast($"⚠ 匯出失敗：{ex.Message}"); }
+    }
+
+    private static string Csv(string? val)
+    {
+        if (string.IsNullOrEmpty(val)) return "";
+        if (val.Contains(',') || val.Contains('"') || val.Contains('\n') || val.Contains('\r'))
+            return "\"" + val.Replace("\"", "\"\"") + "\"";
+        return val;
+    }
+}

@@ -1,0 +1,677 @@
+// ==UserScript==
+// @name         Edison修改器 (GitHub自動載入殼)
+// @namespace    https://webl1.com/
+// @version      7.1.0-gh-loader
+// @description  直連 GitHub 私人 Repo 自動抓取最新 Edison 修改器與角色設定檔（0ms 快取秒開、相容無 unsafe-eval CSP、支援 GitHub/本機雙源）
+// @match        https://s2.webl1.com/*
+// @match        https://*.webl1.com/*
+// @run-at       document-start
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_xmlhttpRequest
+// @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
+// @connect      api.github.com
+// @connect      raw.githubusercontent.com
+// @connect      127.0.0.1
+// @connect      localhost
+// @inject-into  page
+// @sandbox      JavaScript
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  const DEFAULT_GH_CFG = {
+    repo: 'nick1122/edison-project',
+    branch: 'main',
+    scriptPath: 'Edison修改器-latest.user.js',
+    profilesPath: 'edison-local-sync/data/profiles.json',
+    token: '',
+    mode: 'github-first', // 'github-first' | 'local-first' | 'github-only'
+    syncProfiles: true,
+    localUrl: 'http://127.0.0.1:38945'
+  };
+
+  const CODE_KEY = '__edison_gh_loader_code_v1';
+  const META_KEY = '__edison_gh_loader_meta_v1';
+  const GH_CFG_KEY = '__edison_gh_loader_cfg_v1';
+  const LOCAL_SYNC_CFG_KEY = '__edison_gh_loader_lsync_v1';
+  const RELOAD_GUARD_KEY = '__edison_gh_loader_reloaded_sha';
+  const EDISON_PROFILES_KEY = 'edison-mod-char-profiles-v1';
+  const EDISON_SHARED_BM_KEY = 'edison-mod-shared-hunt-bookmarks-v1';
+  const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+
+  const gmGet = (k, d) => {
+    try { return typeof GM_getValue === 'function' ? GM_getValue(k, d) : d; } catch (_) { return d; }
+  };
+  const gmSet = (k, v) => {
+    try { if (typeof GM_setValue === 'function') GM_setValue(k, v); } catch (_) {}
+  };
+  const readJson = (k) => {
+    try {
+      const raw = gmGet(k, '');
+      if (!raw) return null;
+      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch (_) { return null; }
+  };
+
+  function getGhCfg() {
+    const saved = readJson(GH_CFG_KEY) || {};
+    return {
+      repo: String(saved.repo || DEFAULT_GH_CFG.repo).trim().replace(/^https?:\/\/github\.com\/|^\/+|\/+$/g, ''),
+      branch: String(saved.branch || DEFAULT_GH_CFG.branch).trim() || 'main',
+      scriptPath: String(saved.scriptPath || DEFAULT_GH_CFG.scriptPath).trim().replace(/^\/+/, ''),
+      profilesPath: String(saved.profilesPath || DEFAULT_GH_CFG.profilesPath).trim().replace(/^\/+/, ''),
+      token: String(saved.token || '').trim(),
+      mode: ['github-first', 'local-first', 'github-only'].includes(saved.mode) ? saved.mode : DEFAULT_GH_CFG.mode,
+      syncProfiles: saved.syncProfiles !== false,
+      localUrl: String(saved.localUrl || DEFAULT_GH_CFG.localUrl).trim().replace(/\/+$/, '')
+    };
+  }
+
+  function saveGhCfg(patch) {
+    const next = Object.assign(getGhCfg(), patch || {});
+    gmSet(GH_CFG_KEY, JSON.stringify(next));
+    return next;
+  }
+
+  let bannerHost = null;
+  let bannerRoot = null;
+  let hideTimer = 0;
+  let booted = false;
+
+  function removeBanner() {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+    try { bannerHost?.remove?.(); } catch (_) {}
+    bannerHost = null;
+    bannerRoot = null;
+  }
+
+  function ensureBannerRoot() {
+    const rootTarget = document.documentElement || document.body;
+    if (!rootTarget) return null;
+    if (!bannerHost || !bannerHost.isConnected) {
+      bannerHost = document.createElement('div');
+      bannerHost.style.cssText = 'position:fixed;top:12px;right:12px;z-index:2147483647;pointer-events:auto;';
+      bannerRoot = typeof bannerHost.attachShadow === 'function'
+        ? bannerHost.attachShadow({ mode: 'closed' })
+        : bannerHost;
+      rootTarget.appendChild(bannerHost);
+    }
+    return bannerRoot;
+  }
+
+  function showBanner(opts) {
+    const mount = () => {
+      const root = ensureBannerRoot();
+      if (!root) { setTimeout(mount, 50); return; }
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+      const tone = opts.tone || 'warn';
+      const borderCol = tone === 'ok' ? '#3ee0cf' : (tone === 'err' ? '#ff6b63' : '#ffb85c');
+      const bgCol = tone === 'ok' ? 'rgba(12,34,38,.96)' : (tone === 'err' ? 'rgba(42,14,20,.96)' : 'rgba(26,22,12,.96)');
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'width:330px;max-width:calc(100vw - 24px);padding:10px 12px;border-radius:10px;border:1px solid ' + borderCol +
+        ';background:' + bgCol + ';color:#eef5ff;font:12px/1.45 system-ui,"Microsoft JhengHei",sans-serif;box-shadow:0 12px 32px rgba(0,0,0,.55);';
+      const titleEl = document.createElement('div');
+      titleEl.style.cssText = 'font-weight:800;margin-bottom:4px;color:' + borderCol + ';';
+      titleEl.textContent = opts.title || 'Edison GitHub 自動載入殼';
+      const bodyEl = document.createElement('div');
+      bodyEl.style.cssText = 'font-size:11px;color:#d6e4f5;white-space:pre-line;word-break:break-word;';
+      bodyEl.textContent = opts.message || '';
+      wrap.appendChild(titleEl);
+      wrap.appendChild(bodyEl);
+      if (Array.isArray(opts.actions) && opts.actions.length) {
+        const bar = document.createElement('div');
+        bar.style.cssText = 'display:flex;gap:6px;margin-top:8px;';
+        for (const act of opts.actions) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = act.label;
+          btn.style.cssText = 'flex:1;padding:5px 8px;border-radius:6px;border:1px solid ' + borderCol +
+            ';background:rgba(255,255,255,.08);color:#fff;font-size:11px;font-weight:700;cursor:pointer;';
+          btn.onclick = act.onClick;
+          bar.appendChild(btn);
+        }
+        wrap.appendChild(bar);
+      }
+      root.replaceChildren(wrap);
+      if (opts.autoHideMs > 0) {
+        hideTimer = setTimeout(() => { removeBanner(); }, opts.autoHideMs);
+      }
+    };
+    mount();
+  }
+
+  function showSettingsModal(hintMsg) {
+    const mount = () => {
+      const root = ensureBannerRoot();
+      if (!root) { setTimeout(mount, 50); return; }
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+      const cfg = getGhCfg();
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'width:348px;max-width:calc(100vw - 24px);padding:12px 14px;border-radius:12px;border:1px solid #3ee0cf;' +
+        'background:rgba(10,20,34,.97);color:#eef5ff;font:12px/1.45 system-ui,"Microsoft JhengHei",sans-serif;box-shadow:0 16px 40px rgba(0,0,0,.68);';
+      wrap.innerHTML = [
+        '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">',
+        '  <strong style="color:#3ee0cf;font-size:13px">🐙 Edison GitHub 自動載入設定</strong>',
+        '  <button type="button" id="gh-x" style="border:none;background:transparent;color:#9bb6d2;font-size:14px;cursor:pointer">✕</button>',
+        '</div>',
+        hintMsg ? '<div style="margin-bottom:8px;padding:6px 8px;border-radius:7px;background:rgba(255,184,92,.14);border:1px solid rgba(255,184,92,.4);color:#ffe0a8;font-size:11px">' + hintMsg + '</div>' : '',
+        '<div style="font-size:11px;color:#9cb6d0;margin-bottom:4px">GitHub Repo (owner/repo)</div>',
+        '<input id="gh-repo" type="text" style="width:100%;box-sizing:border-box;padding:6px 8px;margin-bottom:8px;border-radius:6px;border:1px solid #2e4a68;background:#081220;color:#eef5ff;font-size:11.5px">',
+        '<div style="font-size:11px;color:#9cb6d0;margin-bottom:4px">GitHub Fine-grained Token（私人 Repo 必填，只讀 Contents 即可）</div>',
+        '<input id="gh-token" type="password" placeholder="貼上 github_pat_... 或 ghp_..." style="width:100%;box-sizing:border-box;padding:6px 8px;margin-bottom:8px;border-radius:6px;border:1px solid #2e4a68;background:#081220;color:#eef5ff;font-size:11.5px">',
+        '<div style="display:flex;gap:8px;margin-bottom:8px">',
+        '  <div style="flex:1"><div style="font-size:11px;color:#9cb6d0;margin-bottom:3px">更新來源順序</div>',
+        '    <select id="gh-mode" style="width:100%;padding:5px 6px;border-radius:6px;border:1px solid #2e4a68;background:#081220;color:#eef5ff;font-size:11px">',
+        '      <option value="github-first">GitHub 優先（推薦）</option>',
+        '      <option value="local-first">本機優先（離線改 GitHub）</option>',
+        '      <option value="github-only">僅連 GitHub</option>',
+        '    </select>',
+        '  </div>',
+        '  <div style="width:86px"><div style="font-size:11px;color:#9cb6d0;margin-bottom:3px">分支</div>',
+        '    <input id="gh-branch" type="text" style="width:100%;box-sizing:border-box;padding:5px 7px;border-radius:6px;border:1px solid #2e4a68;background:#081220;color:#eef5ff;font-size:11px">',
+        '  </div>',
+        '</div>',
+        '<label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#cfe2f5;margin-bottom:8px;cursor:pointer">',
+        '  <input id="gh-sync-prof" type="checkbox"> <span>自動從 GitHub 合併較新的角色設定檔 (profiles.json)</span>',
+        '</label>',
+        '<div id="gh-msg" style="min-height:16px;font-size:11px;color:#8ee8dc;margin-bottom:8px;white-space:pre-line"></div>',
+        '<div style="display:flex;gap:6px">',
+        '  <button type="button" id="gh-save" style="flex:1;padding:7px 10px;border-radius:7px;border:1px solid #4ef2df;background:#12454c;color:#e8fffc;font-weight:800;font-size:11.5px;cursor:pointer">✓ 驗證並同步最新腳本</button>',
+        '  <button type="button" id="gh-cancel" style="padding:7px 10px;border-radius:7px;border:1px solid #35506d;background:rgba(255,255,255,.06);color:#c5d8eb;font-size:11.5px;cursor:pointer">關閉</button>',
+        '</div>',
+        '<div style="margin-top:8px;font-size:10px;color:#7e99b5;line-height:1.4">建立 Token：GitHub Settings → Developer settings → Fine-grained tokens → 選 nick1122/edison-project → Contents: Read-only。Token 僅儲存在本機 Tampermonkey，絕不上傳。</div>'
+      ].join('');
+
+      wrap.addEventListener('keydown', (ev) => ev.stopPropagation());
+      wrap.addEventListener('keyup', (ev) => ev.stopPropagation());
+      wrap.addEventListener('keypress', (ev) => ev.stopPropagation());
+
+      root.replaceChildren(wrap);
+      const q = (id) => root.getElementById ? root.getElementById(id) : wrap.querySelector('#' + id);
+      q('gh-repo').value = cfg.repo;
+      q('gh-token').value = cfg.token;
+      q('gh-mode').value = cfg.mode;
+      q('gh-branch').value = cfg.branch;
+      q('gh-sync-prof').checked = cfg.syncProfiles !== false;
+
+      q('gh-x').onclick = removeBanner;
+      q('gh-cancel').onclick = removeBanner;
+      q('gh-save').onclick = async () => {
+        const msgEl = q('gh-msg');
+        const saveBtn = q('gh-save');
+        const next = saveGhCfg({
+          repo: q('gh-repo').value.trim() || DEFAULT_GH_CFG.repo,
+          token: q('gh-token').value.trim(),
+          mode: q('gh-mode').value,
+          branch: q('gh-branch').value.trim() || 'main',
+          syncProfiles: q('gh-sync-prof').checked
+        });
+        saveBtn.disabled = true;
+        msgEl.style.color = '#8ee8dc';
+        msgEl.textContent = '連線驗證 ' + next.repo + ' 中…';
+        try {
+          const res = await checkAndSync({ forceManual: true, forceProfiles: next.syncProfiles });
+          if (res?.ok) {
+            msgEl.style.color = '#5bf5c8';
+            msgEl.textContent = '✓ 驗證成功！目前腳本 v' + (res.version || 'latest') + (res.updated ? '（已更新快取）' : '（已是最新版）');
+          } else {
+            msgEl.style.color = '#ff9a92';
+            msgEl.textContent = '✗ ' + (res?.error || '連線失敗');
+          }
+        } catch (err) {
+          msgEl.style.color = '#ff9a92';
+          msgEl.textContent = '✗ ' + String(err?.message || err);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      };
+    };
+    mount();
+  }
+
+  // CSP-safe synchronous compiler: works under `script-src 'self' 'unsafe-inline'` (zero eval / new Function)
+  function compileViaInlineScript(code) {
+    const mountParent = document.documentElement || document.head || document.body;
+    if (!mountParent) throw new Error('DOM 根節點尚未就緒');
+    const tok = '__eb_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const sig = 'GM_getValue,GM_setValue,GM_deleteValue,GM_addValueChangeListener,GM_xmlhttpRequest,unsafeWindow,__EDISON_LOCAL_SYNC_CFG';
+    let compiled = null;
+
+    const onBoot = (ev) => {
+      if (ev && typeof ev.detail === 'function') compiled = ev.detail;
+    };
+    pageWin.addEventListener(tok, onBoot, { once: true });
+    const sc1 = document.createElement('script');
+    sc1.textContent =
+      '(function(){var __f=function(' + sig + '){\n' + code + '\n};' +
+      'window.dispatchEvent(new CustomEvent(' + JSON.stringify(tok) + ',{detail:__f}));})();';
+    try {
+      mountParent.appendChild(sc1);
+    } finally {
+      try { sc1.remove(); } catch (_) {}
+      try { pageWin.removeEventListener(tok, onBoot); } catch (_) {}
+    }
+    if (typeof compiled === 'function') return compiled;
+
+    const sc2 = document.createElement('script');
+    sc2.textContent =
+      '(function(){var __f=function(' + sig + '){\n' + code + '\n};' +
+      'Object.defineProperty(window,' + JSON.stringify(tok) + ',{value:__f,configurable:true,enumerable:false});})();';
+    try {
+      mountParent.appendChild(sc2);
+      if (typeof pageWin[tok] === 'function') compiled = pageWin[tok];
+    } finally {
+      try { sc2.remove(); } catch (_) {}
+      try { delete pageWin[tok]; } catch (_) {}
+    }
+    if (typeof compiled === 'function') return compiled;
+
+    throw new Error('inline script 編譯握手未完成');
+  }
+
+  function runEdison(code, syncCfg) {
+    const fn = compileViaInlineScript(code);
+    fn(
+      typeof GM_getValue === 'function' ? GM_getValue : undefined,
+      typeof GM_setValue === 'function' ? GM_setValue : undefined,
+      typeof GM_deleteValue === 'function' ? GM_deleteValue : undefined,
+      typeof GM_addValueChangeListener === 'function' ? GM_addValueChangeListener : undefined,
+      typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : undefined,
+      pageWin,
+      syncCfg || null
+    );
+    booted = true;
+  }
+
+  function gmRequest(url, headers, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest !== 'function') {
+        return reject(new Error('缺少 GM_xmlhttpRequest 權限'));
+      }
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET',
+          url,
+          headers: headers || {},
+          nocache: true,
+          timeout: timeoutMs || 10000,
+          onload: (res) => {
+            const st = Number(res?.status) || 0;
+            if (st < 200 || st >= 300) {
+              const err = new Error('HTTP ' + st + (st === 401 ? '（Token 無效或已過期）' : (st === 404 ? '（找不到 Repo 或 Token 無此 Repo 讀取權限）' : '')));
+              err.status = st;
+              return reject(err);
+            }
+            resolve(String(res.responseText || ''));
+          },
+          onerror: () => reject(new Error('網路連線失敗：' + url)),
+          ontimeout: () => reject(new Error('連線逾時：' + url))
+        });
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+
+  function extractVersionFromCode(code) {
+    const m = /EDISON_VERSION\s*=\s*['"]([^'"]+)['"]/.exec(code) || /@version\s+(\S+)/.exec(code);
+    return m ? m[1] : 'latest';
+  }
+
+  function mergeProfilesFromGitHub(remoteJsonText, forceOverwrite) {
+    const remote = JSON.parse(remoteJsonText);
+    if (!remote || typeof remote !== 'object' || !remote.profiles || typeof remote.profiles !== 'object') {
+      throw new Error('GitHub profiles.json 格式無效');
+    }
+    const localRaw = gmGet(EDISON_PROFILES_KEY, '');
+    let local = null;
+    try { local = localRaw ? (typeof localRaw === 'string' ? JSON.parse(localRaw) : localRaw) : null; } catch (_) {}
+
+    const nextProfiles = Object.create(null);
+    if (local && local.profiles && typeof local.profiles === 'object') {
+      for (const [k, v] of Object.entries(local.profiles)) nextProfiles[k] = v;
+    }
+
+    let added = 0;
+    let updated = 0;
+    for (const [k, rEntry] of Object.entries(remote.profiles)) {
+      if (!rEntry || typeof rEntry !== 'object') continue;
+      const lEntry = nextProfiles[k];
+      const rUpd = Number(rEntry.updatedAt) || 0;
+      const lUpd = Number(lEntry?.updatedAt) || 0;
+      if (!lEntry) {
+        nextProfiles[k] = rEntry;
+        added++;
+      } else if (forceOverwrite || rUpd > lUpd) {
+        nextProfiles[k] = rEntry;
+        updated++;
+      }
+    }
+
+    const nextBindings = Object.assign(
+      Object.create(null),
+      remote.charBindings && typeof remote.charBindings === 'object' ? remote.charBindings : {},
+      local && local.charBindings && typeof local.charBindings === 'object' ? local.charBindings : {}
+    );
+    if (forceOverwrite && remote.charBindings && typeof remote.charBindings === 'object') {
+      Object.assign(nextBindings, remote.charBindings);
+    }
+
+    const outObj = {
+      version: 1,
+      activeName: (local && local.activeName && nextProfiles[local.activeName])
+        ? local.activeName
+        : (remote.activeName || '預設共用'),
+      autoSwitch: local ? (local.autoSwitch !== false) : (remote.autoSwitch !== false),
+      charBindings: nextBindings,
+      profiles: nextProfiles
+    };
+    if (added > 0 || updated > 0 || !local) {
+      gmSet(EDISON_PROFILES_KEY, JSON.stringify(outObj));
+    }
+
+    // Also merge sharedHuntBookmarks if newer
+    const rBm = remote.sharedHuntBookmarks;
+    if (rBm && Array.isArray(rBm.items) && rBm.items.length > 0) {
+      let lBm = null;
+      try {
+        const lBmRaw = gmGet(EDISON_SHARED_BM_KEY, '');
+        lBm = lBmRaw ? (typeof lBmRaw === 'string' ? JSON.parse(lBmRaw) : lBmRaw) : null;
+      } catch (_) {}
+      const rBmAt = Number(rBm.updatedAt) || 0;
+      const lBmAt = Number(lBm?.updatedAt) || 0;
+      if (forceOverwrite || !lBm || rBmAt > lBmAt || (!lBm.items?.length && rBm.items.length > 0)) {
+        gmSet(EDISON_SHARED_BM_KEY, JSON.stringify({
+          version: 1,
+          updatedAt: rBmAt || Date.now(),
+          items: rBm.items
+        }));
+      }
+    }
+    return { added, updated, total: Object.keys(nextProfiles).length };
+  }
+
+  function reloadOnceForSha(sha, msg) {
+    let lastSha = '';
+    try { lastSha = sessionStorage.getItem(RELOAD_GUARD_KEY) || ''; } catch (_) {}
+    if (sha && lastSha === sha) return false;
+    try { if (sha) sessionStorage.setItem(RELOAD_GUARD_KEY, sha); } catch (_) {}
+    showBanner({ tone: 'ok', title: '🐙 Edison GitHub 自動更新', message: msg });
+    setTimeout(() => { try { location.reload(); } catch (_) {} }, 350);
+    return true;
+  }
+
+  function ghHeaders(token, accept) {
+    const h = {
+      Accept: accept || 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28'
+    };
+    if (token) h.Authorization = 'Bearer ' + token;
+    return h;
+  }
+
+  async function fetchFromGitHub(cfg, cachedMeta, opts) {
+    const apiBase = 'https://api.github.com/repos/' + cfg.repo;
+    const treeRaw = await gmRequest(
+      apiBase + '/git/trees/' + encodeURIComponent(cfg.branch) + '?recursive=1',
+      ghHeaders(cfg.token, 'application/vnd.github+json'),
+      8000
+    );
+    const tree = JSON.parse(treeRaw);
+    if (!tree || !Array.isArray(tree.tree)) throw new Error('無法讀取 GitHub 檔案樹');
+
+    const scriptNode = tree.tree.find((x) => x && x.type === 'blob' && x.path === cfg.scriptPath);
+    if (!scriptNode || !scriptNode.sha) {
+      throw new Error('Repo 中找不到腳本：' + cfg.scriptPath);
+    }
+
+    let scriptUpdated = false;
+    let code = '';
+    let version = cachedMeta?.version || 'latest';
+
+    if (opts.forceRedownload || !booted || !cachedMeta || cachedMeta.sha !== scriptNode.sha) {
+      code = await gmRequest(
+        apiBase + '/git/blobs/' + scriptNode.sha,
+        ghHeaders(cfg.token, 'application/vnd.github.raw+json'),
+        20000
+      );
+      if (!code || code.length < 50000 || !code.includes('EDISON_VERSION=')) {
+        throw new Error('GitHub 下載的腳本不完整（長度 ' + (code ? code.length : 0) + '）');
+      }
+      version = extractVersionFromCode(code);
+      scriptUpdated = true;
+    }
+
+    let profResult = null;
+    let profilesSha = cachedMeta?.profilesSha || '';
+    const profNode = tree.tree.find((x) => x && x.type === 'blob' && x.path === cfg.profilesPath);
+    if (profNode && profNode.sha && (opts.forceProfiles || (cfg.syncProfiles && profNode.sha !== profilesSha))) {
+      try {
+        const profText = await gmRequest(
+          apiBase + '/git/blobs/' + profNode.sha,
+          ghHeaders(cfg.token, 'application/vnd.github.raw+json'),
+          12000
+        );
+        profResult = mergeProfilesFromGitHub(profText, !!opts.forceOverwriteProfiles);
+        profilesSha = profNode.sha;
+      } catch (e) {
+        console.warn('[Edison GH Loader] profiles.json 同步略過：', e);
+      }
+    }
+
+    return {
+      source: 'github',
+      sha: scriptNode.sha,
+      version,
+      code,
+      scriptUpdated,
+      profilesSha,
+      profResult
+    };
+  }
+
+  async function fetchFromLocal(cfg, cachedMeta, timeoutMs) {
+    const metaRaw = await gmRequest(cfg.localUrl + '/script/meta?t=' + Date.now(), { 'X-Edison-Loader': '1' }, timeoutMs || 1500);
+    const meta = JSON.parse(metaRaw);
+    if (!meta || meta.ok !== true || !meta.sha1) throw new Error('本機服務回傳無效');
+    if (meta.syncCfg && typeof meta.syncCfg === 'object') {
+      gmSet(LOCAL_SYNC_CFG_KEY, JSON.stringify(meta.syncCfg));
+    }
+    const localShaKey = 'local:' + meta.sha1;
+    let code = '';
+    let scriptUpdated = false;
+    if (!booted || !cachedMeta || cachedMeta.sha !== localShaKey) {
+      code = await gmRequest(cfg.localUrl + '/script/latest.js?sha=' + encodeURIComponent(meta.sha1), { 'X-Edison-Loader': '1' }, 8000);
+      if (!code || code.length < 50000 || !code.includes('EDISON_VERSION=')) {
+        throw new Error('本機腳本不完整');
+      }
+      scriptUpdated = true;
+    }
+    return {
+      source: 'local',
+      sha: localShaKey,
+      version: String(meta.version || extractVersionFromCode(code || '') || 'latest'),
+      code,
+      scriptUpdated,
+      syncCfg: meta.syncCfg || null
+    };
+  }
+
+  // 1) Synchronous 0ms Warm Boot from GM cache at document-start (CSP-safe)
+  const cachedCode = gmGet(CODE_KEY, '');
+  let cachedMeta = readJson(META_KEY);
+  let cachedLocalSyncCfg = readJson(LOCAL_SYNC_CFG_KEY);
+
+  if (typeof cachedCode === 'string' && cachedCode.length > 50000 && cachedCode.includes('EDISON_VERSION=')) {
+    try {
+      runEdison(cachedCode, cachedLocalSyncCfg);
+    } catch (err) {
+      console.error('[Edison GH Loader] 快取執行失敗，將重新下載：', err);
+      cachedMeta = null;
+      gmSet(META_KEY, '');
+    }
+  }
+
+  // 2) Live sync check (GitHub / Local dual-source)
+  let checking = false;
+  async function checkAndSync(opts) {
+    opts = opts || {};
+    if (checking) return { ok: false, error: '同步中，請稍候' };
+    checking = true;
+    try {
+      const cfg = getGhCfg();
+      let res = null;
+
+      if (cfg.mode === 'local-first') {
+        try {
+          res = await fetchFromLocal(cfg, cachedMeta, 1400);
+        } catch (_) {
+          if (!cfg.token) {
+            if (!booted || opts.forceManual) showSettingsModal('本機同步服務未啟動，請填入 GitHub Token 以改從私人 Repo 自動更新。');
+            return { ok: false, error: '本機未啟動且尚未設定 GitHub Token' };
+          }
+          res = await fetchFromGitHub(cfg, cachedMeta, opts);
+        }
+      } else {
+        if (cfg.mode === 'github-first') {
+          // Silently refresh local syncCfg if local sync server happens to be running
+          gmRequest(cfg.localUrl + '/script/meta?t=' + Date.now(), { 'X-Edison-Loader': '1' }, 700)
+            .then((raw) => {
+              try {
+                const m = JSON.parse(raw);
+                if (m?.syncCfg) {
+                  cachedLocalSyncCfg = m.syncCfg;
+                  gmSet(LOCAL_SYNC_CFG_KEY, JSON.stringify(cachedLocalSyncCfg));
+                }
+              } catch (_) {}
+            })
+            .catch(() => {});
+        }
+        if (!cfg.token) {
+          if (!booted || opts.forceManual) showSettingsModal('首次使用請填入 GitHub Fine-grained Token（只讀 Contents），之後每次開遊戲自動從 GitHub 抓取最新版。');
+          return { ok: false, error: '尚未設定 GitHub Token' };
+        }
+        res = await fetchFromGitHub(cfg, cachedMeta, opts);
+      }
+
+      const nextMeta = {
+        source: res.source,
+        version: res.version,
+        sha: res.sha,
+        profilesSha: res.profilesSha || cachedMeta?.profilesSha || '',
+        size: res.code ? res.code.length : (cachedMeta?.size || 0),
+        updatedAt: Date.now()
+      };
+      if (res.scriptUpdated && res.code) {
+        gmSet(CODE_KEY, res.code);
+      }
+      gmSet(META_KEY, JSON.stringify(nextMeta));
+      cachedMeta = nextMeta;
+
+      if (res.scriptUpdated && res.code) {
+        if (!booted) {
+          removeBanner();
+          const mainAlreadyInDom = !!(document.querySelector && document.querySelector('script[src*="/js/main"]'));
+          if (document.readyState === 'loading' && !mainAlreadyInDom) {
+            runEdison(res.code, res.syncCfg || cachedLocalSyncCfg);
+            setTimeout(() => {
+              const coreOk = !!(pageWin.__edisonR0 && pageWin.__edisonR0.__L1_edisonCoreBoot);
+              const hasMain = !!(document.querySelector && document.querySelector('script[src*="/js/main"]'));
+              if (!coreOk && hasMain) {
+                reloadOnceForSha(nextMeta.sha, '已從 GitHub 同步 Edison v' + nextMeta.version + '，自動重整套用核心補丁…');
+              }
+            }, 2200);
+          } else {
+            if (!reloadOnceForSha(nextMeta.sha, '✓ 已從 GitHub 下載 Edison v' + nextMeta.version + '，自動重整套用中…')) {
+              try { runEdison(res.code, res.syncCfg || cachedLocalSyncCfg); } catch (_) {}
+            }
+          }
+        } else {
+          const inWorld = !!(pageWin.__edisonR0 && pageWin.__edisonR0.G && pageWin.__edisonR0.G.inWorld);
+          if (!inWorld) {
+            reloadOnceForSha(nextMeta.sha, '✨ 偵測到 GitHub 新版 Edison v' + nextMeta.version + '，自動重整套用中…');
+          } else {
+            showBanner({
+              tone: 'ok',
+              title: '🐙 已從 GitHub 下載新版 Edison v' + nextMeta.version,
+              message: '目前正在遊戲中不中斷連線，按 F5 或點下方按鈕即可切換至最新版。' +
+                (res.profResult && (res.profResult.added || res.profResult.updated)
+                  ? ('\n（同時已合併設定檔：新增 ' + res.profResult.added + ' 組、更新 ' + res.profResult.updated + ' 組）')
+                  : ''),
+              autoHideMs: 18000,
+              actions: [
+                { label: '↻ 立即重整套用', onClick: () => { try { location.reload(); } catch (_) {} } },
+                { label: '✕ 稍後再說', onClick: removeBanner }
+              ]
+            });
+          }
+        }
+      } else if (res.profResult && (res.profResult.added > 0 || res.profResult.updated > 0)) {
+        showBanner({
+          tone: 'ok',
+          title: '📥 已從 GitHub 同步角色設定檔',
+          message: '新增 ' + res.profResult.added + ' 組、更新 ' + res.profResult.updated + ' 組（共 ' + res.profResult.total + ' 組）。按 F5 重新整理即可套用新設定。',
+          autoHideMs: 10000,
+          actions: [
+            { label: '↻ 立即重整', onClick: () => { try { location.reload(); } catch (_) {} } },
+            { label: '✕ 關閉', onClick: removeBanner }
+          ]
+        });
+      } else if (opts.forceManual) {
+        showBanner({
+          tone: 'ok',
+          title: '✓ 已是 GitHub 最新版',
+          message: '目前版本：v' + nextMeta.version + '（' + cfg.repo + '@' + cfg.branch + '）',
+          autoHideMs: 5000
+        });
+      }
+
+      return { ok: true, version: nextMeta.version, updated: res.scriptUpdated, profResult: res.profResult };
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (!booted || opts.forceManual) {
+        if (err?.status === 401 || err?.status === 404) {
+          showSettingsModal('GitHub 驗證失敗：' + msg);
+        } else {
+          showBanner({
+            tone: 'warn',
+            title: '⚠ Edison GitHub 載入殼連線異常',
+            message: '原因：' + msg + (booted ? '\n目前繼續以本機快取版本運作。' : ''),
+            actions: [
+              { label: '↻ 重試', onClick: () => checkAndSync({ forceManual: true }) },
+              { label: '⚙ 設定 Token', onClick: () => showSettingsModal('') },
+              { label: '✕ 隱藏', onClick: removeBanner }
+            ]
+          });
+        }
+      }
+      return { ok: false, error: msg };
+    } finally {
+      checking = false;
+    }
+  }
+
+  // Register Tampermonkey menu commands
+  if (typeof GM_registerMenuCommand === 'function') {
+    try {
+      GM_registerMenuCommand('🔄 立即檢查 GitHub 腳本更新', () => { checkAndSync({ forceManual: true }); });
+      GM_registerMenuCommand('📥 立即從 GitHub 拉取設定檔 (profiles.json)', () => {
+        checkAndSync({ forceManual: true, forceProfiles: true, forceOverwriteProfiles: true });
+      });
+      GM_registerMenuCommand('🔑 設定／更換 GitHub Token 與來源模式', () => { showSettingsModal(''); });
+      GM_registerMenuCommand('🗑 清除快取並重新從 GitHub 下載', () => {
+        gmSet(CODE_KEY, '');
+        gmSet(META_KEY, '');
+        cachedMeta = null;
+        checkAndSync({ forceManual: true, forceRedownload: true, forceProfiles: true });
+      });
+    } catch (_) {}
+  }
+
+  checkAndSync();
+})();
