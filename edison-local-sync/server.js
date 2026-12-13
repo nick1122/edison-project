@@ -1651,10 +1651,21 @@ function startServer(opts = {}) {
         '<h2>🟢 Edison 本機同步與自動載入服務運行中</h2>' +
         '<p>目前硬碟最新版本：<code>' + (snap ? snap.version : '未找到 Edison修改器-latest.user.js') + '</code>（rev #' + globalRev + ' · 角色 ' + Object.keys(profilesState.profiles || {}).length + ' 組）</p>' +
         '<p>點擊下方按鈕即可由 Tampermonkey <b>一鍵安裝／更新</b>「本機自動載入殼」（完全免設定 <code>file://</code> 權限）：</p>' +
+        '<a class="btn" href="/monitor" style="background:#3ee0cf;margin-right:10px">👑 開啟組隊指揮中心（Web 監控台）</a>' +
         '<a class="btn" href="/install/loader.user.js">⚡ 一鍵安裝／更新 Edison 本機自動載入殼</a>' +
         '<p style="margin-top:18px;color:#8aa4c2;font-size:13px">提示：若先前在 Tampermonkey 貼過舊版完整腳本，請直接安裝覆蓋同名「Edison修改器」，舊角色檔與密碼會自動保留並上傳到硬碟。</p>' +
         '</body></html>';
       return sendText(res, 200, 'text/html; charset=utf-8', html);
+    }
+
+    if (req.method === 'GET' && (urlPath === '/monitor' || urlPath === '/monitor/')) {
+      const htmlPath = path.join(ROOT_DIR, 'monitor-web.html');
+      if (!fs.existsSync(htmlPath)) {
+        return sendJson(res, 404, { ok: false, error: 'MONITOR_WEB_NOT_FOUND' });
+      }
+      const rawHtml = fs.readFileSync(htmlPath, 'utf8');
+      const rendered = rawHtml.replace('__EDISON_MONITOR_TOKEN__', JSON.stringify(keys.token));
+      return sendText(res, 200, 'text/html; charset=utf-8', rendered);
     }
 
     if (req.method === 'GET' && urlPath === '/install/loader.user.js') {
