@@ -629,6 +629,18 @@ function startServer(opts = {}) {
     if (!storedMsg || storedMsg.type !== 'cmd' || storedMsg.cmd === 'heal-claim') return;
     const cmdId = String(storedMsg.cmdId || ('sc_' + seq + '_' + now)).slice(0, 64);
     storedMsg.cmdId = cmdId;
+    const existingTrace = monitorCmdTraceById.get(cmdId);
+    if (existingTrace) {
+      existingTrace.delivered = (existingTrace.delivered || 0) + delivered;
+      existingTrace.staggerSent = Math.max(existingTrace.staggerSent || 0, Number(storedMsg._staggerSeq) || 0);
+      if (monitorWsClients.size) {
+        const payload = JSON.stringify({ type: 'cmd-trace', trace: existingTrace });
+        for (const mc of [...monitorWsClients]) {
+          if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
+        }
+      }
+      return;
+    }
     const expected = [];
     for (const [pid, prec] of chan.peers) {
       if (pid === storedMsg.tabId) continue;
@@ -1847,7 +1859,7 @@ function startServer(opts = {}) {
       const parsedUrl = new URL(req.url, activeUrl);
       const rawMsStr = parsedUrl.searchParams.get('ms');
       const rawMs = (rawMsStr !== null && rawMsStr.trim() !== '') ? Number(rawMsStr) : NaN;
-      const delayMs = Number.isFinite(rawMs) ? Math.max(10, Math.min(2500, Math.floor(rawMs))) : 85;
+      const delayMs = Number.isFinite(rawMs) ? Math.max(10, Math.min(15000, Math.floor(rawMs))) : 85;
       const entry = { res, timer: null };
       const cleanup = () => {
         if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
@@ -2105,7 +2117,7 @@ function startServer(opts = {}) {
           return;
         }
         if (data.type === 'delay') {
-          const delayMs = Number.isFinite(Number(data.ms)) ? Math.max(10, Math.min(2500, Math.floor(Number(data.ms)))) : 85;
+          const delayMs = Number.isFinite(Number(data.ms)) ? Math.max(10, Math.min(15000, Math.floor(Number(data.ms)))) : 85;
           const id = data.id;
           const tm = setTimeout(() => {
             wc.delayTimers.delete(tm);
