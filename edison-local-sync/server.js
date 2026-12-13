@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 
 const ROOT_DIR = __dirname;
 const PROJECT_DIR = path.resolve(ROOT_DIR, '..');
@@ -796,11 +797,11 @@ function startServer(opts = {}) {
     }
   };
 
-  const dispatchMonitorControl = (reqBody) => {
+  const dispatchMonitorControlLocal = (reqBody, localTargetsOverride = null) => {
     const now = Date.now();
     const action = String(reqBody?.action || '').trim();
     if (!MONITOR_VALID_ACTIONS.has(action)) return { ok: false, error: 'INVALID_ACTION' };
-    const snap = buildMonitorSnapshot(now);
+    const snap = buildMonitorSnapshot(now, { localOnly: true });
     const chars = snap.characters || [];
     const latestVer = snap.serverVersion || '';
     const skipPk = reqBody?.skipPk !== false;
@@ -808,7 +809,7 @@ function startServer(opts = {}) {
     const payload = (reqBody?.payload && typeof reqBody.payload === 'object') ? reqBody.payload : {};
 
     let targets;
-    const rawTargets = reqBody?.targets;
+    const rawTargets = localTargetsOverride !== null ? localTargetsOverride : reqBody?.targets;
     const isBulk = rawTargets === 'all' || rawTargets === 'outdated' || rawTargets === 'stale';
     if (rawTargets === 'all') {
       targets = chars;
@@ -877,6 +878,100 @@ function startServer(opts = {}) {
     };
   };
 
+  const forwardMonitorControlToNode = async (nodeState, reqBody, remoteTargets) => {
+    const token = nodeState.cfg.token || keys.token;
+    const baseUrl = String(nodeState.cfg.url || ('http://127.0.0.1:' + nodeState.cfg.localPort)).replace(/\/+$/, '');
+    const ctrl = new AbortController();
+    const tmo = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const resp = await fetch(baseUrl + '/api/monitor/control?tk=' + encodeURIComponent(token), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Edison-Token': token },
+        body: JSON.stringify({ ...reqBody, targets: remoteTargets }),
+        signal: ctrl.signal
+      });
+      const j = await resp.json();
+      if (!resp.ok || !j?.ok) return null;
+      return j;
+    } catch (_) {
+      return null;
+    } finally {
+      clearTimeout(tmo);
+    }
+  };
+
+  const dispatchMonitorControl = async (reqBody) => {
+    const action = String(reqBody?.action || '').trim();
+    if (!MONITOR_VALID_ACTIONS.has(action)) return { ok: false, error: 'INVALID_ACTION' };
+    const rawTargets = reqBody?.targets;
+    const isBulk = rawTargets === 'all' || rawTargets === 'outdated' || rawTargets === 'stale';
+
+    let localRes;
+    const remoteCalls = [];
+
+    if (isBulk) {
+      localRes = dispatchMonitorControlLocal(reqBody, rawTargets);
+      for (const ns of remoteNodeStates.values()) {
+        if (ns.connected) remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, reqBody, rawTargets) });
+      }
+    } else if (Array.isArray(rawTargets)) {
+      const localList = [];
+      const byNode = new Map();
+      for (const rawT of rawTargets) {
+        const s = String(rawT || '').trim();
+        if (!s) continue;
+        const m = /^remote:([^:]+):(.+)$/.exec(s);
+        if (m) {
+          const nid = m[1], orig = m[2];
+          if (!byNode.has(nid)) byNode.set(nid, []);
+          byNode.get(nid).push(orig);
+        } else {
+          localList.push(s);
+        }
+      }
+      localRes = localList.length
+        ? dispatchMonitorControlLocal(reqBody, localList)
+        : { ok: true, action, totalMatched: 0, dispatchedCount: 0, skippedPkCount: 0, fallbackCount: 0, dispatched: [], skippedPk: [], needsOsFallback: [] };
+      for (const [nid, tList] of byNode) {
+        const ns = remoteNodeStates.get(nid);
+        if (ns && ns.connected) {
+          remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, reqBody, tList) });
+        }
+      }
+    } else {
+      return { ok: false, error: 'INVALID_TARGETS' };
+    }
+
+    if (!remoteCalls.length) return localRes;
+    const results = await Promise.all(remoteCalls.map(x => x.promise));
+    const merged = {
+      ok: true,
+      action,
+      totalMatched: localRes.totalMatched || 0,
+      dispatchedCount: localRes.dispatchedCount || 0,
+      skippedPkCount: localRes.skippedPkCount || 0,
+      fallbackCount: localRes.fallbackCount || 0,
+      dispatched: [...(localRes.dispatched || [])],
+      skippedPk: [...(localRes.skippedPk || [])],
+      needsOsFallback: [...(localRes.needsOsFallback || [])]
+    };
+    for (let i = 0; i < results.length; i++) {
+      const rr = results[i];
+      const ns = remoteCalls[i].ns;
+      if (!rr) continue;
+      const pfx = 'remote:' + ns.cfg.id + ':';
+      const tag = '[☁' + ns.cfg.shortLabel + '] ';
+      merged.totalMatched += rr.totalMatched || 0;
+      merged.dispatchedCount += rr.dispatchedCount || 0;
+      merged.skippedPkCount += rr.skippedPkCount || 0;
+      merged.fallbackCount += rr.fallbackCount || 0;
+      for (const d of (rr.dispatched || [])) merged.dispatched.push({ ...d, tabId: pfx + d.tabId, charKey: pfx + d.charKey, charName: tag + (d.charName || '') });
+      for (const s of (rr.skippedPk || [])) merged.skippedPk.push({ ...s, tabId: pfx + s.tabId, charKey: pfx + s.charKey, charName: tag + (s.charName || '') });
+      for (const f of (rr.needsOsFallback || [])) merged.needsOsFallback.push({ ...f, tabId: pfx + f.tabId, charKey: pfx + f.charKey, charName: tag + (f.charName || '') });
+    }
+    return merged;
+  };
+
   const pruneMonitorLedger = (led, now) => {
     const cut = now - MONITOR_WINDOW_MS;
     while (led.goldLootLog.length && led.goldLootLog[0].t < cut) led.goldLootLog.shift();
@@ -905,7 +1000,8 @@ function startServer(opts = {}) {
     return led;
   };
 
-  const buildMonitorSnapshot = (now = Date.now()) => {
+  const buildMonitorSnapshot = (now = Date.now(), optsSnap = null) => {
+    const localOnly = !!(optsSnap && optsSnap.localOnly);
     for (const [tid, rec] of monitorTabs) {
       if (!rec || (now - (rec.updatedAt || 0)) > MONITOR_EXPIRE_MS) {
         monitorTabs.delete(tid);
@@ -1123,6 +1219,54 @@ function startServer(opts = {}) {
     let wsSquadTotal = 0;
     for (const ch of squadChannels.values()) wsSquadTotal += ch.wsClients.size;
 
+    const remoteNodesSummary = [];
+    let mergedTraces = monitorCmdTraces.slice(-40);
+    if (!localOnly && remoteNodeStates.size > 0) {
+      for (const ns of remoteNodeStates.values()) {
+        const fresh = ns.connected && (now - (ns.lastRxAt || 0)) <= 25000;
+        const rChars = fresh && Array.isArray(ns.characters) ? ns.characters : [];
+        remoteNodesSummary.push({
+          id: ns.cfg.id,
+          label: ns.cfg.label,
+          connected: fresh,
+          charCount: rChars.length,
+          serverVersion: ns.serverVersion || '',
+          lastRxAt: ns.lastRxAt || 0
+        });
+        if (!fresh) continue;
+        wsSquadTotal += Number(ns.serverStats?.wsSquadTotal) || 0;
+        for (const rc of rChars) {
+          characters.push(rc);
+          if (rc.online) onlineCount++;
+          if (rc.inWorld) inWorldCount++;
+          if (rc.edisonAutoOn) autoEdisonCount++;
+          if (rc.gameAutoOn) autoGameCount++;
+          if (rc.pkEnabled) pkCount++;
+          if (rc.dead) deadCount++;
+          if (rc.dead || rc.reconnecting || rc.stale || (rc.hpPct != null && rc.hpPct < 35) || rc.weightWarn === 'over' || rc.weightWarn === 'no-attack') alertCount++;
+          if (Number.isFinite(Number(rc.gold))) totalGold += Number(rc.gold);
+          totalGold10m += Number(rc.gold10m) || 0;
+          totalGoldPerHour += Number(rc.goldPerHour) || 0;
+          totalExp10m += Number(rc.exp10m) || 0;
+          totalKills10m += Number(rc.kills10m) || 0;
+        }
+        if (Array.isArray(ns.squadTraces) && ns.squadTraces.length) {
+          mergedTraces = mergedTraces.concat(ns.squadTraces);
+        }
+      }
+      characters.sort((a, b) => {
+        const roleRank = (r) => r === 'leader' ? 0 : (r === 'member' ? 1 : (r === 'free' ? 2 : 3));
+        return (a.server || '').localeCompare(b.server || '') ||
+          (Number(a.squadChannel) || 99) - (Number(b.squadChannel) || 99) ||
+          roleRank(a.squadRole) - roleRank(b.squadRole) ||
+          String(a.charName || '').localeCompare(String(b.charName || ''), 'zh-Hant');
+      });
+    }
+    mergedTraces = mergedTraces
+      .slice()
+      .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0))
+      .slice(0, 60);
+
     return {
       ok: true,
       now,
@@ -1133,7 +1277,8 @@ function startServer(opts = {}) {
         channelCount: squadChannels.size,
         profileCount: Object.keys(profilesState.profiles || {}).length,
         rev: globalRev,
-        uptimeSec: Math.max(0, Math.round((now - serverBootAt) / 1000))
+        uptimeSec: Math.max(0, Math.round((now - serverBootAt) / 1000)),
+        remoteNodes: remoteNodesSummary
       },
       summary: {
         totalCount: characters.length,
@@ -1152,7 +1297,7 @@ function startServer(opts = {}) {
         totalKills10m
       },
       characters,
-      squadTraces: monitorCmdTraces.slice(-40).reverse()
+      squadTraces: mergedTraces
     };
   };
 
@@ -1582,7 +1727,200 @@ function startServer(opts = {}) {
     return { ok: true, ch: chan.ch, seq, delivered, peers: chan.peers.size };
   };
 
+  // =========================================================================
+  // Multi-Node Remote Bridge (SSH encrypted tunnel + upstream Monitor WS)
+  // =========================================================================
+  const remoteNodeStates = new Map();
+  let remoteBridgeStopped = false;
+
+  const loadRemoteNodeConfigs = () => {
+    const cfgFile = path.join(paths.dataDir, 'remote-nodes.json');
+    if (!fs.existsSync(cfgFile)) return [];
+    try {
+      const raw = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      const list = Array.isArray(raw?.nodes) ? raw.nodes : [];
+      return list
+        .filter(n => n && n.enabled !== false && n.id)
+        .map(n => ({
+          id: String(n.id).trim().replace(/[^a-zA-Z0-9_-]/g, ''),
+          label: String(n.label || n.id).trim(),
+          shortLabel: String(n.shortLabel || n.id).trim().slice(0, 12),
+          localPort: Math.max(1024, Math.min(65535, Number(n.localPort) || 38946)),
+          url: String(n.url || ('http://127.0.0.1:' + (Number(n.localPort) || 38946))).replace(/\/+$/, ''),
+          token: String(n.token || '').trim(),
+          ssh: n.ssh && typeof n.ssh === 'object' ? n.ssh : null
+        }))
+        .filter(n => n.id);
+    } catch (_) {
+      return [];
+    }
+  };
+
+  const tagRemoteChar = (ns, c) => {
+    const pfx = 'remote:' + ns.cfg.id + ':';
+    const tag = '[☁' + ns.cfg.shortLabel + '] ';
+    const baseName = String(c.charName || '(未進場)');
+    return {
+      ...c,
+      tabId: pfx + String(c.tabId || ''),
+      charKey: pfx + String(c.charKey || c.tabId || ''),
+      charName: baseName.startsWith('[☁') ? baseName : (tag + baseName),
+      squadRelayTransport: (c.squadRelayTransport || 'ws') + '·☁',
+      remoteNodeId: ns.cfg.id,
+      remoteNodeLabel: ns.cfg.label
+    };
+  };
+
+  const tagRemoteTrace = (ns, t) => {
+    if (!t || typeof t !== 'object') return t;
+    const pfx = 'remote:' + ns.cfg.id + ':';
+    const tag = '[☁' + ns.cfg.shortLabel + '] ';
+    return {
+      ...t,
+      cmdId: pfx + String(t.cmdId || ''),
+      leaderName: String(t.leaderName || '').startsWith('[☁') ? t.leaderName : (tag + String(t.leaderName || '隊長')),
+      responses: Array.isArray(t.responses)
+        ? t.responses.map(r => ({ ...r, charName: String(r.charName || '').startsWith('[☁') ? r.charName : (tag + String(r.charName || '')) }))
+        : []
+    };
+  };
+
+  const startRemoteNodeBridge = (cfg) => {
+    const ns = {
+      cfg,
+      connected: false,
+      lastRxAt: 0,
+      serverVersion: '',
+      serverStats: null,
+      characters: [],
+      squadTraces: [],
+      sshProc: null,
+      sshTimer: null,
+      sshFailStreak: 0,
+      ws: null,
+      wsTimer: null,
+      wsFailStreak: 0
+    };
+    remoteNodeStates.set(cfg.id, ns);
+
+    const launchSsh = () => {
+      if (remoteBridgeStopped || !cfg.ssh || cfg.ssh.enabled === false) return;
+      const remotePort = Math.max(1024, Math.min(65535, Number(cfg.ssh.remotePort) || 38945));
+      const args = [
+        '-N',
+        '-L', '127.0.0.1:' + cfg.localPort + ':127.0.0.1:' + remotePort,
+        '-o', 'BatchMode=yes',
+        '-o', 'ServerAliveInterval=20',
+        '-o', 'ServerAliveCountMax=3',
+        '-o', 'ExitOnForwardFailure=yes',
+        '-o', 'StrictHostKeyChecking=no'
+      ];
+      if (cfg.ssh.keyPath) args.push('-i', String(cfg.ssh.keyPath));
+      if (cfg.ssh.port) args.push('-p', String(cfg.ssh.port));
+      args.push(String(cfg.ssh.user || 'User') + '@' + String(cfg.ssh.host));
+      try {
+        const proc = spawn('ssh', args, { stdio: 'ignore', windowsHide: true });
+        ns.sshProc = proc;
+        const startedAt = Date.now();
+        proc.on('exit', () => {
+          if (ns.sshProc === proc) ns.sshProc = null;
+          if (remoteBridgeStopped) return;
+          if (Date.now() - startedAt > 15000) ns.sshFailStreak = 0;
+          else ns.sshFailStreak = Math.min(6, ns.sshFailStreak + 1);
+          const wait = Math.min(15000, 2500 + ns.sshFailStreak * 2000);
+          ns.sshTimer = setTimeout(() => { ns.sshTimer = null; launchSsh(); }, wait);
+        });
+        proc.on('error', () => {});
+      } catch (_) {}
+    };
+
+    const connectWs = () => {
+      if (remoteBridgeStopped || typeof WebSocket !== 'function') return;
+      const token = cfg.token || keys.token;
+      const wsBase = cfg.url.replace(/^http(s?):\/\//i, 'ws$1://');
+      const wsUrl = wsBase + '/api/monitor/ws?tk=' + encodeURIComponent(token);
+      let sock;
+      try { sock = new WebSocket(wsUrl); } catch (_) { scheduleWs(); return; }
+      ns.ws = sock;
+      sock.onopen = () => {
+        if (ns.ws !== sock) return;
+        ns.connected = true;
+        ns.wsFailStreak = 0;
+        ns.lastRxAt = Date.now();
+        scheduleMonitorBroadcast(true);
+      };
+      sock.onmessage = (ev) => {
+        if (ns.ws !== sock) return;
+        let msg;
+        try { msg = JSON.parse(String(ev.data || '{}')); } catch (_) { return; }
+        ns.lastRxAt = Date.now();
+        ns.connected = true;
+        if (msg.type === 'snapshot') {
+          ns.serverVersion = String(msg.serverVersion || '');
+          ns.serverStats = msg.serverStats || null;
+          ns.characters = Array.isArray(msg.characters) ? msg.characters.map(c => tagRemoteChar(ns, c)) : [];
+          ns.squadTraces = Array.isArray(msg.squadTraces) ? msg.squadTraces.slice(0, 30).map(t => tagRemoteTrace(ns, t)) : [];
+          scheduleMonitorBroadcast(true);
+        } else if (msg.type === 'cmd-ack' && msg.ack) {
+          const tag = '[☁' + cfg.shortLabel + '] ';
+          const taggedAck = { ...msg.ack, charName: tag + String(msg.ack.charName || '') };
+          const payload = JSON.stringify({ type: 'cmd-ack', ack: taggedAck });
+          for (const mc of [...monitorWsClients]) {
+            if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
+          }
+        } else if (msg.type === 'cmd-trace' && msg.trace) {
+          const taggedTr = tagRemoteTrace(ns, msg.trace);
+          const ix = ns.squadTraces.findIndex(x => x.cmdId === taggedTr.cmdId);
+          if (ix >= 0) ns.squadTraces[ix] = taggedTr; else ns.squadTraces.unshift(taggedTr);
+          if (ns.squadTraces.length > 30) ns.squadTraces.length = 30;
+          const payload = JSON.stringify({ type: 'cmd-trace', trace: taggedTr });
+          for (const mc of [...monitorWsClients]) {
+            if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
+          }
+        }
+      };
+      sock.onerror = () => {};
+      sock.onclose = () => {
+        if (ns.ws === sock) ns.ws = null;
+        const wasConn = ns.connected;
+        ns.connected = false;
+        if (wasConn) scheduleMonitorBroadcast(true);
+        scheduleWs();
+      };
+    };
+
+    const scheduleWs = () => {
+      if (remoteBridgeStopped) return;
+      ns.wsFailStreak = Math.min(6, ns.wsFailStreak + 1);
+      const wait = Math.min(8000, 1500 + ns.wsFailStreak * 1000);
+      ns.wsTimer = setTimeout(() => { ns.wsTimer = null; connectWs(); }, wait);
+    };
+
+    if (cfg.ssh && cfg.ssh.enabled !== false) {
+      launchSsh();
+      ns.wsTimer = setTimeout(() => { ns.wsTimer = null; connectWs(); }, 1200);
+    } else {
+      connectWs();
+    }
+  };
+
+  const stopAllRemoteBridges = () => {
+    remoteBridgeStopped = true;
+    for (const ns of remoteNodeStates.values()) {
+      if (ns.sshTimer) { clearTimeout(ns.sshTimer); ns.sshTimer = null; }
+      if (ns.wsTimer) { clearTimeout(ns.wsTimer); ns.wsTimer = null; }
+      if (ns.ws) { try { ns.ws.close(); } catch (_) {} ns.ws = null; }
+      if (ns.sshProc) { try { ns.sshProc.kill(); } catch (_) {} ns.sshProc = null; }
+    }
+  };
+
+  const configuredRemoteNodes = loadRemoteNodeConfigs();
+  for (const rnCfg of configuredRemoteNodes) {
+    startRemoteNodeBridge(rnCfg);
+  }
+
   const closeAllSquadWaiters = () => {
+    stopAllRemoteBridges();
     if (monitorPushTimer) { clearTimeout(monitorPushTimer); monitorPushTimer = null; }
     clearInterval(monitorKeepaliveTimer);
     for (const mc of [...monitorWsClients]) {
@@ -1798,7 +2136,7 @@ function startServer(opts = {}) {
       } catch (err) {
         return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message });
       }
-      const r = dispatchMonitorControl(body);
+      const r = await dispatchMonitorControl(body);
       return sendJson(res, r.ok ? 200 : 400, r);
     }
 
@@ -2230,6 +2568,11 @@ function startServer(opts = {}) {
   server.keepAliveTimeout = 30000;
   server.headersTimeout = 35000;
   server.on('close', closeAllSquadWaiters);
+  const onSigClose = () => { try { stopAllRemoteBridges(); } catch (_) {} try { server.close(); } catch (_) {} process.exit(0); };
+  if (require.main === module) {
+    process.on('SIGINT', onSigClose);
+    process.on('SIGTERM', onSigClose);
+  }
 
   server.on('error', (err) => {
     if (err && err.code === 'EADDRINUSE' && !opts.quiet) {
@@ -2250,6 +2593,10 @@ function startServer(opts = {}) {
       console.log('  位址   : http://' + HOST + ':' + addr.port);
       console.log('  腳本   : ' + (snap ? ('v' + snap.version + ' (' + Math.round(snap.byteLen / 1024) + ' KB)') : '未找到 latest'));
       console.log('  安裝頁 : http://' + HOST + ':' + addr.port + '/install/loader.user.js');
+      console.log('  指揮台 : http://' + HOST + ':' + addr.port + '/monitor');
+      if (configuredRemoteNodes.length) {
+        console.log('  遠端橋 : ' + configuredRemoteNodes.map(n => n.label + ' (127.0.0.1:' + n.localPort + ')').join(', '));
+      }
       console.log('  資料夾 : ' + paths.dataDir);
       console.log('  狀態   : 已就緒 (rev #' + globalRev + ' · 角色 ' + Object.keys(profilesState.profiles || {}).length + ' 組)');
       console.log('  備份   : 自動保留最近 ' + MAX_BACKUPS + ' 份於 data\\backups\\');

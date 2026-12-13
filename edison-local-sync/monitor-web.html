@@ -88,6 +88,7 @@ select.sel{background:var(--card);border:1px solid var(--bd2);border-radius:7px;
     <span class="pill" id="ws-pill">⏳ 連線中…</span>
     <span class="pill" id="ver-pill">腳本 —</span>
     <span class="pill" id="prof-pill">角色檔 —</span>
+    <span id="remote-pills" style="display:inline-flex;gap:6px;flex-wrap:wrap"></span>
   </div>
   <div class="top-right">
     <select class="sel" id="grp-sel" title="選擇伺服器與組隊頻道">
@@ -276,6 +277,8 @@ select.sel{background:var(--card);border:1px solid var(--bd2);border-radius:7px;
     const st = snap.serverStats || {};
     $('ver-pill').textContent = '腳本 v' + (snap.serverVersion || '—');
     $('prof-pill').textContent = '角色檔 ' + (st.profileCount ?? 0) + ' 組 (rev #' + (st.rev ?? 0) + ')';
+    const rNodes = Array.isArray(st.remoteNodes) ? st.remoteNodes : [];
+    $('remote-pills').innerHTML = rNodes.map(rn => `<span class="pill ${rn.connected?'ok':'warn'}">☁ ${esc(rn.label)}: ${rn.connected?('已連線 ('+(rn.charCount||0)+'人)'):'連線中…'}</span>`).join('');
     $('k-online').textContent = (s.onlineCount || 0) + ' / ' + (s.inWorldCount || 0);
     $('k-auto').textContent = (s.autoTotalCount || 0) + ' (' + (s.autoEdisonCount || 0) + '/' + (s.autoGameCount || 0) + ')';
     $('k-pk').textContent = (s.pkCount || 0) + ' / ' + (s.alertCount || 0);
