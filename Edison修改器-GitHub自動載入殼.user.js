@@ -1,8 +1,10 @@
 // ==UserScript==
 // @name         Edison修改器 (GitHub自動載入殼)
 // @namespace    https://webl1.com/
-// @version      7.1.0-gh-loader
-// @description  直連 GitHub 私人 Repo 自動抓取最新 Edison 修改器與角色設定檔（0ms 快取秒開、相容無 unsafe-eval CSP、支援 GitHub/本機雙源）
+// @version      7.1.1-gh-loader
+// @description  直連 GitHub 公開 Repo 免 Token 自動抓取最新 Edison 修改器與角色設定檔（0ms 快取秒開、ETag 304 零限額檢查、支援 raw 備援與本機雙源）
+// @updateURL    https://raw.githubusercontent.com/nick1122/edison-project/main/Edison%E4%BF%AE%E6%94%B9%E5%99%A8-GitHub%E8%87%AA%E5%8B%95%E8%BC%89%E5%85%A5%E6%AE%BC.user.js
+// @downloadURL  https://raw.githubusercontent.com/nick1122/edison-project/main/Edison%E4%BF%AE%E6%94%B9%E5%99%A8-GitHub%E8%87%AA%E5%8B%95%E8%BC%89%E5%85%A5%E6%AE%BC.user.js
 // @match        https://s2.webl1.com/*
 // @match        https://*.webl1.com/*
 // @run-at       document-start
@@ -162,8 +164,8 @@
         hintMsg ? '<div style="margin-bottom:8px;padding:6px 8px;border-radius:7px;background:rgba(255,184,92,.14);border:1px solid rgba(255,184,92,.4);color:#ffe0a8;font-size:11px">' + hintMsg + '</div>' : '',
         '<div style="font-size:11px;color:#9cb6d0;margin-bottom:4px">GitHub Repo (owner/repo)</div>',
         '<input id="gh-repo" type="text" style="width:100%;box-sizing:border-box;padding:6px 8px;margin-bottom:8px;border-radius:6px;border:1px solid #2e4a68;background:#081220;color:#eef5ff;font-size:11.5px">',
-        '<div style="font-size:11px;color:#9cb6d0;margin-bottom:4px">GitHub Fine-grained Token（私人 Repo 必填，只讀 Contents 即可）</div>',
-        '<input id="gh-token" type="password" placeholder="貼上 github_pat_... 或 ghp_..." style="width:100%;box-sizing:border-box;padding:6px 8px;margin-bottom:8px;border-radius:6px;border:1px solid #2e4a68;background:#081220;color:#eef5ff;font-size:11.5px">',
+        '<div style="font-size:11px;color:#9cb6d0;margin-bottom:4px">GitHub Token（公開 Repo 免填留空即可；私人 Repo 才需填寫）</div>',
+        '<input id="gh-token" type="password" placeholder="公開 Repo 留空免填" style="width:100%;box-sizing:border-box;padding:6px 8px;margin-bottom:8px;border-radius:6px;border:1px solid #2e4a68;background:#081220;color:#eef5ff;font-size:11.5px">',
         '<div style="display:flex;gap:8px;margin-bottom:8px">',
         '  <div style="flex:1"><div style="font-size:11px;color:#9cb6d0;margin-bottom:3px">更新來源順序</div>',
         '    <select id="gh-mode" style="width:100%;padding:5px 6px;border-radius:6px;border:1px solid #2e4a68;background:#081220;color:#eef5ff;font-size:11px">',
@@ -184,7 +186,7 @@
         '  <button type="button" id="gh-save" style="flex:1;padding:7px 10px;border-radius:7px;border:1px solid #4ef2df;background:#12454c;color:#e8fffc;font-weight:800;font-size:11.5px;cursor:pointer">✓ 驗證並同步最新腳本</button>',
         '  <button type="button" id="gh-cancel" style="padding:7px 10px;border-radius:7px;border:1px solid #35506d;background:rgba(255,255,255,.06);color:#c5d8eb;font-size:11.5px;cursor:pointer">關閉</button>',
         '</div>',
-        '<div style="margin-top:8px;font-size:10px;color:#7e99b5;line-height:1.4">建立 Token：GitHub Settings → Developer settings → Fine-grained tokens → 選 nick1122/edison-project → Contents: Read-only。Token 僅儲存在本機 Tampermonkey，絕不上傳。</div>'
+        '<div style="margin-top:8px;font-size:10px;color:#7e99b5;line-height:1.4">公開 Repo（nick1122/edison-project）完全免 Token，開遊戲即自動比對最新版並透過 ETag 304 零限額檢查。</div>'
       ].join('');
 
       wrap.addEventListener('keydown', (ev) => ev.stopPropagation());
@@ -288,7 +290,7 @@
     booted = true;
   }
 
-  function gmRequest(url, headers, timeoutMs) {
+  function gmRequestEx(url, headers, timeoutMs) {
     return new Promise((resolve, reject) => {
       if (typeof GM_xmlhttpRequest !== 'function') {
         return reject(new Error('缺少 GM_xmlhttpRequest 權限'));
@@ -302,12 +304,18 @@
           timeout: timeoutMs || 10000,
           onload: (res) => {
             const st = Number(res?.status) || 0;
+            const rawHdrs = String(res?.responseHeaders || '');
+            const etagM = /^etag\s*:\s*(.+)$/im.exec(rawHdrs);
+            const etag = etagM ? etagM[1].trim() : '';
+            if (st === 304) {
+              return resolve({ status: 304, text: '', etag });
+            }
             if (st < 200 || st >= 300) {
-              const err = new Error('HTTP ' + st + (st === 401 ? '（Token 無效或已過期）' : (st === 404 ? '（找不到 Repo 或 Token 無此 Repo 讀取權限）' : '')));
+              const err = new Error('HTTP ' + st + (st === 401 ? '（Token 無效或已過期）' : (st === 403 ? '（GitHub API 暫時限流）' : (st === 404 ? '（找不到 Repo 或檔案）' : ''))));
               err.status = st;
               return reject(err);
             }
-            resolve(String(res.responseText || ''));
+            resolve({ status: st, text: String(res.responseText || ''), etag });
           },
           onerror: () => reject(new Error('網路連線失敗：' + url)),
           ontimeout: () => reject(new Error('連線逾時：' + url))
@@ -316,6 +324,16 @@
         reject(e);
       }
     });
+  }
+
+  async function gmRequest(url, headers, timeoutMs) {
+    const r = await gmRequestEx(url, headers, timeoutMs);
+    return r.text;
+  }
+
+  function rawGithubUrl(cfg, ref, filePath) {
+    const encodedPath = String(filePath || '').split('/').map((s) => encodeURIComponent(s)).join('/');
+    return 'https://raw.githubusercontent.com/' + cfg.repo + '/' + encodeURIComponent(ref || cfg.branch) + '/' + encodedPath;
   }
 
   function extractVersionFromCode(code) {
@@ -415,15 +433,76 @@
     return h;
   }
 
+  async function fetchFromGitHubRawFallback(cfg, cachedMeta, opts) {
+    const bust = '?t=' + Date.now();
+    const code = await gmRequest(rawGithubUrl(cfg, cfg.branch, cfg.scriptPath) + bust, {}, 20000);
+    if (!code || code.length < 50000 || !code.includes('EDISON_VERSION=')) {
+      throw new Error('GitHub Raw 腳本不完整（長度 ' + (code ? code.length : 0) + '）');
+    }
+    const version = extractVersionFromCode(code);
+    const pseudoSha = 'raw:' + version + ':' + code.length;
+    const scriptUpdated = !booted || !cachedMeta || opts.forceRedownload || cachedMeta.version !== version || cachedMeta.size !== code.length;
+
+    let profResult = null;
+    if (opts.forceProfiles || cfg.syncProfiles) {
+      try {
+        const profText = await gmRequest(rawGithubUrl(cfg, cfg.branch, cfg.profilesPath) + bust, {}, 12000);
+        profResult = mergeProfilesFromGitHub(profText, !!opts.forceOverwriteProfiles);
+      } catch (e) {
+        console.warn('[Edison GH Loader] raw profiles.json 同步略過：', e);
+      }
+    }
+    return {
+      source: 'github-raw',
+      sha: scriptUpdated ? pseudoSha : (cachedMeta?.sha || pseudoSha),
+      treeEtag: cachedMeta?.treeEtag || '',
+      version,
+      code: scriptUpdated ? code : '',
+      scriptUpdated,
+      profilesSha: cachedMeta?.profilesSha || '',
+      profResult
+    };
+  }
+
   async function fetchFromGitHub(cfg, cachedMeta, opts) {
     const apiBase = 'https://api.github.com/repos/' + cfg.repo;
-    const treeRaw = await gmRequest(
-      apiBase + '/git/trees/' + encodeURIComponent(cfg.branch) + '?recursive=1',
-      ghHeaders(cfg.token, 'application/vnd.github+json'),
-      8000
-    );
-    const tree = JSON.parse(treeRaw);
+    const treeHeaders = ghHeaders(cfg.token, 'application/vnd.github+json');
+    const canUseEtag = !!(booted && cachedMeta && cachedMeta.treeEtag && !opts.forceRedownload && !opts.forceProfiles);
+    if (canUseEtag) {
+      treeHeaders['If-None-Match'] = cachedMeta.treeEtag;
+    }
+
+    let treeRes;
+    try {
+      treeRes = await gmRequestEx(
+        apiBase + '/git/trees/' + encodeURIComponent(cfg.branch) + '?recursive=1',
+        treeHeaders,
+        8000
+      );
+    } catch (err) {
+      // Unauthenticated GitHub API rate-limited (403) -> seamlessly fall back to raw.githubusercontent.com
+      if (!cfg.token && (err?.status === 403 || err?.status === 429)) {
+        return fetchFromGitHubRawFallback(cfg, cachedMeta, opts);
+      }
+      throw err;
+    }
+
+    if (treeRes.status === 304) {
+      return {
+        source: 'github',
+        sha: cachedMeta.sha,
+        treeEtag: treeRes.etag || cachedMeta.treeEtag,
+        version: cachedMeta.version || 'latest',
+        code: '',
+        scriptUpdated: false,
+        profilesSha: cachedMeta.profilesSha || '',
+        profResult: null
+      };
+    }
+
+    const tree = JSON.parse(treeRes.text);
     if (!tree || !Array.isArray(tree.tree)) throw new Error('無法讀取 GitHub 檔案樹');
+    const treeEtag = treeRes.etag || cachedMeta?.treeEtag || '';
 
     const scriptNode = tree.tree.find((x) => x && x.type === 'blob' && x.path === cfg.scriptPath);
     if (!scriptNode || !scriptNode.sha) {
@@ -435,11 +514,19 @@
     let version = cachedMeta?.version || 'latest';
 
     if (opts.forceRedownload || !booted || !cachedMeta || cachedMeta.sha !== scriptNode.sha) {
-      code = await gmRequest(
-        apiBase + '/git/blobs/' + scriptNode.sha,
-        ghHeaders(cfg.token, 'application/vnd.github.raw+json'),
-        20000
-      );
+      try {
+        code = await gmRequest(
+          apiBase + '/git/blobs/' + scriptNode.sha,
+          ghHeaders(cfg.token, 'application/vnd.github.raw+json'),
+          20000
+        );
+      } catch (err) {
+        if (!cfg.token && (err?.status === 403 || err?.status === 429)) {
+          code = await gmRequest(rawGithubUrl(cfg, cfg.branch, cfg.scriptPath) + '?t=' + Date.now(), {}, 20000);
+        } else {
+          throw err;
+        }
+      }
       if (!code || code.length < 50000 || !code.includes('EDISON_VERSION=')) {
         throw new Error('GitHub 下載的腳本不完整（長度 ' + (code ? code.length : 0) + '）');
       }
@@ -452,11 +539,20 @@
     const profNode = tree.tree.find((x) => x && x.type === 'blob' && x.path === cfg.profilesPath);
     if (profNode && profNode.sha && (opts.forceProfiles || (cfg.syncProfiles && profNode.sha !== profilesSha))) {
       try {
-        const profText = await gmRequest(
-          apiBase + '/git/blobs/' + profNode.sha,
-          ghHeaders(cfg.token, 'application/vnd.github.raw+json'),
-          12000
-        );
+        let profText = '';
+        try {
+          profText = await gmRequest(
+            apiBase + '/git/blobs/' + profNode.sha,
+            ghHeaders(cfg.token, 'application/vnd.github.raw+json'),
+            12000
+          );
+        } catch (err) {
+          if (!cfg.token && (err?.status === 403 || err?.status === 429)) {
+            profText = await gmRequest(rawGithubUrl(cfg, cfg.branch, cfg.profilesPath) + '?t=' + Date.now(), {}, 12000);
+          } else {
+            throw err;
+          }
+        }
         profResult = mergeProfilesFromGitHub(profText, !!opts.forceOverwriteProfiles);
         profilesSha = profNode.sha;
       } catch (e) {
@@ -467,6 +563,7 @@
     return {
       source: 'github',
       sha: scriptNode.sha,
+      treeEtag,
       version,
       code,
       scriptUpdated,
@@ -531,10 +628,6 @@
         try {
           res = await fetchFromLocal(cfg, cachedMeta, 1400);
         } catch (_) {
-          if (!cfg.token) {
-            if (!booted || opts.forceManual) showSettingsModal('本機同步服務未啟動，請填入 GitHub Token 以改從私人 Repo 自動更新。');
-            return { ok: false, error: '本機未啟動且尚未設定 GitHub Token' };
-          }
           res = await fetchFromGitHub(cfg, cachedMeta, opts);
         }
       } else {
@@ -552,10 +645,6 @@
             })
             .catch(() => {});
         }
-        if (!cfg.token) {
-          if (!booted || opts.forceManual) showSettingsModal('首次使用請填入 GitHub Fine-grained Token（只讀 Contents），之後每次開遊戲自動從 GitHub 抓取最新版。');
-          return { ok: false, error: '尚未設定 GitHub Token' };
-        }
         res = await fetchFromGitHub(cfg, cachedMeta, opts);
       }
 
@@ -563,6 +652,7 @@
         source: res.source,
         version: res.version,
         sha: res.sha,
+        treeEtag: res.treeEtag || cachedMeta?.treeEtag || '',
         profilesSha: res.profilesSha || cachedMeta?.profilesSha || '',
         size: res.code ? res.code.length : (cachedMeta?.size || 0),
         updatedAt: Date.now()
@@ -663,7 +753,7 @@
       GM_registerMenuCommand('📥 立即從 GitHub 拉取設定檔 (profiles.json)', () => {
         checkAndSync({ forceManual: true, forceProfiles: true, forceOverwriteProfiles: true });
       });
-      GM_registerMenuCommand('🔑 設定／更換 GitHub Token 與來源模式', () => { showSettingsModal(''); });
+      GM_registerMenuCommand('⚙ 設定 GitHub Repo 與更新來源模式', () => { showSettingsModal(''); });
       GM_registerMenuCommand('🗑 清除快取並重新從 GitHub 下載', () => {
         gmSet(CODE_KEY, '');
         gmSet(META_KEY, '');
