@@ -344,6 +344,7 @@ select.sel{background:var(--card);border:1px solid var(--bd2);border-radius:7px;
           <span>📍 ${esc(c.mapName || (c.mapId!=null?('地圖'+c.mapId):'未進圖'))}${c.x!=null?(' ('+c.x+','+c.y+')'):''}</span>
           ${c.weightPct!=null?`<span>🎒 負重 ${c.weightPct}%</span>`:''}
           ${c.goldPerHour>0?`<span>💰 ${fmtNum(c.goldPerHour)}/時</span>`:''}
+          ${c.goldSinceAuto!=null?`<span style="color:${c.goldSinceAuto>0?'#5bf5c8':(c.goldSinceAuto<0?'#ff847d':'#ffd46b')}">📊 AUTO金幣 ${c.goldSinceAuto>=0?'+':''}${fmtNum(c.goldSinceAuto)}</span>`:''}
           ${c.kills10m>0?`<span>⚔ ${c.kills10m}殺/10m</span>`:''}
         </div>
         <div class="c-state">${esc(c.stateSummary || '待命中')}${c.squadFollowAllActive?' · 🧲全動作跟隨':''}</div>

@@ -1438,6 +1438,8 @@ function startServer(opts = {}) {
       goldLootSession: goldLootSess,
       goldNetSession: Math.round(Number(raw.goldNetSession) || 0),
       gold10m: Math.max(0, Math.round(Number(raw.gold10m) || 0)),
+      goldSinceAuto: (raw.goldSinceAuto != null && Number.isFinite(Number(raw.goldSinceAuto))) ? Math.round(Number(raw.goldSinceAuto)) : null,
+      autoStartAt: Math.max(0, Math.round(Number(raw.autoStartAt) || 0)),
       squadRole: String(raw.squadRole || 'off').slice(0, 16),
       squadActive: !!raw.squadActive,
       squadChannel: Math.max(1, Math.min(9, Math.round(Number(raw.squadChannel) || 1))),
