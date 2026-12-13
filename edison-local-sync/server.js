@@ -1316,7 +1316,7 @@ function startServer(opts = {}) {
     if (!monitorWsClients.size) return;
     const now = Date.now();
     const gap = now - monitorLastPushAt;
-    if (immediate && gap >= 120) {
+    if (immediate && gap >= 45) {
       if (monitorPushTimer) { clearTimeout(monitorPushTimer); monitorPushTimer = null; }
       broadcastMonitorSnapshotNow();
       return;
@@ -1325,7 +1325,7 @@ function startServer(opts = {}) {
     monitorPushTimer = setTimeout(() => {
       monitorPushTimer = null;
       broadcastMonitorSnapshotNow();
-    }, Math.max(80, 400 - gap));
+    }, Math.max(30, 140 - gap));
   };
 
   const monitorKeepaliveTimer = setInterval(() => {
@@ -1810,6 +1810,9 @@ function startServer(opts = {}) {
         '-N',
         '-L', '127.0.0.1:' + cfg.localPort + ':127.0.0.1:' + remotePort,
         '-o', 'BatchMode=yes',
+        '-o', 'Compression=no',
+        '-o', 'TCPKeepAlive=yes',
+        '-o', 'IPQoS=throughput',
         '-o', 'ServerAliveInterval=20',
         '-o', 'ServerAliveCountMax=3',
         '-o', 'ExitOnForwardFailure=yes',
@@ -1898,7 +1901,7 @@ function startServer(opts = {}) {
 
     if (cfg.ssh && cfg.ssh.enabled !== false) {
       launchSsh();
-      ns.wsTimer = setTimeout(() => { ns.wsTimer = null; connectWs(); }, 1200);
+      ns.wsTimer = setTimeout(() => { ns.wsTimer = null; connectWs(); }, 700);
     } else {
       connectWs();
     }
