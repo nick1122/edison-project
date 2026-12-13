@@ -1228,6 +1228,7 @@ function startServer(opts = {}) {
         remoteNodesSummary.push({
           id: ns.cfg.id,
           label: ns.cfg.label,
+          host: ns.activeHost || '',
           connected: fresh,
           charCount: rChars.length,
           serverVersion: ns.serverVersion || '',
@@ -1785,9 +1786,64 @@ function startServer(opts = {}) {
     };
   };
 
+  const persistRemoteNodeHost = (nodeId, newHost) => {
+    const cfgFile = path.join(paths.dataDir, 'remote-nodes.json');
+    try {
+      if (!fs.existsSync(cfgFile)) return;
+      const raw = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      if (!raw || !Array.isArray(raw.nodes)) return;
+      let changed = false;
+      for (const n of raw.nodes) {
+        if (n && String(n.id || '') === String(nodeId) && n.ssh && typeof n.ssh === 'object') {
+          if (String(n.ssh.host || '') !== newHost) {
+            n.ssh.host = newHost;
+            changed = true;
+          }
+        }
+      }
+      if (changed) atomicWriteFile(cfgFile, JSON.stringify(raw, null, 2) + '\n');
+    } catch (_) {}
+  };
+
+  const resolveGcloudRunningIp = (sshCfg, cb) => {
+    const inst = String(sshCfg?.gcloudInstance || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!inst) { cb(''); return; }
+    const proj = String(sshCfg?.gcloudProject || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '');
+    const zone = String(sshCfg?.gcloudZone || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+    const args = [
+      'compute', 'instances', 'list',
+      '--filter=name=' + inst + ' AND status=RUNNING',
+      '--format=value(networkInterfaces[0].accessConfigs[0].natIP)'
+    ];
+    if (proj) args.push('--project=' + proj);
+    if (zone) args.push('--zones=' + zone);
+    let done = false;
+    const finish = (ip) => {
+      if (done) return;
+      done = true;
+      cb(ip);
+    };
+    try {
+      const cmd = process.platform === 'win32' ? 'gcloud.cmd' : 'gcloud';
+      const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, shell: process.platform === 'win32' });
+      let out = '';
+      const tm = setTimeout(() => { try { p.kill(); } catch (_) {} finish(''); }, 12000);
+      p.stdout.on('data', d => { out += String(d || ''); });
+      p.on('error', () => { clearTimeout(tm); finish(''); });
+      p.on('exit', () => {
+        clearTimeout(tm);
+        const ips = out.split(/\r?\n/).map(s => s.trim()).filter(s => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(s));
+        finish(ips[0] || '');
+      });
+    } catch (_) {
+      finish('');
+    }
+  };
+
   const startRemoteNodeBridge = (cfg) => {
     const ns = {
       cfg,
+      activeHost: String(cfg.ssh?.host || '').trim(),
       connected: false,
       lastRxAt: 0,
       serverVersion: '',
@@ -1797,6 +1853,8 @@ function startServer(opts = {}) {
       sshProc: null,
       sshTimer: null,
       sshFailStreak: 0,
+      lastIpResolveAt: 0,
+      resolvingIp: false,
       ws: null,
       wsTimer: null,
       wsFailStreak: 0
@@ -1805,11 +1863,14 @@ function startServer(opts = {}) {
 
     const launchSsh = () => {
       if (remoteBridgeStopped || !cfg.ssh || cfg.ssh.enabled === false) return;
+      const targetHost = String(ns.activeHost || cfg.ssh.host || '').trim();
+      if (!targetHost) return;
       const remotePort = Math.max(1024, Math.min(65535, Number(cfg.ssh.remotePort) || 38945));
       const args = [
         '-N',
         '-L', '127.0.0.1:' + cfg.localPort + ':127.0.0.1:' + remotePort,
         '-o', 'BatchMode=yes',
+        '-o', 'ConnectTimeout=8',
         '-o', 'Compression=no',
         '-o', 'TCPKeepAlive=yes',
         '-o', 'IPQoS=throughput',
@@ -1820,7 +1881,7 @@ function startServer(opts = {}) {
       ];
       if (cfg.ssh.keyPath) args.push('-i', String(cfg.ssh.keyPath));
       if (cfg.ssh.port) args.push('-p', String(cfg.ssh.port));
-      args.push(String(cfg.ssh.user || 'User') + '@' + String(cfg.ssh.host));
+      args.push(String(cfg.ssh.user || 'User') + '@' + targetHost);
       try {
         const proc = spawn('ssh', args, { stdio: 'ignore', windowsHide: true });
         ns.sshProc = proc;
@@ -1830,6 +1891,23 @@ function startServer(opts = {}) {
           if (remoteBridgeStopped) return;
           if (Date.now() - startedAt > 15000) ns.sshFailStreak = 0;
           else ns.sshFailStreak = Math.min(6, ns.sshFailStreak + 1);
+          const canAutoResolve = !!(cfg.ssh?.gcloudInstance && ns.sshFailStreak >= 1 && !ns.resolvingIp && (Date.now() - ns.lastIpResolveAt) >= 20000);
+          if (canAutoResolve) {
+            ns.resolvingIp = true;
+            ns.lastIpResolveAt = Date.now();
+            resolveGcloudRunningIp(cfg.ssh, (nextIp) => {
+              ns.resolvingIp = false;
+              if (remoteBridgeStopped) return;
+              if (nextIp && nextIp !== ns.activeHost) {
+                console.log('[EdisonBridge] Auto-resolved ' + cfg.id + ' IP: ' + (ns.activeHost || '(none)') + ' -> ' + nextIp);
+                ns.activeHost = nextIp;
+                ns.sshFailStreak = 0;
+                persistRemoteNodeHost(cfg.id, nextIp);
+                if (ns.sshTimer) { clearTimeout(ns.sshTimer); ns.sshTimer = null; }
+                launchSsh();
+              }
+            });
+          }
           const wait = Math.min(15000, 2500 + ns.sshFailStreak * 2000);
           ns.sshTimer = setTimeout(() => { ns.sshTimer = null; launchSsh(); }, wait);
         });
