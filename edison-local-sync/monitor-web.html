@@ -229,9 +229,9 @@ select.sel{background:var(--card);border:1px solid var(--bd2);border-radius:7px;
       if (msg.type === 'snapshot') {
         snap = msg;
         render();
-      } else if (msg.type === 'cmd-ack') {
-        const a = msg.ack || {};
-        toast((a.ok ? '✓ ' : '⚠ ') + (a.charName || '角色') + ' [' + a.action + ']：' + (a.detail || ''), !a.ok);
+      } else if (msg.type === 'control-ack' || msg.type === 'cmd-ack') {
+        const a = msg.ack || msg || {};
+        toast((a.ok ? '✓ ' : '⚠ ') + (a.charName || '角色') + ' [' + (a.action || '') + ']：' + (a.detail || ''), !a.ok);
         $('cmd-feedback').textContent = (a.charName || '') + '：' + (a.detail || a.action || '');
       } else if (msg.type === 'cmd-trace' && snap) {
         const t = msg.trace;

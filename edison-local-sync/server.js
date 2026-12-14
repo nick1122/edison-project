@@ -601,13 +601,17 @@ function startServer(opts = {}) {
   const SQUAD_PEER_TTL_MS = 10000;
   const SQUAD_MAX_EVENTS = 160;
   const SQUAD_MAX_CMD_EVENTS = 128;
-  const SQUAD_HB_KEEPALIVE_WAKE_MS = 2200;
+  const SQUAD_HB_KEEPALIVE_WAKE_MS = 1800;
   const SQUAD_MEMBER_POS_WAKE_MS = 1200;
+  const SQUAD_MEMBER_FOLLOW_POS_WAKE_MS = 320;
+  const SQUAD_PEER_GRACE_MS = 2500;
+  const SQUAD_WS_IDLE_REAP_MS = 45000;
   const SQUAD_INTEL_COALESCE_MS = 600;
   const SQUAD_URGENT_INTEL_REASONS = new Set(['abs-break', 'absBarrier', 'stun-end', 'stun', 'mummy', 'sleep', 'decay', 'pollute', 'trueTarget', 'low-hp', 'cancel', 'erase']);
   const SQUAD_VALID_TYPES = new Set(['hb', 'cmd', 'sos', 'intel', 'bye']);
   const SQUAD_DESTRUCTIVE_CMDS = new Set(['town-stone', 'leader-item-tp', 'leader-warp']);
   const SQUAD_SOS_REPLAY_MS = 3500;
+  const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
   const squadDelayWaiters = new Set();
   const monitorTabs = new Map();
   const monitorClosedTabs = new Map();
@@ -622,34 +626,61 @@ function startServer(opts = {}) {
   const MONITOR_STALE_MS = 18000;
   const MONITOR_EXPIRE_MS = 180000; // keep frozen/stale tabs visible 3m for 60s auto-rescue; closed tabs vanish instantly via telemetry-bye
   const MONITOR_CMD_TTL_MS = 25000;
-  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name']);
+  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits']);
   let monitorPushTimer = null;
   let monitorLastPushAt = 0;
+
+  const pushTraceToMonitorAndLeader = (trace) => {
+    if (!trace) return;
+    const payload = JSON.stringify({ type: 'cmd-trace', trace });
+    if (monitorWsClients.size) {
+      for (const mc of [...monitorWsClients]) {
+        if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
+      }
+    }
+    if (trace.leaderTabId) {
+      const lwc = findSquadWsByTabId(trace.leaderTabId);
+      if (lwc && lwc.socket && !lwc.socket.destroyed && lwc.socket.writable) {
+        wsSendText(lwc.socket, payload);
+      }
+    }
+  };
 
   const recordSquadCmdIssued = (chan, storedMsg, seq, via, delivered, now) => {
     if (!storedMsg || storedMsg.type !== 'cmd' || storedMsg.cmd === 'heal-claim') return;
     const cmdId = String(storedMsg.cmdId || ('sc_' + seq + '_' + now)).slice(0, 64);
     storedMsg.cmdId = cmdId;
+    const buildExpected = () => {
+      const arr = [];
+      for (const [pid, prec] of chan.peers) {
+        if (pid === storedMsg.tabId) continue;
+        const pm = prec?.msg;
+        if (!pm) continue;
+        if (storedMsg.cmd !== 'focus' && pm.role !== 'member') continue;
+        arr.push({ tabId: pid, charName: String(pm.name || pm.rawName || pid.slice(0, 8)), bid: String(pm._bid || '') });
+      }
+      return arr;
+    };
+    const buildDetail = () => String(storedMsg.warpName || storedMsg.tpKind || storedMsg.targetName || (storedMsg.cmd === 'leader-portal' && Number.isFinite(Number(storedMsg.portalX)) && Number.isFinite(Number(storedMsg.portalY)) ? (`圖${storedMsg.fromMap ?? '?'} (${Math.round(Number(storedMsg.portalX))},${Math.round(Number(storedMsg.portalY))})` + (storedMsg.targetMap != null && storedMsg.targetMap !== storedMsg.fromMap ? `→圖${storedMsg.targetMap}` : '')) : ''));
     const existingTrace = monitorCmdTraceById.get(cmdId);
     if (existingTrace) {
+      if (existingTrace.via === 'bc' && !existingTrace.leaderTabId) {
+        existingTrace.seq = seq;
+        existingTrace.srv = chan.srv || existingTrace.srv || 's2';
+        existingTrace.leaderName = String(storedMsg.leaderName || existingTrace.leaderName || '');
+        existingTrace.leaderTabId = String(storedMsg.tabId || '');
+        existingTrace.leaderBid = String(storedMsg._bid || '');
+        existingTrace.via = via;
+        existingTrace.wsClients = chan.wsClients.size;
+        existingTrace.detail = buildDetail() || existingTrace.detail;
+        if (!existingTrace.expectedMembers.length) existingTrace.expectedMembers = buildExpected();
+      }
       existingTrace.delivered = (existingTrace.delivered || 0) + delivered;
       existingTrace.staggerSent = Math.max(existingTrace.staggerSent || 0, Number(storedMsg._staggerSeq) || 0);
-      if (monitorWsClients.size) {
-        const payload = JSON.stringify({ type: 'cmd-trace', trace: existingTrace });
-        for (const mc of [...monitorWsClients]) {
-          if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
-        }
-      }
+      pushTraceToMonitorAndLeader(existingTrace);
       return;
     }
-    const expected = [];
-    for (const [pid, prec] of chan.peers) {
-      if (pid === storedMsg.tabId) continue;
-      const pm = prec?.msg;
-      if (!pm) continue;
-      if (storedMsg.cmd !== 'focus' && pm.role !== 'member') continue;
-      expected.push({ tabId: pid, charName: String(pm.name || pm.rawName || pid.slice(0, 8)), bid: String(pm._bid || '') });
-    }
+    const expected = buildExpected();
     const trace = {
       cmdId,
       seq,
@@ -663,7 +694,7 @@ function startServer(opts = {}) {
       via,
       wsClients: chan.wsClients.size,
       delivered,
-      detail: String(storedMsg.warpName || storedMsg.tpKind || storedMsg.targetName || (storedMsg.cmd === 'leader-portal' && Number.isFinite(Number(storedMsg.portalX)) && Number.isFinite(Number(storedMsg.portalY)) ? (`圖${storedMsg.fromMap ?? '?'} (${Math.round(Number(storedMsg.portalX))},${Math.round(Number(storedMsg.portalY))})` + (storedMsg.targetMap != null && storedMsg.targetMap !== storedMsg.fromMap ? `→圖${storedMsg.targetMap}` : '')) : '')),
+      detail: buildDetail(),
       expectedMembers: expected,
       responses: []
     };
@@ -673,12 +704,7 @@ function startServer(opts = {}) {
       const old = monitorCmdTraces.shift();
       if (old) monitorCmdTraceById.delete(old.cmdId);
     }
-    if (monitorWsClients.size) {
-      const payload = JSON.stringify({ type: 'cmd-trace', trace });
-      for (const mc of [...monitorWsClients]) {
-        if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
-      }
-    }
+    pushTraceToMonitorAndLeader(trace);
   };
 
   const ingestSquadCmdTrace = (raw) => {
@@ -688,15 +714,16 @@ function startServer(opts = {}) {
     const cmd = String(raw.cmd || '').trim().slice(0, 32);
     const tabId = String(raw.tabId || '').trim().slice(0, 64);
     if (!cmd || !tabId) return { ok: false, error: 'MISSING_FIELDS' };
+    const rawSrv = normSquadSrv(raw.server || '') || 's2';
 
     let trace = cmdId ? monitorCmdTraceById.get(cmdId) : null;
     if (!trace) {
-      // Match recent trace with same cmd + ch within last 6s (for same-browser BC commands that arrived before WS)
+      // Match recent trace with same cmd + ch + srv within last 6s (for same-browser BC commands that arrived before WS)
       const chNum = Math.max(1, Math.min(9, Math.round(Number(raw.ch) || 1)));
       for (let i = monitorCmdTraces.length - 1; i >= 0; i--) {
         const t = monitorCmdTraces[i];
         if ((now - t.ts) > 6000) break;
-        if (t.cmd === cmd && t.ch === chNum) { trace = t; break; }
+        if (t.cmd === cmd && t.ch === chNum && (t.srv || 's2') === rawSrv) { trace = t; break; }
       }
     }
     if (!trace) {
@@ -705,11 +732,11 @@ function startServer(opts = {}) {
         cmdId: syntheticId,
         seq: 0,
         ts: now,
-        srv: normSquadSrv(raw.server || '') || 's2',
+        srv: rawSrv,
         ch: Math.max(1, Math.min(9, Math.round(Number(raw.ch) || 1))),
         cmd,
         leaderName: String(raw.leaderName || ''),
-        leaderTabId: '',
+        leaderTabId: String(raw.leaderTabId || '').slice(0, 64),
         leaderBid: '',
         via: 'bc',
         wsClients: 0,
@@ -724,6 +751,8 @@ function startServer(opts = {}) {
         const old = monitorCmdTraces.shift();
         if (old) monitorCmdTraceById.delete(old.cmdId);
       }
+    } else if (!trace.leaderTabId && raw.leaderTabId) {
+      trace.leaderTabId = String(raw.leaderTabId).slice(0, 64);
     }
 
     const resp = {
@@ -740,12 +769,7 @@ function startServer(opts = {}) {
     if (idx >= 0) trace.responses[idx] = resp;
     else trace.responses.push(resp);
 
-    if (monitorWsClients.size) {
-      const payload = JSON.stringify({ type: 'cmd-trace', trace });
-      for (const mc of [...monitorWsClients]) {
-        if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
-      }
-    }
+    pushTraceToMonitorAndLeader(trace);
     return { ok: true, cmdId: trace.cmdId };
   };
 
@@ -1329,8 +1353,32 @@ function startServer(opts = {}) {
     }, Math.max(30, 140 - gap));
   };
 
+  let lastSquadHousekeepAt = 0;
   const monitorKeepaliveTimer = setInterval(() => {
     if (monitorWsClients.size) broadcastMonitorSnapshotNow();
+    const now = Date.now();
+    if (now - lastSquadHousekeepAt >= 15000) {
+      lastSquadHousekeepAt = now;
+      for (const [qTid, q] of monitorCmdQueues) {
+        const alive = Array.isArray(q) ? q.filter(c => c && (now - (c.issuedAt || now)) <= MONITOR_CMD_TTL_MS) : [];
+        if (!alive.length) monitorCmdQueues.delete(qTid);
+        else if (alive.length !== q.length) monitorCmdQueues.set(qTid, alive);
+      }
+      for (const [ck, c] of squadChannels) {
+        for (const wc of [...c.wsClients]) {
+          if ((now - (wc.lastSeenAt || wc.openedAt || now)) > SQUAD_WS_IDLE_REAP_MS) {
+            c.wsClients.delete(wc);
+            for (const tm of wc.delayTimers) clearTimeout(tm);
+            wc.delayTimers.clear();
+            try { wc.socket.destroy(); } catch (_) {}
+          }
+        }
+        pruneSquadChannel(c, now);
+        if (!c.wsClients.size && !c.waiters.size && !c.peers.size && !c.peerGraceTimers.size && (now - (c.lastActivityAt || 0)) > 300000) {
+          squadChannels.delete(ck);
+        }
+      }
+    }
   }, 2000);
   if (typeof monitorKeepaliveTimer.unref === 'function') monitorKeepaliveTimer.unref();
 
@@ -1340,6 +1388,7 @@ function startServer(opts = {}) {
     if (!tabId) return { ok: false, error: 'MISSING_TAB_ID' };
     if (raw.type === 'telemetry-bye') {
       monitorTabs.delete(tabId);
+      monitorCmdQueues.delete(tabId);
       monitorClosedTabs.set(tabId, Date.now());
       scheduleMonitorBroadcast(true);
       return { ok: true, removed: true };
@@ -1485,16 +1534,24 @@ function startServer(opts = {}) {
     return { ok: true, charKey, count: monitorTabs.size, commands };
   };
 
+  const squadPortalSig = (lp) => lp ? [lp.fm ?? '', lp.tm ?? '', lp.x ?? '', lp.y ?? '', lp.dx ?? '', lp.dy ?? '', lp.at ?? ''].join(':') : '';
+
   const squadHbSig = (m) => [
     String(m.role || ''),
     m.active === false ? 0 : 1,
     m.mapId == null ? '' : Number(m.mapId),
     m.x == null ? '' : Math.round(Number(m.x)),
     m.y == null ? '' : Math.round(Number(m.y)),
+    m.walking ? 1 : 0,
+    m.hdx == null ? '' : Math.round(Number(m.hdx)),
+    m.hdy == null ? '' : Math.round(Number(m.hdy)),
     m.dead ? 1 : 0,
     m.autoOn ? 1 : 0,
     m.gameAutoOn ? 1 : 0,
     m.followAllActive ? 1 : 0,
+    String(m.followAllPhase || ''),
+    String(m.stage || ''),
+    m.supportOnly ? 1 : 0,
     m.pkEnabled ? 1 : 0,
     Number(m.pkTargetId) || 0,
     m.pkTargetIsTrueBoss ? 1 : 0,
@@ -1503,9 +1560,14 @@ function startServer(opts = {}) {
     m.pkTargetY == null ? '' : Math.round(Number(m.pkTargetY)),
     m.pkTargetIntel ? (String(m.pkTargetIntel.hpPct ?? '') + ':' + (Array.isArray(m.pkTargetIntel.tags) ? m.pkTargetIntel.tags.join(',') : '')) : '',
     (m.role === 'leader' ? (Number(m.autoTargetId) || 0) : 0),
+    squadPortalSig(m.lastPortal),
+    Array.isArray(m.portalTrail) ? m.portalTrail.length : 0,
     m.hpPct == null ? -1 : Math.round(Number(m.hpPct)),
+    m.mpPct == null ? -1 : Math.round(Number(m.mpPct)),
+    m.hasteSt == null ? '' : Number(m.hasteSt),
     m.poisoned ? 1 : 0,
-    m.safeZone ? 1 : 0
+    m.safeZone ? 1 : 0,
+    String(m.leaderNameCfg || '')
   ].join('|');
 
   // Core non-position state signature for Members: walking (x,y) alone should NOT tear down other browsers' sockets 50x/sec
@@ -1517,6 +1579,9 @@ function startServer(opts = {}) {
     m.autoOn ? 1 : 0,
     m.gameAutoOn ? 1 : 0,
     m.followAllActive ? 1 : 0,
+    String(m.followAllPhase || ''),
+    String(m.stage || ''),
+    m.supportOnly ? 1 : 0,
     m.pkEnabled ? 1 : 0,
     Number(m.pkTargetId) || 0,
     m.pkTargetIsTrueBoss ? 1 : 0,
@@ -1524,9 +1589,13 @@ function startServer(opts = {}) {
     m.pkTargetX == null ? '' : Math.round(Number(m.pkTargetX)),
     m.pkTargetY == null ? '' : Math.round(Number(m.pkTargetY)),
     (m.role === 'leader' ? (Number(m.autoTargetId) || 0) : 0),
+    squadPortalSig(m.lastPortal),
     (m.hpPct != null && Number(m.hpPct) < 95) ? Math.floor(Number(m.hpPct) / 5) : 19,
+    (m.mpPct != null && Number(m.mpPct) < 95) ? Math.floor(Number(m.mpPct) / 10) : 9,
+    m.hasteSt == null ? '' : Number(m.hasteSt),
     m.poisoned ? 1 : 0,
-    m.safeZone ? 1 : 0
+    m.safeZone ? 1 : 0,
+    String(m.leaderNameCfg || '')
   ].join('|');
 
   const normSquadSrv = (rawSrv) => {
@@ -1546,8 +1615,10 @@ function startServer(opts = {}) {
     const key = srv ? (srv + ':' + ch) : String(ch);
     let c = squadChannels.get(key);
     if (!c) {
-      c = { key, ch, srv, seq: 1, events: [], cmdEvents: [], peers: new Map(), waiters: new Set(), wsClients: new Set(), intelAt: new Map(), tabVers: new Map() };
+      c = { key, ch, srv, seq: 1, events: [], cmdEvents: [], peers: new Map(), peerGraceTimers: new Map(), waiters: new Set(), wsClients: new Set(), intelAt: new Map(), tabVers: new Map(), lastActivityAt: Date.now() };
       squadChannels.set(key, c);
+    } else {
+      c.lastActivityAt = Date.now();
     }
     return c;
   };
@@ -1557,9 +1628,104 @@ function startServer(opts = {}) {
     if (bid && m._bid && m._bid === bid) return true;
     return false;
   };
+  const isMsgEligibleFor = (chan, m, tabId, bid) => {
+    if (isSelfOrSameBrowserFor(m, tabId, bid)) return false;
+    if (m.type === 'cmd' && m.targetTabId) {
+      if (tabId && m.targetTabId === tabId) return true;
+      // If target tab has a direct WS on this channel, don't fan out to unrelated tabs; otherwise allow bridge peers of target's browser
+      for (const wc of chan.wsClients) {
+        if (wc.tabId === m.targetTabId) return false;
+      }
+      const targetRec = chan.peers.get(m.targetTabId);
+      if (targetRec?.msg?._bid && bid && targetRec.msg._bid !== bid) return false;
+    }
+    if (m.type === 'cmd' && m._staggerFallback && tabId && Array.isArray(m._coveredTabIds) && m._coveredTabIds.includes(tabId)) {
+      return false;
+    }
+    return true;
+  };
+  const cancelPeerGraceTimer = (chan, tabId) => {
+    if (!chan || !tabId) return;
+    const tm = chan.peerGraceTimers.get(tabId);
+    if (tm) { clearTimeout(tm); chan.peerGraceTimers.delete(tabId); }
+  };
+  const emitSyntheticBye = (chan, tabId) => {
+    if (!chan || !tabId) return;
+    const prev = chan.peers.get(tabId);
+    if (!prev) return;
+    const senderBid = String(prev.msg?._bid || '');
+    chan.peers.delete(tabId);
+    chan.tabVers.delete(tabId);
+    const now = Date.now();
+    const seq = ++chan.seq;
+    const byeMsg = { type: 'bye', ch: chan.ch, tabId, _bid: senderBid, _srv: chan.srv || 's2', ts: now, _synthetic: true };
+    const ev = { seq, ts: now, msg: byeMsg };
+    chan.cmdEvents.push(ev);
+    if (chan.cmdEvents.length > SQUAD_MAX_CMD_EVENTS) chan.cmdEvents.shift();
+    if (chan.wsClients.size) {
+      const wsPayload = JSON.stringify({ type: 'events', ch: chan.ch, seq: chan.seq, bootId: SERVER_BOOT_ID, serverNow: now, events: [ev] });
+      for (const wc of [...chan.wsClients]) {
+        if (isSelfOrSameBrowserFor(byeMsg, wc.tabId, wc.bid)) continue;
+        if (!wsSendText(wc.socket, wsPayload)) chan.wsClients.delete(wc);
+      }
+    }
+    for (const w of [...chan.waiters]) {
+      if (isSelfOrSameBrowserFor(byeMsg, w.tabId, w.bid)) continue;
+      chan.waiters.delete(w);
+      if (w.timer) clearTimeout(w.timer);
+      if (!w.res.writableEnded) {
+        try { sendJson(w.res, 200, { ok: true, ch: chan.ch, seq: chan.seq, bootId: SERVER_BOOT_ID, serverNow: now, events: [ev] }); } catch (_) {}
+      }
+    }
+  };
+  const schedulePeerDisconnectGrace = (chan, tabId) => {
+    if (!chan || !tabId || !chan.peers.has(tabId)) return;
+    for (const wc of chan.wsClients) if (wc.tabId === tabId) return;
+    for (const w of chan.waiters) if (w.tabId === tabId) return;
+    cancelPeerGraceTimer(chan, tabId);
+    const tm = setTimeout(() => {
+      chan.peerGraceTimers.delete(tabId);
+      for (const wc of chan.wsClients) if (wc.tabId === tabId) return;
+      for (const w of chan.waiters) if (w.tabId === tabId) return;
+      emitSyntheticBye(chan, tabId);
+    }, SQUAD_PEER_GRACE_MS);
+    if (typeof tm.unref === 'function') tm.unref();
+    chan.peerGraceTimers.set(tabId, tm);
+  };
+  const evictTabFromOtherChannels = (tabId, keepChanKey) => {
+    if (!tabId) return;
+    for (const [ck, c] of squadChannels) {
+      if (ck === keepChanKey) continue;
+      cancelPeerGraceTimer(c, tabId);
+      for (const oldWc of [...c.wsClients]) {
+        if (oldWc.tabId === tabId) {
+          c.wsClients.delete(oldWc);
+          for (const tm of oldWc.delayTimers) clearTimeout(tm);
+          oldWc.delayTimers.clear();
+          try { oldWc.socket.destroy(); } catch (_) {}
+        }
+      }
+      for (const oldW of [...c.waiters]) {
+        if (oldW.tabId === tabId) {
+          c.waiters.delete(oldW);
+          if (oldW.timer) { clearTimeout(oldW.timer); oldW.timer = null; }
+          try { if (!oldW.res.writableEnded) sendJson(oldW.res, 200, { ok: true, ch: c.ch, seq: oldW.sinceSeq, bootId: SERVER_BOOT_ID, serverNow: Date.now(), events: [] }); } catch (_) {}
+        }
+      }
+      if (c.peers.has(tabId)) emitSyntheticBye(c, tabId);
+    }
+  };
+  const canDeltaReplay = (chan, since, clientBootId) => {
+    if (!clientBootId || clientBootId !== SERVER_BOOT_ID) return false;
+    if (!(since > 0 && since <= chan.seq)) return false;
+    const minEvSeq = chan.events.length ? chan.events[0].seq : chan.seq;
+    const minCmdSeq = chan.cmdEvents.length ? chan.cmdEvents[0].seq : chan.seq;
+    const oldest = Math.min(minEvSeq, minCmdSeq);
+    return since >= (oldest - 1);
+  };
   const collectPendingFor = (chan, sinceSeq, tabId, bid) => {
-    const pendingCmd = chan.cmdEvents.filter(e => e.seq > sinceSeq && !isSelfOrSameBrowserFor(e.msg, tabId, bid));
-    const pendingHb = chan.events.filter(e => e.seq > sinceSeq && !isSelfOrSameBrowserFor(e.msg, tabId, bid));
+    const pendingCmd = chan.cmdEvents.filter(e => e.seq > sinceSeq && isMsgEligibleFor(chan, e.msg, tabId, bid));
+    const pendingHb = chan.events.filter(e => e.seq > sinceSeq && isMsgEligibleFor(chan, e.msg, tabId, bid));
     // Priority: deliver urgent cmd/sos events (in seq order) BEFORE routine hb/intel events
     return pendingCmd.length && pendingHb.length
       ? pendingCmd.concat(pendingHb)
@@ -1600,23 +1766,22 @@ function startServer(opts = {}) {
     }
   };
   const buildSquadSnapshot = (chan, tabId, bid, freshJoin, now) => {
-    const isSelfOrSameBrowser = (m) => isSelfOrSameBrowserFor(m, tabId, bid);
     const snapEvents = [];
     for (const [pid, rec] of chan.peers) {
       if (tabId && pid === tabId) continue;
       if (bid && rec.msg?._bid && rec.msg._bid === bid) continue;
-      snapEvents.push({ seq: chan.seq, ts: rec.at, msg: rec.msg });
+      snapEvents.push({ seq: chan.seq, ts: rec.at, ageMs: Math.max(0, now - rec.at), msg: rec.msg });
     }
     const cmdReplayCut = now - SQUAD_CMD_REPLAY_MS;
     const sosReplayCut = now - SQUAD_SOS_REPLAY_MS;
     let latestNonDestructiveCmdTs = 0;
     for (const ce of chan.cmdEvents) {
-      if (ce.ts >= cmdReplayCut && ce.msg?.type === 'cmd' && ce.msg.cmd !== 'heal-claim' && !SQUAD_DESTRUCTIVE_CMDS.has(ce.msg.cmd) && !isSelfOrSameBrowser(ce.msg)) {
+      if (ce.ts >= cmdReplayCut && ce.msg?.type === 'cmd' && ce.msg.cmd !== 'heal-claim' && !SQUAD_DESTRUCTIVE_CMDS.has(ce.msg.cmd) && isMsgEligibleFor(chan, ce.msg, tabId, bid)) {
         if (ce.ts > latestNonDestructiveCmdTs) latestNonDestructiveCmdTs = ce.ts;
       }
     }
     for (const ce of chan.cmdEvents) {
-      if (!ce.msg || isSelfOrSameBrowser(ce.msg)) continue;
+      if (!ce.msg || !isMsgEligibleFor(chan, ce.msg, tabId, bid)) continue;
       if (ce.msg.type === 'sos') {
         if (ce.ts >= sosReplayCut) snapEvents.push(ce);
         continue;
@@ -1643,6 +1808,7 @@ function startServer(opts = {}) {
     const now = Date.now();
     const chan = getSquadChannel(msg.ch, msg._srv || '');
     pruneSquadChannel(chan, now);
+    cancelPeerGraceTimer(chan, tabId);
     const storedMsg = { ...msg, ch: chan.ch, tabId };
     if (senderBid) storedMsg._bid = senderBid;
     const senderVer = String(msg._ver || '').trim().slice(0, 32);
@@ -1657,8 +1823,10 @@ function startServer(opts = {}) {
       const prev = chan.peers.get(tabId);
       const isLeaderHb = storedMsg.role === 'leader';
       const isCombatHb = isLeaderHb || !!storedMsg.pkEnabled;
+      const isFollowFast = !!(storedMsg.followAllActive || storedMsg.followAllPhase === 'following' || storedMsg.followAllPhase === 'portal');
+      const posWakeMs = isFollowFast ? SQUAD_MEMBER_FOLLOW_POS_WAKE_MS : SQUAD_MEMBER_POS_WAKE_MS;
       const exactUnchanged = !!(prev && prev.sig === sig && (now - (prev.wokeAt || 0)) < SQUAD_HB_KEEPALIVE_WAKE_MS);
-      const memberPosOnly = !!(!isCombatHb && prev && prev.coreSig === coreSig && (now - (prev.wokeAt || 0)) < SQUAD_MEMBER_POS_WAKE_MS);
+      const memberPosOnly = !!(!isCombatHb && prev && prev.coreSig === coreSig && (now - (prev.wokeAt || 0)) < posWakeMs);
       const suppress = exactUnchanged || memberPosOnly;
       chan.peers.set(tabId, { at: now, sig, coreSig, wokeAt: suppress ? (prev.wokeAt || now) : now, msg: storedMsg });
       if (suppress) shouldBroadcast = false;
@@ -1680,7 +1848,7 @@ function startServer(opts = {}) {
     }
 
     if (!shouldBroadcast) {
-      return { ok: true, ch: chan.ch, seq: chan.seq, delivered: 0, coalesced: true, peers: chan.peers.size };
+      return { ok: true, ch: chan.ch, seq: chan.seq, bootId: SERVER_BOOT_ID, serverNow: now, delivered: 0, coalesced: true, peers: chan.peers.size };
     }
 
     const seq = ++chan.seq;
@@ -1698,12 +1866,11 @@ function startServer(opts = {}) {
 
     let delivered = 0;
     if (wakeWaiters) {
-      // 1) Instant 0ms WebSocket push to all connected remote-browser WS clients
+      // 1) Instant 0ms WebSocket push to eligible connected remote-browser WS clients
       if (chan.wsClients.size) {
-        const wsPayload = JSON.stringify({ type: 'events', ch: chan.ch, seq: chan.seq, events: [ev] });
+        const wsPayload = JSON.stringify({ type: 'events', ch: chan.ch, seq: chan.seq, bootId: SERVER_BOOT_ID, serverNow: now, events: [ev] });
         for (const wc of [...chan.wsClients]) {
-          if (wc.tabId && wc.tabId === tabId) continue;
-          if (senderBid && wc.bid && wc.bid === senderBid) continue;
+          if (!isMsgEligibleFor(chan, storedMsg, wc.tabId, wc.bid)) continue;
           if (wsSendText(wc.socket, wsPayload)) {
             delivered++;
           } else {
@@ -1711,23 +1878,22 @@ function startServer(opts = {}) {
           }
         }
       }
-      // 2) Instant 0ms wake to any open HTTP long-poll/short-poll waiters
+      // 2) Instant 0ms wake to eligible open HTTP long-poll waiters
       for (const w of [...chan.waiters]) {
-        if (w.tabId && w.tabId === tabId) continue;
-        if (senderBid && w.bid && w.bid === senderBid) continue;
+        if (!isMsgEligibleFor(chan, storedMsg, w.tabId, w.bid)) continue;
         chan.waiters.delete(w);
         if (w.timer) clearTimeout(w.timer);
         if (!w.res.writableEnded) {
           delivered++;
           const batch = (chan.seq > w.sinceSeq + 1) ? collectPendingFor(chan, w.sinceSeq, w.tabId, w.bid) : [ev];
           try { w.res.socket?.setNoDelay?.(true); } catch (_) {}
-          try { sendJson(w.res, 200, { ok: true, ch: chan.ch, seq: chan.seq, events: batch.length ? batch : [ev] }); } catch (_) {}
+          try { sendJson(w.res, 200, { ok: true, ch: chan.ch, seq: chan.seq, bootId: SERVER_BOOT_ID, serverNow: now, events: batch.length ? batch : [ev] }); } catch (_) {}
         }
       }
     }
     logSquadHttp({ op: via === 'ws' ? 'ws-post' : 'post', ch: chan.key, tabId, bid: senderBid, type: mType, cmd: storedMsg.cmd || '', name: storedMsg.leaderName || storedMsg.name || '', seq, bcast: shouldBroadcast, wake: wakeWaiters, delivered, ws: chan.wsClients.size, waiters: chan.waiters.size });
     if (mType === 'cmd') recordSquadCmdIssued(chan, storedMsg, seq, via, delivered, now);
-    return { ok: true, ch: chan.ch, seq, delivered, peers: chan.peers.size };
+    return { ok: true, ch: chan.ch, seq, bootId: SERVER_BOOT_ID, serverNow: now, delivered, peers: chan.peers.size };
   };
 
   // =========================================================================
@@ -1944,10 +2110,11 @@ function startServer(opts = {}) {
           ns.characters = Array.isArray(msg.characters) ? msg.characters.map(c => tagRemoteChar(ns, c)) : [];
           ns.squadTraces = Array.isArray(msg.squadTraces) ? msg.squadTraces.slice(0, 30).map(t => tagRemoteTrace(ns, t)) : [];
           scheduleMonitorBroadcast(true);
-        } else if (msg.type === 'cmd-ack' && msg.ack) {
+        } else if (msg.type === 'control-ack' || (msg.type === 'cmd-ack' && msg.ack)) {
+          const srcAck = msg.ack || msg;
           const tag = '[☁' + cfg.shortLabel + '] ';
-          const taggedAck = { ...msg.ack, charName: tag + String(msg.ack.charName || '') };
-          const payload = JSON.stringify({ type: 'cmd-ack', ack: taggedAck });
+          const taggedAck = { ...srcAck, type: 'control-ack', charName: tag + String(srcAck.charName || '') };
+          const payload = JSON.stringify(taggedAck);
           for (const mc of [...monitorWsClients]) {
             if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
           }
@@ -2016,6 +2183,8 @@ function startServer(opts = {}) {
       try { if (!d.res.writableEnded) sendJson(d.res, 200, { ok: true, ms: 0 }); } catch (_) {}
     }
     for (const c of squadChannels.values()) {
+      for (const tm of c.peerGraceTimers.values()) clearTimeout(tm);
+      c.peerGraceTimers.clear();
       for (const wc of [...c.wsClients]) {
         c.wsClients.delete(wc);
         for (const tm of wc.delayTimers) clearTimeout(tm);
@@ -2339,25 +2508,28 @@ function startServer(opts = {}) {
       const tabId = String(parsedUrl.searchParams.get('tabId') || '').trim().slice(0, 64);
       const bid = String(parsedUrl.searchParams.get('bid') || '').trim().slice(0, 64);
       const ver = String(parsedUrl.searchParams.get('ver') || '').trim().slice(0, 32);
+      const clientBootId = String(parsedUrl.searchParams.get('bootId') || '').trim().slice(0, 32);
       const freshJoin = parsedUrl.searchParams.get('fresh') === '1';
       if (tabId && ver) chan.tabVers.set(tabId, ver);
+      if (tabId) { evictTabFromOtherChannels(tabId, chan.key); cancelPeerGraceTimer(chan, tabId); }
       const waitStr = parsedUrl.searchParams.get('wait');
       const waitRaw = (waitStr !== null && waitStr.trim() !== '') ? Number(waitStr) : NaN;
       const waitMs = Number.isFinite(waitRaw) ? Math.max(0, Math.min(25000, Math.floor(waitRaw))) : 18000;
       const now = Date.now();
       pruneSquadChannel(chan, now);
 
-      // First join or server restarted (since === 0 or since > chan.seq): deliver live peer snapshot + recent cmd/sos
-      if (since === 0 || since > chan.seq) {
+      // First join, server restarted (bootId mismatch), or seq gap: deliver live peer snapshot + recent cmd/sos
+      const bootMismatch = !!(clientBootId && clientBootId !== SERVER_BOOT_ID);
+      if (since === 0 || since > chan.seq || bootMismatch || (clientBootId && !canDeltaReplay(chan, since, clientBootId))) {
         const snapEvents = buildSquadSnapshot(chan, tabId, bid, freshJoin, now);
-        logSquadHttp({ op: 'poll-snap', ch: chan.key, tabId, bid, since, seq: chan.seq, ev: snapEvents.length, fresh: freshJoin });
-        return sendJson(res, 200, { ok: true, ch: chan.ch, seq: chan.seq, snapshot: true, events: snapEvents });
+        logSquadHttp({ op: 'poll-snap', ch: chan.key, tabId, bid, since, seq: chan.seq, ev: snapEvents.length, fresh: freshJoin, bootMismatch });
+        return sendJson(res, 200, { ok: true, ch: chan.ch, seq: chan.seq, bootId: SERVER_BOOT_ID, serverNow: now, snapshot: true, events: snapEvents });
       }
 
       const pending = collectPendingFor(chan, since, tabId, bid);
       if (pending.length || waitMs === 0) {
         if (pending.length) logSquadHttp({ op: 'poll-imm', ch: chan.key, tabId, bid, since, seq: chan.seq, ev: pending.length });
-        return sendJson(res, 200, { ok: true, ch: chan.ch, seq: chan.seq, events: pending });
+        return sendJson(res, 200, { ok: true, ch: chan.ch, seq: chan.seq, bootId: SERVER_BOOT_ID, serverNow: now, events: pending });
       }
 
       if (tabId) {
@@ -2366,7 +2538,7 @@ function startServer(opts = {}) {
             chan.waiters.delete(oldW);
             if (oldW.timer) { clearTimeout(oldW.timer); oldW.timer = null; }
             logSquadHttp({ op: 'poll-dedup', ch: chan.key, tabId, bid, ageMs: now - (oldW.openedAt || now) });
-            try { if (!oldW.res.writableEnded) sendJson(oldW.res, 200, { ok: true, ch: chan.ch, seq: oldW.sinceSeq, events: [] }); } catch (_) {}
+            try { if (!oldW.res.writableEnded) sendJson(oldW.res, 200, { ok: true, ch: chan.ch, seq: oldW.sinceSeq, bootId: SERVER_BOOT_ID, serverNow: now, events: [] }); } catch (_) {}
           }
         }
       }
@@ -2381,7 +2553,7 @@ function startServer(opts = {}) {
         if (!res.writableEnded) {
           const missed = collectPendingFor(chan, waiter.sinceSeq, tabId, bid);
           if (missed.length || waitMs >= 1000) logSquadHttp({ op: 'poll-tmo', ch: chan.key, tabId, bid, since: waiter.sinceSeq, seq: chan.seq, ev: missed.length, ageMs: Date.now() - waiter.openedAt });
-          try { sendJson(res, 200, { ok: true, ch: chan.ch, seq: chan.seq, events: missed }); } catch (_) {}
+          try { sendJson(res, 200, { ok: true, ch: chan.ch, seq: chan.seq, bootId: SERVER_BOOT_ID, serverNow: Date.now(), events: missed }); } catch (_) {}
         }
       }, waitMs);
       req.on('close', () => {
@@ -2466,8 +2638,11 @@ function startServer(opts = {}) {
                   broadcastMonitorSnapshotNow();
                 }
                 else if (msg?.type === 'control') {
-                  const ctrlRes = dispatchMonitorControl(msg);
-                  wsSendText(socket, { type: 'control-result', reqId: String(msg.reqId || ''), ...ctrlRes });
+                  Promise.resolve(dispatchMonitorControl(msg)).then(ctrlRes => {
+                    wsSendText(socket, { type: 'control-result', reqId: String(msg.reqId || ''), ...(ctrlRes && typeof ctrlRes === 'object' ? ctrlRes : { ok: false }) });
+                  }).catch(err => {
+                    wsSendText(socket, { type: 'control-result', reqId: String(msg.reqId || ''), ok: false, error: String(err?.message || err) });
+                  });
                 }
               } catch (_) {}
             }
@@ -2489,12 +2664,17 @@ function startServer(opts = {}) {
       const tabId = String(parsedUrl.searchParams.get('tabId') || '').trim().slice(0, 64);
       const bid = String(parsedUrl.searchParams.get('bid') || '').trim().slice(0, 64);
       const ver = String(parsedUrl.searchParams.get('ver') || '').trim().slice(0, 32);
+      const clientBootId = String(parsedUrl.searchParams.get('bootId') || '').trim().slice(0, 32);
+      const sinceRaw = Number(parsedUrl.searchParams.get('since'));
+      const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : 0;
       const freshJoin = parsedUrl.searchParams.get('fresh') === '1';
       if (tabId && ver) chan.tabVers.set(tabId, ver);
       const now = Date.now();
       pruneSquadChannel(chan, now);
 
       if (tabId) {
+        evictTabFromOtherChannels(tabId, chan.key);
+        cancelPeerGraceTimer(chan, tabId);
         for (const oldWc of [...chan.wsClients]) {
           if (oldWc.tabId === tabId) {
             chan.wsClients.delete(oldWc);
@@ -2507,13 +2687,14 @@ function startServer(opts = {}) {
 
       const wc = { socket, tabId, bid, ver, ch: chan.ch, srv: chan.srv, openedAt: now, lastSeenAt: now, delayTimers: new Set() };
       chan.wsClients.add(wc);
-      logSquadHttp({ op: 'ws-open', ch: chan.key, tabId, bid, ver, ws: chan.wsClients.size });
-
-      const snapEvents = buildSquadSnapshot(chan, tabId, bid, freshJoin, now);
-      wsSendText(socket, { type: 'welcome', ch: chan.ch, seq: chan.seq, snapshot: true, events: snapEvents });
+      const useDelta = canDeltaReplay(chan, since, clientBootId);
+      const initEvents = useDelta ? collectPendingFor(chan, since, tabId, bid) : buildSquadSnapshot(chan, tabId, bid, freshJoin, now);
+      logSquadHttp({ op: 'ws-open', ch: chan.key, tabId, bid, ver, ws: chan.wsClients.size, delta: useDelta, since, ev: initEvents.length });
+      wsSendText(socket, { type: 'welcome', ch: chan.ch, seq: chan.seq, bootId: SERVER_BOOT_ID, serverNow: now, snapshot: !useDelta, events: initEvents });
 
       let buf = (head && head.length) ? Buffer.from(head) : Buffer.alloc(0);
       let fragChunks = null;
+      let fragBytes = 0;
 
       const handleWsText = (text) => {
         wc.lastSeenAt = Date.now();
@@ -2521,7 +2702,7 @@ function startServer(opts = {}) {
         try { data = JSON.parse(text); } catch (_) { return; }
         if (!data || typeof data !== 'object') return;
         if (data.type === 'ping') {
-          wsSendText(socket, { type: 'pong', ts: Date.now() });
+          wsSendText(socket, { type: 'pong', ts: Date.now(), serverNow: Date.now(), bootId: SERVER_BOOT_ID });
           return;
         }
         if (data.type === 'telemetry' || data.type === 'telemetry-bye') {
@@ -2551,6 +2732,10 @@ function startServer(opts = {}) {
         if (data.type === 'delay') {
           const delayMs = Number.isFinite(Number(data.ms)) ? Math.max(10, Math.min(15000, Math.floor(Number(data.ms)))) : 85;
           const id = data.id;
+          if (wc.delayTimers.size >= 16) {
+            const oldestTm = wc.delayTimers.values().next().value;
+            if (oldestTm) { clearTimeout(oldestTm); wc.delayTimers.delete(oldestTm); }
+          }
           const tm = setTimeout(() => {
             wc.delayTimers.delete(tm);
             wsSendText(socket, { type: 'delay-ack', id, ms: delayMs, now: Date.now() });
@@ -2614,15 +2799,20 @@ function startServer(opts = {}) {
           if (opcode === 0x1) {
             if (fin) {
               fragChunks = null;
+              fragBytes = 0;
               handleWsText(payload.toString('utf8'));
             } else {
               fragChunks = [payload];
+              fragBytes = payload.length;
             }
           } else if (opcode === 0x0 && fragChunks) {
+            fragBytes += payload.length;
+            if (fragBytes > 262144) { fragChunks = null; fragBytes = 0; try { socket.destroy(); } catch (_) {} return; }
             fragChunks.push(payload);
             if (fin) {
               const joined = Buffer.concat(fragChunks).toString('utf8');
               fragChunks = null;
+              fragBytes = 0;
               handleWsText(joined);
             }
           }
@@ -2634,6 +2824,7 @@ function startServer(opts = {}) {
         for (const tm of wc.delayTimers) clearTimeout(tm);
         wc.delayTimers.clear();
         logSquadHttp({ op: 'ws-close', ch: chan.key, tabId, bid, ageMs: Date.now() - wc.openedAt, ws: chan.wsClients.size });
+        if (tabId) schedulePeerDisconnectGrace(chan, tabId);
       };
       socket.on('data', (chunk) => {
         if (buf.length + chunk.length > 262144) { try { socket.destroy(); } catch (_) {} return; }
