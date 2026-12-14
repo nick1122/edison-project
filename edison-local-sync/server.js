@@ -663,7 +663,7 @@ function startServer(opts = {}) {
       via,
       wsClients: chan.wsClients.size,
       delivered,
-      detail: String(storedMsg.warpName || storedMsg.tpKind || storedMsg.targetName || ''),
+      detail: String(storedMsg.warpName || storedMsg.tpKind || storedMsg.targetName || (storedMsg.cmd === 'leader-portal' && Number.isFinite(Number(storedMsg.portalX)) && Number.isFinite(Number(storedMsg.portalY)) ? (`圖${storedMsg.fromMap ?? '?'} (${Math.round(Number(storedMsg.portalX))},${Math.round(Number(storedMsg.portalY))})` + (storedMsg.targetMap != null && storedMsg.targetMap !== storedMsg.fromMap ? `→圖${storedMsg.targetMap}` : '')) : '')),
       expectedMembers: expected,
       responses: []
     };
