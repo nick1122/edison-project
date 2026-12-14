@@ -1107,18 +1107,18 @@ function startServer(opts = {}) {
           dead: !!m.dead,
           reconnecting: false,
           linkState: 'open',
-          mapId: m.mapId ?? null,
-          mapName: m.mapId != null ? ('地圖 ' + m.mapId) : '',
-          x: m.x ?? null,
-          y: m.y ?? null,
+          mapId: (m.mapId != null && Number.isFinite(Number(m.mapId))) ? Number(m.mapId) : null,
+          mapName: (m.mapId != null && Number.isFinite(Number(m.mapId))) ? ('地圖 ' + Number(m.mapId)) : '',
+          x: (m.x != null && Number.isFinite(Number(m.x))) ? Math.round(Number(m.x)) : null,
+          y: (m.y != null && Number.isFinite(Number(m.y))) ? Math.round(Number(m.y)) : null,
           zoneKind: m.safeZone ? 'safe' : 'normal',
           polyName: '',
-          hp: m.hp ?? null,
-          maxHp: m.hpMax ?? null,
-          hpPct: m.hpPct ?? null,
-          mp: m.mp ?? null,
-          maxMp: m.mpMax ?? null,
-          mpPct: m.mpPct ?? null,
+          hp: (m.hp != null && Number.isFinite(Number(m.hp))) ? Math.round(Number(m.hp)) : null,
+          maxHp: (m.hpMax != null && Number.isFinite(Number(m.hpMax))) ? Math.round(Number(m.hpMax)) : null,
+          hpPct: (m.hpPct != null && Number.isFinite(Number(m.hpPct))) ? Math.max(0, Math.min(100, Math.round(Number(m.hpPct)))) : null,
+          mp: (m.mp != null && Number.isFinite(Number(m.mp))) ? Math.round(Number(m.mp)) : null,
+          maxMp: (m.mpMax != null && Number.isFinite(Number(m.mpMax))) ? Math.round(Number(m.mpMax)) : null,
+          mpPct: (m.mpPct != null && Number.isFinite(Number(m.mpPct))) ? Math.max(0, Math.min(100, Math.round(Number(m.mpPct)))) : null,
           weightPct: null,
           weightWarn: '',
           bagPct: null,
@@ -1521,13 +1521,14 @@ function startServer(opts = {}) {
       pkReason: String(raw.pkReason || '').slice(0, 120),
       tripStage: String(raw.tripStage || '').slice(0, 24),
       deathReturnStage: String(raw.deathReturnStage || '').slice(0, 24),
+      pathHuntStage: String(raw.pathHuntStage || '').slice(0, 24),
       stateSummary: String(raw.stateSummary || '').slice(0, 80),
       tabTitle: String(raw.tabTitle || '').slice(0, 96),
       controlCapable: !!raw.controlCapable,
       basicOnly: false,
       updatedAt: now
     };
-    const urgentChange = !prev || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId;
+    const urgentChange = !prev || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage;
     monitorTabs.set(tabId, rec);
     scheduleMonitorBroadcast(urgentChange);
     const commands = via === 'http' ? drainMonitorCmds(tabId, now) : [];
@@ -2255,7 +2256,17 @@ function startServer(opts = {}) {
       }
       const rawHtml = fs.readFileSync(htmlPath, 'utf8');
       const rendered = rawHtml.replace('__EDISON_MONITOR_TOKEN__', JSON.stringify(keys.token));
-      return sendText(res, 200, 'text/html; charset=utf-8', rendered);
+      const buf = Buffer.from(rendered, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': buf.length,
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer'
+      });
+      res.end(buf);
+      return;
     }
 
     if (req.method === 'GET' && urlPath === '/install/loader.user.js') {

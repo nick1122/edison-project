@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
@@ -11,6 +12,17 @@ public sealed class SyncKeyConfig
     [JsonPropertyName("port")] public int Port { get; set; } = 38945;
 }
 
+public sealed class RemoteNodeSummary
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("label")] public string Label { get; set; } = "";
+    [JsonPropertyName("host")] public string Host { get; set; } = "";
+    [JsonPropertyName("connected")] public bool Connected { get; set; }
+    [JsonPropertyName("charCount")] public int CharCount { get; set; }
+    [JsonPropertyName("serverVersion")] public string ServerVersion { get; set; } = "";
+    [JsonPropertyName("lastRxAt")] public long LastRxAt { get; set; }
+}
+
 public sealed class MonitorServerStats
 {
     [JsonPropertyName("wsSquadTotal")] public int WsSquadTotal { get; set; }
@@ -19,6 +31,7 @@ public sealed class MonitorServerStats
     [JsonPropertyName("profileCount")] public int ProfileCount { get; set; }
     [JsonPropertyName("rev")] public int Rev { get; set; }
     [JsonPropertyName("uptimeSec")] public long UptimeSec { get; set; }
+    [JsonPropertyName("remoteNodes")] public List<RemoteNodeSummary>? RemoteNodes { get; set; }
 }
 
 public sealed class MonitorSnapshot
@@ -83,6 +96,7 @@ public sealed class SquadCmdTrace
     [JsonPropertyName("via")] public string Via { get; set; } = "";
     [JsonPropertyName("wsClients")] public int WsClients { get; set; }
     [JsonPropertyName("delivered")] public int Delivered { get; set; }
+    [JsonPropertyName("staggerSent")] public bool StaggerSent { get; set; }
     [JsonPropertyName("detail")] public string Detail { get; set; } = "";
     [JsonPropertyName("expectedMembers")] public List<SquadCmdExpected>? ExpectedMembers { get; set; }
     [JsonPropertyName("responses")] public List<SquadCmdMemberResp>? Responses { get; set; }
@@ -151,6 +165,8 @@ public sealed class CharacterTelemetry
     [JsonPropertyName("gold10m")] public long Gold10m { get; set; }
     [JsonPropertyName("goldNet10m")] public long GoldNet10m { get; set; }
     [JsonPropertyName("goldPerHour")] public long GoldPerHour { get; set; }
+    [JsonPropertyName("goldSinceAuto")] public long? GoldSinceAuto { get; set; }
+    [JsonPropertyName("autoStartAt")] public long AutoStartAt { get; set; }
 
     [JsonPropertyName("squadRole")] public string SquadRole { get; set; } = "off";
     [JsonPropertyName("squadActive")] public bool SquadActive { get; set; }
@@ -187,6 +203,9 @@ public sealed class CharacterTelemetry
 
     [JsonPropertyName("tripStage")] public string TripStage { get; set; } = "";
     [JsonPropertyName("deathReturnStage")] public string DeathReturnStage { get; set; } = "";
+    [JsonPropertyName("pathHuntStage")] public string PathHuntStage { get; set; } = "";
+    [JsonPropertyName("remoteNodeId")] public string RemoteNodeId { get; set; } = "";
+    [JsonPropertyName("remoteNodeLabel")] public string RemoteNodeLabel { get; set; } = "";
     [JsonPropertyName("stateSummary")] public string StateSummary { get; set; } = "";
     [JsonPropertyName("tabTitle")] public string TabTitle { get; set; } = "";
     [JsonPropertyName("controlCapable")] public bool ControlCapable { get; set; }
@@ -254,12 +273,30 @@ public static class Fmt
         return v.ToString("N0");
     }
 
-    public static SolidColorBrush BrushOf(string hex)
+    private static readonly ConcurrentDictionary<string, SolidColorBrush> BrushCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static SolidColorBrush BrushOf(string hex) =>
+        BrushCache.GetOrAdd(hex, static h =>
+        {
+            var b = (SolidColorBrush)new BrushConverter().ConvertFromString(h)!;
+            b.Freeze();
+            return b;
+        });
+
+    public static string PathStageLabel(string? stage) => (stage ?? "") switch
     {
-        var b = (SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;
-        b.Freeze();
-        return b;
-    }
+        "recording" => "🔴 錄製路徑",
+        "running" => "🗺 路徑跑圖",
+        "armed" => "🛡 路徑警戒",
+        "recalling" => "🏠 路徑回城",
+        "recall-pause" => "🏠 撤離停頓",
+        "retry-recall" => "🔄 卡點重試",
+        "resting" => "☕ 城鎮休息",
+        "dead-wait" => "💀 待復活",
+        "reviving" => "💀 復活中",
+        "paused" => "🛑 路徑熔斷",
+        _ => ""
+    };
 
     public static string ShortVer(string? ver)
     {
@@ -288,6 +325,7 @@ public static class Fmt
         "auto-on" => "⚔ 全隊修改器AUTO",
         "auto-off" => "⏸ 全隊停掛",
         "stop-pk" => "🛑 全隊急停PK",
+        "stop-all" => "🚨 全隊緊急全停",
         "town-stone" => "🏠 主城石回奇岩",
         "focus" => "🎯 廣播集火",
         _ => cmd
@@ -348,6 +386,11 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
 
     public string GoldExactText { get; private set; } = "—";
     public string GoldShortText { get; private set; } = "";
+    public string GoldSinceAutoText { get; private set; } = "";
+    public SolidColorBrush GoldSinceAutoBrush { get; private set; } = CTeal;
+    public string RemoteNodeTag { get; private set; } = "";
+    public bool IsRemote { get; private set; }
+    public bool IsPathHuntActive { get; private set; }
 
     public string Gold10mText { get; private set; } = "+0";
     public SolidColorBrush Gold10mBrush { get; private set; } = CMuted;
@@ -390,6 +433,9 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         ServerBadge = srv;
         ServerBrush = srv == "S3" ? CPurple : CCyan;
         CharName = string.IsNullOrWhiteSpace(t.CharName) ? "(未命名)" : t.CharName;
+        IsRemote = !string.IsNullOrWhiteSpace(t.RemoteNodeId) || t.TabId.StartsWith("remote:", StringComparison.OrdinalIgnoreCase);
+        RemoteNodeTag = !string.IsNullOrWhiteSpace(t.RemoteNodeLabel) ? ("☁ " + t.RemoteNodeLabel) : (IsRemote ? "☁ 遠端" : "");
+        IsPathHuntActive = !string.IsNullOrWhiteSpace(t.PathHuntStage) && t.PathHuntStage != "idle";
         VerShort = Fmt.ShortVer(t.Ver);
         BrowserGroupShort = "瀏覽器 #" + Fmt.ShortBrowserId(t.BrowserId);
         ControlBadge = t.ControlCapable ? $"⚡{VerShort}" : $"🖥{VerShort}";
@@ -415,6 +461,13 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         else if (t.Reconnecting) { StateBadge = "🔄 斷線重連中"; StateBrush = COrange; RowBackground = BgAlert; }
         else if (t.PkEnabled) { StateBadge = string.IsNullOrWhiteSpace(t.PkTargetName) ? "⚔ PK 戰鬥中" : $"⚔ PK · {t.PkTargetName}"; StateBrush = CRed; RowBackground = BgPk; }
         else if (!string.IsNullOrEmpty(t.DeathReturnStage)) { StateBadge = $"🏃 死亡回掛 ({t.DeathReturnStage})"; StateBrush = COrange; RowBackground = BgNormal; }
+        else if (IsPathHuntActive && t.PathHuntStage != "armed")
+        {
+            var phLbl = Fmt.PathStageLabel(t.PathHuntStage);
+            StateBadge = string.IsNullOrEmpty(phLbl) ? $"🗺 路徑 ({t.PathHuntStage})" : phLbl;
+            StateBrush = t.PathHuntStage == "paused" ? CRed : ((t.PathHuntStage == "resting" || t.PathHuntStage == "recalling" || t.PathHuntStage == "retry-recall") ? COrange : CPurple);
+            RowBackground = t.PathHuntStage == "paused" ? BgAlert : BgNormal;
+        }
         else if (!string.IsNullOrEmpty(t.TripStage)) { StateBadge = $"🏠 回城補給 ({t.TripStage})"; StateBrush = CCyan; RowBackground = BgNormal; }
         else if (t.SquadFollowAllActive) { StateBadge = "🧲 集合跟隨中"; StateBrush = CPurple; RowBackground = BgNormal; }
         else if (t.GameAutoOn) { StateBadge = "🤖 遊戲 AUTO"; StateBrush = CGreen; RowBackground = IsAlert ? BgAlert : BgNormal; }
@@ -442,6 +495,17 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
 
         GoldExactText = t.Gold.HasValue ? Fmt.Exact(t.Gold.Value) : "—";
         GoldShortText = t.Gold.HasValue ? Fmt.Compact(t.Gold.Value) : (t.BasicOnly ? "需7.0.165" : "");
+        if (t.GoldSinceAuto.HasValue)
+        {
+            var dg = t.GoldSinceAuto.Value;
+            GoldSinceAutoText = $"AUTO {(dg >= 0 ? "+" : "")}{Fmt.Compact(dg)}";
+            GoldSinceAutoBrush = dg < 0 ? CRed : (dg > 0 ? CGreen : CMuted);
+        }
+        else
+        {
+            GoldSinceAutoText = "";
+            GoldSinceAutoBrush = CMuted;
+        }
 
         Gold10mText = $"+{t.Gold10m:N0}";
         Gold10mBrush = t.Gold10m > 0 ? CGold : CMuted;
@@ -489,16 +553,23 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
 
         if (t.GameAutoOn)
         {
-            AutoBadge = "🤖 遊戲 AUTO";
+            AutoBadge = IsPathHuntActive ? "🤖 遊戲 AUTO · 🗺路徑" : "🤖 遊戲 AUTO";
             AutoBrush = CGreen;
             AutoDetailText = string.IsNullOrWhiteSpace(t.SquadStatus) ? "遊戲內建掛機中" : t.SquadStatus;
         }
         else if (t.EdisonAutoOn)
         {
             var hm = t.AutoHuntMode switch { "fixed" => "固定點", "hunting" => "狩獵場", "roam" => "漫遊", _ => "" };
-            AutoBadge = string.IsNullOrEmpty(hm) ? "⚙ 修改器 AUTO" : $"⚙ AUTO ({hm})";
+            var baseLbl = string.IsNullOrEmpty(hm) ? "⚙ 修改器 AUTO" : $"⚙ AUTO ({hm})";
+            AutoBadge = IsPathHuntActive ? (baseLbl + " · 🗺") : baseLbl;
             AutoBrush = CTeal;
             AutoDetailText = !string.IsNullOrWhiteSpace(t.AutoMessage) ? t.AutoMessage : "修改器掛機運行中";
+        }
+        else if (IsPathHuntActive)
+        {
+            AutoBadge = Fmt.PathStageLabel(t.PathHuntStage);
+            AutoBrush = t.PathHuntStage == "paused" ? CRed : (t.PathHuntStage == "resting" ? COrange : CPurple);
+            AutoDetailText = !string.IsNullOrWhiteSpace(t.StateSummary) ? t.StateSummary : "路徑掛機運作中";
         }
         else
         {
@@ -510,8 +581,9 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         }
 
         var ctrlTag = t.ControlCapable ? "⚡可背景遙控" : "🖥需強刷升級";
-        DetailLine1 = $"角色：{CharName} ({ClassLevelText}) · {ServerBadge} · {ctrlTag} · {BrowserGroupShort} · 角色檔：{(string.IsNullOrEmpty(t.ProfileName) ? "—" : t.ProfileName)} · 變身：{(string.IsNullOrEmpty(t.PolyName) ? "—" : t.PolyName)} · 版本：{(string.IsNullOrEmpty(t.Ver) ? "—" : t.Ver)}";
-        DetailLine2 = $"能力：AC {(t.Ac?.ToString() ?? "—")} / MR {(t.Mr?.ToString() ?? "—")} / 正義 {(t.Lawful?.ToString() ?? "—")} · 負重 {(t.WeightPct.HasValue ? t.WeightPct.Value.ToString("0.0") + "%" : "—")} / 背包 {(t.BagPct.HasValue ? t.BagPct + "%" : "—")} · 附近人 {t.NearbyPc} / 怪 {t.NearbyMob} · 本場打幣 +{t.GoldLootSession:N0} / 經驗 +{Fmt.Compact(t.ExpGainSession)} / 擊殺 {t.KillsSession} / 死亡 {t.DeathsSession}";
+        var autoGoldSeg = string.IsNullOrEmpty(GoldSinceAutoText) ? "" : $" · {GoldSinceAutoText}";
+        DetailLine1 = $"角色：{CharName} ({ClassLevelText}) · {ServerBadge} · {(string.IsNullOrEmpty(RemoteNodeTag) ? "本機" : RemoteNodeTag)} · {ctrlTag} · 角色檔：{(string.IsNullOrEmpty(t.ProfileName) ? "—" : t.ProfileName)} · 變身：{(string.IsNullOrEmpty(t.PolyName) ? "—" : t.PolyName)} · 版本：{(string.IsNullOrEmpty(t.Ver) ? "—" : t.Ver)}";
+        DetailLine2 = $"能力：AC {(t.Ac?.ToString() ?? "—")} / MR {(t.Mr?.ToString() ?? "—")} / 正義 {(t.Lawful?.ToString() ?? "—")} · 負重 {(t.WeightPct.HasValue ? t.WeightPct.Value.ToString("0.0") + "%" : "—")} / 背包 {(t.BagPct.HasValue ? t.BagPct + "%" : "—")} · 附近人 {t.NearbyPc} / 怪 {t.NearbyMob} · 本場打幣 +{t.GoldLootSession:N0}{autoGoldSeg} / 經驗 +{Fmt.Compact(t.ExpGainSession)} / 擊殺 {t.KillsSession} / 死亡 {t.DeathsSession}";
         DetailLine3 = $"組隊：{t.SquadStatus}   ｜   AUTO/PK：{(t.PkEnabled ? t.PkReason : t.AutoMessage)}";
 
         OnPropertyChanged(string.Empty);
@@ -524,27 +596,33 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
-public sealed class SquadTraceRowViewModel
+public sealed class SquadTraceRowViewModel : INotifyPropertyChanged
 {
     public string CmdId { get; }
-    public string TimeText { get; }
-    public string ChannelLeaderText { get; }
-    public string CmdText { get; }
-    public string FanoutText { get; }
-    public string ResultBadge { get; }
-    public SolidColorBrush ResultBrush { get; }
-    public string AvgLagText { get; }
-    public string MemberDetailsText { get; }
+    public string TimeText { get; private set; } = "";
+    public string ChannelLeaderText { get; private set; } = "";
+    public string CmdText { get; private set; } = "";
+    public string FanoutText { get; private set; } = "";
+    public string ResultBadge { get; private set; } = "";
+    public SolidColorBrush ResultBrush { get; private set; } = Fmt.BrushOf("#8DA2C0");
+    public string AvgLagText { get; private set; } = "—";
+    public string MemberDetailsText { get; private set; } = "—";
 
     public SquadTraceRowViewModel(SquadCmdTrace t)
     {
         CmdId = t.CmdId;
+        Apply(t);
+    }
+
+    public void Apply(SquadCmdTrace t)
+    {
         TimeText = t.Ts > 0
             ? DateTimeOffset.FromUnixTimeMilliseconds(t.Ts).ToLocalTime().ToString("HH:mm:ss.fff")
             : DateTime.Now.ToString("HH:mm:ss");
         ChannelLeaderText = $"[{t.Srv.ToUpperInvariant()} Ch{t.Ch}] {(string.IsNullOrWhiteSpace(t.LeaderName) ? "隊長" : t.LeaderName)}";
         CmdText = string.IsNullOrWhiteSpace(t.Detail) ? Fmt.CmdLabel(t.Cmd) : $"{Fmt.CmdLabel(t.Cmd)} ({t.Detail})";
-        FanoutText = $"{t.Via.ToUpperInvariant()} · 投遞 {t.Delivered}/{Math.Max(0, t.WsClients - 1)} WS";
+        var stagTag = t.StaggerSent ? " · 擬人錯峰" : "";
+        FanoutText = $"{t.Via.ToUpperInvariant()} · 投遞 {t.Delivered}/{Math.Max(0, t.WsClients - 1)} WS{stagTag}";
 
         var resps = t.Responses ?? new List<SquadCmdMemberResp>();
         var expCount = t.ExpectedMembers?.Count ?? 0;
@@ -596,7 +674,10 @@ public sealed class SquadTraceRowViewModel
             }
         }
         MemberDetailsText = parts.Count > 0 ? string.Join(" ｜ ", parts) : "—";
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
     }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
 }
 
 public sealed class AlertEventItem

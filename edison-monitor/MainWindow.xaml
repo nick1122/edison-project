@@ -57,6 +57,13 @@
             <Setter Property="Foreground" Value="#FFD2D7"/>
         </Style>
 
+        <Style x:Key="PurpleBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
+            <Setter Property="Background" Value="#2D1B46"/>
+            <Setter Property="BorderBrush" Value="#A855F7"/>
+            <Setter Property="Foreground" Value="#EEDBFF"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+        </Style>
+
         <!-- Sleek Dark Pill TabControl -->
         <Style x:Key="ConsoleTabs" TargetType="TabControl">
             <Setter Property="Background" Value="Transparent"/>
@@ -302,6 +309,9 @@
                             <Border x:Name="ConnBadge" Background="#1D2B44" CornerRadius="10" Padding="8,2" Margin="0,0,8,0">
                                 <TextBlock x:Name="ConnText" Text="🟠 連線初始化中..." FontSize="11" FontWeight="SemiBold" Foreground="#FB923C"/>
                             </Border>
+                            <Border x:Name="RemoteNodesBadge" Background="#12283C" BorderBrush="#29527A" BorderThickness="1" CornerRadius="10" Padding="8,2" Margin="0,0,8,0" Visibility="Collapsed">
+                                <TextBlock x:Name="RemoteNodesText" Text="" FontSize="10.5" FontWeight="SemiBold" Foreground="#7DD3FC"/>
+                            </Border>
                             <TextBlock x:Name="MetaText" Text="腳本版本：— · 最後更新：—" FontSize="11" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </StackPanel>
@@ -398,6 +408,7 @@
                             <RadioButton x:Name="FilterAll" Content="全部" GroupName="FilterGrp" Style="{StaticResource FilterPill}" IsChecked="True" Margin="0,0,6,0" Checked="Filter_Changed"/>
                             <RadioButton x:Name="FilterAuto" Content="掛機中" GroupName="FilterGrp" Style="{StaticResource FilterPill}" Margin="0,0,6,0" Checked="Filter_Changed"/>
                             <RadioButton x:Name="FilterPk" Content="PK 中" GroupName="FilterGrp" Style="{StaticResource FilterPill}" Margin="0,0,6,0" Checked="Filter_Changed"/>
+                            <RadioButton x:Name="FilterPath" Content="路徑掛機" GroupName="FilterGrp" Style="{StaticResource FilterPill}" Margin="0,0,6,0" Checked="Filter_Changed"/>
                             <RadioButton x:Name="FilterAlert" Content="異常警示" GroupName="FilterGrp" Style="{StaticResource FilterPill}" Checked="Filter_Changed"/>
                         </StackPanel>
 
@@ -412,6 +423,10 @@
                                         <Separator Style="{StaticResource DarkMenuSep}"/>
                                         <MenuItem Header="⚙ 全體開啟修改器 AUTO" Style="{StaticResource DarkMenuItem}" Click="BulkEdisonAutoOn_Click"/>
                                         <MenuItem Header="⏸ 全體關閉修改器 AUTO" Style="{StaticResource DarkMenuItem}" Click="BulkEdisonAutoOff_Click"/>
+                                        <Separator Style="{StaticResource DarkMenuSep}"/>
+                                        <MenuItem Header="🗺 全體啟動路徑掛機" Style="{StaticResource DarkMenuItem}" Click="BulkPathHuntStart_Click"/>
+                                        <MenuItem Header="⏹ 全體停止路徑掛機" Style="{StaticResource DarkMenuItem}" Click="BulkPathHuntStop_Click"/>
+                                        <MenuItem Header="⏩ 全體跳過城鎮休息出發" Style="{StaticResource DarkMenuItem}" Click="BulkPathHuntSkipRest_Click"/>
                                         <Separator Style="{StaticResource DarkMenuSep}"/>
                                         <MenuItem Header="🏠 全體緊急回城（回卷／主城石）" Style="{StaticResource DarkMenuItem}" Click="BulkTownRecall_Click"/>
                                         <MenuItem Header="⚡ 全體開啟組隊執勤" Style="{StaticResource DarkMenuItem}" Click="SquadDutyAllOn_Click"/>
@@ -453,6 +468,9 @@
                                         <Separator Style="{StaticResource DarkMenuSep}"/>
                                         <MenuItem Header="🤖 切換遊戲 AUTO（開／關）" Style="{StaticResource DarkMenuItem}" Click="RowToggleGameAuto_Click"/>
                                         <MenuItem Header="⚙ 切換修改器 AUTO（開／關）" Style="{StaticResource DarkMenuItem}" Click="RowToggleEdisonAuto_Click"/>
+                                        <MenuItem Header="🗺 啟動路徑掛機" Style="{StaticResource DarkMenuItem}" Click="RowPathHuntStart_Click"/>
+                                        <MenuItem Header="⏹ 停止路徑掛機" Style="{StaticResource DarkMenuItem}" Click="RowPathHuntStop_Click"/>
+                                        <MenuItem Header="⏩ 跳過城鎮休息立即出發" Style="{StaticResource DarkMenuItem}" Click="RowPathHuntSkipRest_Click"/>
                                         <MenuItem Header="🏠 緊急回城（回卷／主城石）" Style="{StaticResource DarkMenuItem}" Click="RowTownRecall_Click"/>
                                         <Separator Style="{StaticResource DarkMenuSep}"/>
                                         <MenuItem Header="⚡ 開啟／關閉此角色組隊執勤" Style="{StaticResource DarkMenuItem}" Click="RowToggleDuty_Click"/>
@@ -472,6 +490,13 @@
                                                         </Border>
                                                         <TextBlock Text="{Binding CharName}" Foreground="#F5F9FF" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                                         <TextBlock Text="{Binding ControlBadge}" Foreground="{Binding ControlBadgeBrush}" FontSize="9.5" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="{Binding RemoteNodeTag}" Foreground="#7DD3FC" FontSize="9.5" FontWeight="SemiBold" Margin="5,0,0,0" VerticalAlignment="Center">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
                                                     </StackPanel>
                                                     <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
                                                         <TextBlock Text="{Binding ClassLevelText}" Foreground="#9CC2EE" FontSize="11" FontWeight="SemiBold"/>
@@ -536,6 +561,13 @@
                                                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,6,0">
                                                     <TextBlock Text="{Binding GoldExactText}" Foreground="#F3F7FF" FontSize="13" FontWeight="Bold" HorizontalAlignment="Right"/>
                                                     <TextBlock Text="{Binding GoldShortText}" Foreground="#8DA2C0" FontSize="11" HorizontalAlignment="Right" Margin="0,2,0,0"/>
+                                                    <TextBlock Text="{Binding GoldSinceAutoText}" Foreground="{Binding GoldSinceAutoBrush}" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Right" Margin="0,1,0,0">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
                                                 </StackPanel>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -610,6 +642,7 @@
                                 <Button Content="🔄 單獨 F5" Style="{StaticResource PrimaryBtn}" Padding="9,5" Margin="0,0,5,0" Click="RowReload_Click"/>
                                 <Button Content="🤖 遊戲AUTO" Style="{StaticResource DarkBtn}" Padding="9,5" Margin="0,0,5,0" Click="RowToggleGameAuto_Click"/>
                                 <Button Content="⚙ 修改器AUTO" Style="{StaticResource DarkBtn}" Padding="9,5" Margin="0,0,5,0" Click="RowToggleEdisonAuto_Click"/>
+                                <Button Content="🗺 路徑掛機" Style="{StaticResource PurpleBtn}" Padding="9,5" Margin="0,0,5,0" Click="RowPathHuntToggle_Click"/>
                                 <Button Content="🔧 重置卡點" Style="{StaticResource DarkBtn}" Padding="9,5" Margin="0,0,5,0" Click="RowSquadHeal_Click"/>
                                 <Button Content="🏠 緊急回城" Style="{StaticResource DangerBtn}" Padding="9,5" Click="RowTownRecall_Click"/>
                             </StackPanel>
@@ -636,7 +669,7 @@
                             <DockPanel LastChildFill="False" Margin="0,0,0,8">
                                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="👑 目標頻道隊長：" FontSize="12.5" FontWeight="Bold" Foreground="#F7C948" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <ComboBox x:Name="LeaderChannelCombo" Style="{StaticResource DarkCombo}" Width="260" Margin="0,0,12,0"/>
+                                    <ComboBox x:Name="LeaderChannelCombo" Style="{StaticResource DarkCombo}" Width="260" Margin="0,0,12,0" SelectionChanged="LeaderChannelCombo_SelectionChanged"/>
                                     <TextBlock x:Name="LeaderDeckHint" Text="選擇頻道後可直接從控制台發號施令，並於下方即時追蹤每位隊員的執行／拒絕原因與延遲。"
                                                FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
                                 </StackPanel>
@@ -648,11 +681,13 @@
                                 <Button Content="📍 全隊集合跟隨" Style="{StaticResource PrimaryBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="rally"/>
                                 <Button Content="🧲 全動作跟隨 ON" Style="{StaticResource DarkBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="follow-all-on"/>
                                 <Button Content="🔓 解除跟隨" Style="{StaticResource DarkBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="follow-all-off"/>
+                                <Button Content="🌀 全隊過傳送點" Style="{StaticResource PurpleBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="leader-portal"/>
                                 <Button Content="🤖 全隊遊戲 AUTO" Style="{StaticResource PrimaryBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="game-auto-on"/>
                                 <Button Content="⚔ 全隊修改器 AUTO" Style="{StaticResource PrimaryBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="auto-on"/>
                                 <Button Content="⏸ 全隊停掛" Style="{StaticResource DarkBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="auto-off"/>
                                 <Button Content="🎯 廣播隊長集火" Style="{StaticResource GoldBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="focus"/>
                                 <Button Content="🛑 全隊急停 PK" Style="{StaticResource DangerBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="stop-pk"/>
+                                <Button Content="🚨 全隊緊急全停" Style="{StaticResource DangerBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="stop-all"/>
                                 <Button Content="🏠 全隊主城石回奇岩" Style="{StaticResource DangerBtn}" Margin="0,0,6,6" Click="LeaderCmd_Click" Tag="town-stone"/>
                                 <Button Content="📡 全隊延遲壓測 Ping" Style="{StaticResource DarkBtn}" Margin="0,0,6,6" Click="SquadPingAll_Click"/>
                             </WrapPanel>
@@ -1020,7 +1055,7 @@
             <DockPanel LastChildFill="False">
                 <TextBlock x:Name="ToastText" DockPanel.Dock="Left" Text="✅ 就緒 · 雙擊任一角色列可切換至對應 Chrome / Chromium 分頁，右鍵可執行單人遠端控制。"
                            FontSize="11.5" FontWeight="SemiBold" Foreground="#3EE0CF"/>
-                <TextBlock x:Name="FooterRightText" DockPanel.Dock="Right" Text="Edison Tactical Command Console v2.0"
+                <TextBlock x:Name="FooterRightText" DockPanel.Dock="Right" Text="Edison Tactical Command Console v2.1"
                            FontSize="11" Foreground="#60789B"/>
             </DockPanel>
         </Border>

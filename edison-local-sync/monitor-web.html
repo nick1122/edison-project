@@ -3,472 +3,1162 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>👑 Edison 組隊指揮中心</title>
+<title>Edison 遠端戰術指揮控制台</title>
 <style>
-:root{
-  --bg:#08101c;--bg2:#0e192b;--card:#111f35;--card2:#162742;--bd:#223859;--bd2:#2f4c76;
-  --txt:#e9f1fb;--muted:#8ea4c2;--cyan:#3ee0cf;--blue:#58a6ff;--green:#4ade80;--amber:#fbbf24;--red:#f87171;--purple:#c084fc;
-}
-*{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg);color:var(--txt);font:13px/1.45 system-ui,-apple-system,"Noto Sans TC","Microsoft JhengHei",sans-serif;min-height:100vh}
-button,select{font:inherit;color:inherit}
-.top{position:sticky;top:0;z-index:20;background:rgba(8,16,28,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--bd);padding:10px 14px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:space-between}
-.brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.brand h1{font-size:15px;font-weight:800;letter-spacing:.3px;color:var(--cyan)}
-.pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:700;border:1px solid var(--bd2);background:var(--card)}
-.pill.ok{border-color:rgba(62,224,207,.45);color:var(--cyan);background:rgba(62,224,207,.08)}
-.pill.warn{border-color:rgba(251,191,36,.45);color:var(--amber);background:rgba(251,191,36,.08)}
-.pill.err{border-color:rgba(248,113,113,.45);color:var(--red);background:rgba(248,113,113,.08)}
-.top-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-select.sel{background:var(--card);border:1px solid var(--bd2);border-radius:7px;padding:4px 9px;font-size:12px;cursor:pointer}
-.wrap{max-width:1460px;margin:0 auto;padding:12px 14px 28px;display:flex;flex-direction:column;gap:12px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
-.kpi{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:8px 11px}
-.kpi small{display:block;font-size:11px;color:var(--muted)}
-.kpi strong{font-size:17px;font-weight:800;display:block;margin-top:2px}
-.kpi.cyan strong{color:var(--cyan)}.kpi.green strong{color:var(--green)}.kpi.amber strong{color:var(--amber)}.kpi.red strong{color:var(--red)}
-.panel{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:11px 13px}
-.panel-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:9px}
-.panel-hd h2{font-size:13px;font-weight:800;color:#d6e7ff;display:flex;align-items:center;gap:6px}
-.sub{font-size:11.5px;color:var(--muted)}
-.cmd-grid{display:flex;flex-wrap:wrap;gap:7px}
-.btn{padding:6px 11px;border-radius:8px;border:1px solid var(--bd2);background:var(--card2);color:var(--txt);font-size:12px;font-weight:700;cursor:pointer;transition:.12s;display:inline-flex;align-items:center;gap:5px}
-.btn:hover{border-color:var(--cyan);background:#1b3152}
-.btn:active{transform:translateY(1px)}
-.btn:disabled{opacity:.45;cursor:not-allowed}
-.btn.pri{background:linear-gradient(135deg,#134e5e,#1a6b73);border-color:var(--cyan);color:#eafffc}
-.btn.pri:hover{filter:brightness(1.12)}
-.btn.acc{background:rgba(88,166,255,.14);border-color:rgba(88,166,255,.55);color:#cde4ff}
-.btn.ok{background:rgba(74,222,128,.12);border-color:rgba(74,222,128,.5);color:#c7f9d7}
-.btn.warn{background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.5);color:#fde68a}
-.btn.dan{background:rgba(248,113,113,.13);border-color:rgba(248,113,113,.55);color:#fecaca}
-.btn.sm{padding:3px 7px;font-size:11px;border-radius:6px;font-weight:600}
-.divider{height:1px;background:var(--bd);margin:9px 0}
-.chars{display:grid;grid-template-columns:repeat(auto-fill,minmax(350px,1fr));gap:10px}
-.char{background:var(--bg2);border:1px solid var(--bd);border-radius:11px;padding:10px 11px;display:flex;flex-direction:column;gap:7px}
-.char.leader{border-color:rgba(251,191,36,.55);box-shadow:0 0 0 1px rgba(251,191,36,.12) inset}
-.char.pk{border-color:rgba(248,113,113,.6)}
-.char.dead{border-color:var(--red);background:rgba(50,14,20,.5)}
-.char.stale{opacity:.62}
-.c-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.c-name{font-size:14px;font-weight:800;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.badge{font-size:10.5px;padding:2px 6px;border-radius:5px;font-weight:700;border:1px solid var(--bd2);background:var(--card)}
-.badge.ldr{color:var(--amber);border-color:rgba(251,191,36,.5);background:rgba(251,191,36,.12)}
-.badge.mem{color:var(--cyan);border-color:rgba(62,224,207,.4);background:rgba(62,224,207,.1)}
-.badge.free{color:var(--purple);border-color:rgba(192,132,252,.45);background:rgba(192,132,252,.1)}
-.badge.old{color:var(--amber);border-color:rgba(251,191,36,.5)}
-.bars{display:grid;grid-template-columns:1fr 1fr;gap:7px}
-.bar-box{background:#091322;border:1px solid var(--bd);border-radius:6px;padding:3px 6px;position:relative;overflow:hidden}
-.bar-fill{position:absolute;inset:0 auto 0 0;opacity:.28;pointer-events:none}
-.bar-fill.hp{background:linear-gradient(90deg,#dc2626,#ef4444)}
-.bar-fill.mp{background:linear-gradient(90deg,#2563eb,#38bdf8)}
-.bar-txt{position:relative;display:flex;justify-content:space-between;font-size:11px;font-weight:700}
-.c-meta{display:flex;flex-wrap:wrap;gap:6px 10px;font-size:11.5px;color:var(--muted)}
-.c-state{font-size:12px;font-weight:700;color:#dbeafe;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);border-radius:6px;padding:4px 7px}
-.c-blocker{font-size:11px;color:var(--muted)}
-.c-blocker.ok{color:#86efac}.c-blocker.bad{color:#fca5a5}
-.c-acts{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
-.traces{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto}
-.trace{background:var(--bg2);border:1px solid var(--bd);border-radius:8px;padding:7px 9px;font-size:11.5px}
-.trace-hd{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:700;margin-bottom:4px}
-.trace-resps{display:flex;flex-wrap:wrap;gap:5px}
-.chip{font-size:10.5px;padding:2px 6px;border-radius:5px;border:1px solid var(--bd2);background:var(--card)}
-.chip.ok{border-color:rgba(74,222,128,.45);color:#bbf7d0}
-.chip.warn{border-color:rgba(251,191,36,.45);color:#fde68a}
-.chip.rejected{border-color:rgba(248,113,113,.5);color:#fecaca}
-.empty{padding:24px;text-align:center;color:var(--muted);border:1px dashed var(--bd2);border-radius:10px}
-.toast{position:fixed;right:16px;bottom:16px;z-index:99;max-width:420px;padding:9px 13px;border-radius:10px;border:1px solid var(--cyan);background:rgba(10,25,38,.96);color:#eafffc;font-size:12px;font-weight:700;box-shadow:0 12px 30px rgba(0,0,0,.55);display:none}
-.toast.err{border-color:var(--red);color:#fecaca;background:rgba(42,14,20,.96)}
+  :root{
+    --bg:#070d18;--bg-grad:radial-gradient(circle at 12% -10%,rgba(62,224,207,.10),transparent 42%),radial-gradient(circle at 88% -8%,rgba(56,189,248,.09),transparent 38%),#070d18;
+    --panel:#0e182a;--panel-hi:#132138;--card:#111d32;--card-hi:#162642;
+    --border:#1f3352;--border-hi:#31507c;
+    --teal:#3ee0cf;--teal-dim:#1b9b8e;--gold:#f7c948;--green:#34d399;
+    --red:#ff5d6c;--orange:#fb923c;--blue:#38bdf8;--purple:#c084fc;
+    --text:#eef5ff;--text-2:#bfd2eb;--muted:#7f96b8;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg-grad);color:var(--text);
+    font:13px/1.45 "Microsoft JhengHei","PingFang TC",system-ui,-apple-system,sans-serif;
+    min-height:100vh;padding:12px 14px 30px;
+    font-variant-numeric:tabular-nums;
+  }
+  button,select,input{font:inherit;color:inherit}
+  button{cursor:pointer}
+  button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--teal);outline-offset:1px}
+  button:active:not(:disabled){transform:translateY(1px) scale(.985)}
+  ::-webkit-scrollbar{width:6px;height:6px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:rgba(72,108,156,.5);border-radius:99px}
+  ::-webkit-scrollbar-thumb:hover{background:rgba(62,224,207,.65)}
+
+  .wrap{max-width:1580px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
+
+  /* Header */
+  .top{
+    display:flex;flex-wrap:wrap;align-items:center;gap:10px;
+    background:linear-gradient(180deg,rgba(19,33,56,.96),rgba(12,21,38,.96));
+    border:1px solid var(--border-hi);border-radius:12px;padding:10px 14px;
+    box-shadow:0 10px 28px rgba(0,0,0,.35),inset 0 1px rgba(255,255,255,.06);
+  }
+  .brand{display:flex;align-items:center;gap:9px;margin-right:auto}
+  .logo{
+    width:32px;height:32px;border-radius:9px;display:grid;place-items:center;
+    background:linear-gradient(135deg,#4cf2e1,#1c8ebb);color:#041c28;
+    font-weight:900;font-size:17px;box-shadow:0 4px 14px rgba(62,224,207,.28);flex-shrink:0;
+  }
+  .brand h1{font-size:15.5px;font-weight:850;letter-spacing:.3px;line-height:1.15}
+  .brand .sub{font-size:11px;color:var(--muted)}
+  .top-nodes{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  .node-pill{
+    display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;
+    font-size:11px;font-weight:700;border:1px solid var(--border);background:rgba(9,16,30,.75);color:var(--text-2);
+  }
+  .node-pill .dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex-shrink:0}
+  .node-pill.ok{border-color:rgba(52,211,153,.42);color:#a7f3d0;background:rgba(16,54,44,.55)}
+  .node-pill.ok .dot{background:var(--green);box-shadow:0 0 8px rgba(52,211,153,.75)}
+  .node-pill.err{border-color:rgba(255,93,108,.45);color:#ffb4bc;background:rgba(66,20,30,.55)}
+  .node-pill.err .dot{background:var(--red)}
+  .badge{
+    display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;
+    font-size:11.5px;font-weight:750;background:#162642;border:1px solid var(--border-hi);
+  }
+  .badge.ok{background:#0f342d;border-color:#267963;color:#7ef7d4}
+  .badge.warn{background:#342310;border-color:#8a5920;color:#ffd093}
+  .badge.err{background:#3a1420;border-color:#9b2c43;color:#ff9ba6}
+  .badge .pulse{width:7px;height:7px;border-radius:50%;background:currentColor}
+  .badge.ok .pulse{animation:edPulse 1.8s infinite}
+  @keyframes edPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}
+  .top-right{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+  .meta-txt{font-size:11.5px;color:var(--muted);padding:0 2px}
+
+  /* KPI Strip */
+  .kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+  @media(max-width:1180px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  @media(max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  .kpi{
+    position:relative;overflow:hidden;
+    background:linear-gradient(165deg,rgba(18,32,54,.92),rgba(11,20,36,.96));
+    border:1px solid var(--border);border-radius:10px;padding:9px 12px;
+    transition:border-color .16s;
+  }
+  .kpi::before{
+    content:'';position:absolute;left:0;right:0;top:0;height:2px;
+    background:linear-gradient(90deg,transparent,var(--kpi-accent,rgba(62,224,207,.55)),transparent);
+  }
+  .kpi:hover{border-color:var(--border-hi)}
+  .kpi .lbl{font-size:11px;color:var(--muted)}
+  .kpi .val{font-size:20px;font-weight:900;margin:2px 0 1px;letter-spacing:.2px;line-height:1.15}
+  .kpi .sub{font-size:11px;color:#93aac8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* Command Deck */
+  .deck{
+    background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:11px 13px;
+    display:flex;flex-direction:column;gap:9px;
+  }
+  .deck-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  .deck-title{font-weight:850;color:var(--gold);margin-right:2px;font-size:12.5px;display:inline-flex;align-items:center;gap:5px}
+  .deck-lbl{font-weight:750;color:var(--text-2);font-size:12px;margin-right:2px}
+  .deck-sep{width:1px;height:20px;background:var(--border);margin:0 3px}
+  select.sel,input.inp{
+    background:#091120;color:var(--text);border:1px solid #2b446c;border-radius:7px;
+    padding:5px 9px;font-size:12px;outline:none;transition:border-color .15s,box-shadow .15s;
+  }
+  select.sel:focus,input.inp:focus{border-color:var(--teal);box-shadow:0 0 0 2px rgba(62,224,207,.16)}
+  select.sel{min-width:210px;max-width:340px}
+
+  /* Buttons */
+  .btn{
+    background:#172742;color:#e6f0ff;border:1px solid #2c466f;border-radius:7px;
+    padding:5px 10px;font-size:12px;font-weight:700;white-space:nowrap;
+    transition:background .13s,border-color .13s,color .13s,transform .08s;
+  }
+  .btn:hover:not(:disabled){background:#21375c;border-color:var(--teal);color:#fff}
+  .btn:disabled{opacity:.42;cursor:not-allowed}
+  .btn.pri{background:linear-gradient(135deg,#12736d,#0f5878);border-color:#3ee0cf;color:#eafffc}
+  .btn.pri:hover:not(:disabled){background:linear-gradient(135deg,#17928a,#136d94)}
+  .btn.gold{background:#3b2d0d;border-color:#9c751f;color:#ffe699}
+  .btn.gold:hover:not(:disabled){background:#523e13;border-color:var(--gold);color:#fff3cc}
+  .btn.danger{background:#3e1520;border-color:#9e3148;color:#ffb8c1}
+  .btn.danger:hover:not(:disabled){background:#591d2d;border-color:var(--red);color:#fff}
+  .btn.purple{background:#2d1a46;border-color:#784cb8;color:#e7d4ff}
+  .btn.purple:hover:not(:disabled){background:#3f2461;border-color:var(--purple);color:#fff}
+  .btn.sm{padding:3.5px 7.5px;font-size:11px;border-radius:6px}
+  .btn.on{background:#12443e;border-color:var(--teal);color:#8dfcf0}
+
+  /* Filter Toolbar */
+  .toolbar{
+    display:flex;flex-wrap:wrap;align-items:center;gap:8px;
+    background:rgba(14,24,42,.88);border:1px solid var(--border);border-radius:11px;padding:8px 12px;
+  }
+  .search-wrap{position:relative;display:flex;align-items:center;flex:0 1 250px;min-width:170px}
+  .search-wrap input{width:100%;padding:5px 26px 5px 10px}
+  .search-clear{
+    position:absolute;right:5px;width:19px;height:19px;border:none;border-radius:4px;
+    background:transparent;color:var(--muted);font-size:11px;display:none;place-items:center;
+  }
+  .search-clear.show{display:grid}
+  .search-clear:hover{background:rgba(255,255,255,.1);color:#fff}
+  .pills{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+  .pill{
+    padding:4px 10px;border-radius:999px;border:1px solid var(--border);
+    background:#0c1628;color:#9bb3d2;font-size:11.5px;font-weight:750;
+    transition:all .14s;
+  }
+  .pill:hover{border-color:var(--teal);color:#eef6ff}
+  .pill.active{background:#133e48;border-color:var(--teal);color:#7ff7ea;box-shadow:0 0 10px rgba(62,224,207,.16)}
+  .pill[data-flt="alert"].active{background:#471925;border-color:var(--red);color:#ffc4cb}
+  .pill[data-flt="pk"].active{background:#471d22;border-color:var(--red);color:#ffc7be}
+  .pill[data-flt="path"].active{background:#2d1c48;border-color:var(--purple);color:#ebd7ff}
+  .toolbar-right{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+
+  /* Main Split Grid */
+  .grid{display:grid;grid-template-columns:1.58fr 1fr;gap:10px;align-items:start}
+  @media(max-width:1120px){.grid{grid-template-columns:1fr}}
+  .panel{
+    background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden;
+    box-shadow:0 8px 24px rgba(0,0,0,.24);
+  }
+  .panel-hd{
+    background:linear-gradient(90deg,#14233d,#111d33);
+    padding:8px 12px;border-bottom:1px solid var(--border);
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    font-weight:800;font-size:12.5px;
+  }
+  .panel-hd .hd-sub{font-size:11px;font-weight:650;color:var(--muted)}
+
+  /* Character Cards */
+  .chars{
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(318px,1fr));
+    gap:8px;padding:10px;
+  }
+  .chars.compact{grid-template-columns:repeat(auto-fill,minmax(268px,1fr));gap:6px;padding:8px}
+  .ccard{
+    position:relative;background:var(--card);border:1px solid var(--border);border-radius:10px;
+    padding:9px 10px;display:flex;flex-direction:column;gap:6px;
+    transition:border-color .15s,background .15s,box-shadow .15s;
+  }
+  .ccard:hover{border-color:#355685;background:var(--card-hi)}
+  .ccard.leader{border-color:rgba(247,201,72,.52);box-shadow:inset 3px 0 0 var(--gold)}
+  .ccard.pk{border-color:rgba(255,93,108,.62);background:linear-gradient(165deg,#24151e,#141827);box-shadow:inset 3px 0 0 var(--red)}
+  .ccard.alert{border-color:rgba(255,93,108,.68);background:linear-gradient(165deg,#29131c,#151725)}
+  .ccard.stale{opacity:.68;border-style:dashed;border-color:rgba(251,146,60,.45)}
+  .ccard .row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+  .ccard .name-wrap{display:flex;align-items:center;gap:5px;min-width:0;flex:1}
+  .ccard .name{font-size:13.5px;font-weight:850;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ccard .cls{font-size:11px;color:var(--muted);flex-shrink:0}
+  .tag{
+    display:inline-flex;align-items:center;gap:3px;padding:1.5px 6.5px;border-radius:999px;
+    font-size:10.5px;font-weight:800;white-space:nowrap;flex-shrink:0;
+  }
+  .tag.leader{background:#3a2b0d;color:#ffe28a;border:1px solid #8a671c}
+  .tag.member{background:#11363d;color:#6cf5e6;border:1px solid #246c78}
+  .tag.free{background:#2a1d44;color:#d8b4fe;border:1px solid #6b43a8}
+  .tag.off{background:#1a2438;color:#8ea3c2;border:1px solid #2b3c5a}
+  .tag.srv{background:#142848;color:#7dd3fc;border:1px solid #295085}
+  .tag.srv.s3{background:#2d1a46;color:#d8b4fe;border-color:#683d9e}
+  .tag.node{background:rgba(56,189,248,.13);color:#93e0ff;border:1px solid rgba(56,189,248,.36)}
+  .tag.path{background:rgba(192,132,252,.16);color:#e9d5ff;border:1px solid rgba(192,132,252,.44)}
+  .tag.path.warn{background:rgba(251,146,60,.16);color:#fed7aa;border-color:rgba(251,146,60,.48)}
+  .tag.path.danger{background:rgba(255,93,108,.2);color:#fecdd3;border-color:rgba(255,93,108,.55)}
+
+  .bars{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .bar-box{display:flex;flex-direction:column;gap:2px}
+  .bar-head{display:flex;justify-content:space-between;font-size:10.5px;color:#b8cbe4}
+  .bar{height:5.5px;background:#08101d;border-radius:999px;overflow:hidden;border:1px solid rgba(152,188,232,.1)}
+  .bar>i{display:block;height:100%;border-radius:999px;transition:width .25s ease}
+  .bar.hp>i{background:linear-gradient(90deg,#1ea87c,#34d399)}
+  .bar.hp.warn>i{background:linear-gradient(90deg,#d97706,#fb923c)}
+  .bar.hp.low>i{background:linear-gradient(90deg,#dc2626,#ff5d6c)}
+  .bar.mp>i{background:linear-gradient(90deg,#2563eb,#38bdf8)}
+
+  .meta{font-size:11px;color:#a9bed8;display:flex;flex-wrap:wrap;gap:4px 9px;align-items:center}
+  .meta .st{font-weight:750;color:#eef6ff}
+  .meta .gold-auto{color:#7ef7d4;font-weight:750}
+  .meta .gold-auto.neg{color:#ff8f99}
+  .blocker{
+    font-size:11px;padding:3.5px 7px;border-radius:6px;background:#0b1323;
+    border:1px solid rgba(152,188,232,.12);line-height:1.35;
+  }
+  .blocker.ok{color:#5eead4;border-color:rgba(62,224,207,.24)}
+  .blocker.bad{color:#ff9ba6;background:#2a121b;border-color:rgba(255,93,108,.4)}
+  .blocker.warn{color:#ffd093;background:#2c1f10;border-color:rgba(251,146,60,.4)}
+  .acts{display:flex;flex-wrap:wrap;gap:4px;margin-top:1px}
+  .chars.compact .blocker,.chars.compact .meta-extra{display:none}
+
+  /* Traces */
+  .traces{
+    max-height:calc(100vh - 280px);min-height:280px;overflow-y:auto;
+    display:flex;flex-direction:column;
+  }
+  .tr{
+    padding:8px 11px;border-bottom:1px solid #182741;
+    display:flex;flex-direction:column;gap:3px;transition:background .13s;
+  }
+  .tr:hover{background:rgba(26,44,74,.45)}
+  .tr:last-child{border-bottom:none}
+  .tr .hd{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.5px;font-weight:750}
+  .tr .hd .cmd-nm{color:#eef6ff}
+  .tr .hd .tm{color:var(--muted);font-size:10.5px;flex-shrink:0}
+  .tr .sub{font-size:11px;color:#93aac8;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}
+  .tr .mem{font-size:11px;color:#cfe0f7;line-height:1.45;word-break:break-word}
+  .tr .ok{color:var(--green);font-weight:750}
+  .tr .rej{color:var(--red);font-weight:800}
+  .tr .wrn{color:var(--orange);font-weight:750}
+  .empty{padding:30px 16px;text-align:center;color:var(--muted);font-size:12.5px}
+
+  /* Toast */
+  .toast{
+    position:fixed;left:50%;bottom:16px;transform:translateX(-50%) translateY(16px);
+    background:#10223a;border:1px solid var(--teal);color:#e6fffc;
+    padding:8px 16px;border-radius:999px;font-weight:750;font-size:12.5px;
+    box-shadow:0 12px 32px rgba(0,0,0,.6);opacity:0;pointer-events:none;
+    transition:opacity .18s,transform .18s;z-index:99;max-width:92vw;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .toast.warn{background:#342010;border-color:var(--orange);color:#ffe4be}
+  .toast.err{background:#3a1420;border-color:var(--red);color:#ffd0d6}
 </style>
 </head>
 <body>
-<div class="top">
-  <div class="brand">
-    <h1>👑 Edison 組隊指揮中心</h1>
-    <span class="pill" id="ws-pill">⏳ 連線中…</span>
-    <span class="pill" id="ver-pill">腳本 —</span>
-    <span class="pill" id="prof-pill">角色檔 —</span>
-    <span id="remote-pills" style="display:inline-flex;gap:6px;flex-wrap:wrap"></span>
-  </div>
-  <div class="top-right">
-    <select class="sel" id="grp-sel" title="選擇伺服器與組隊頻道">
-      <option value="all">全部伺服器／頻道</option>
-    </select>
-    <button class="btn sm" id="btn-refresh">↻ 立即刷新</button>
-    <a class="btn sm acc" href="/install/loader.user.js" target="_blank" style="text-decoration:none">📥 安裝載入殼</a>
-  </div>
-</div>
-
 <div class="wrap">
+  <div class="top">
+    <div class="brand">
+      <div class="logo">E</div>
+      <div>
+        <h1>Edison 遠端戰術指揮控制台</h1>
+        <div class="sub">跨主機零閃爍即時遙控 · 組隊指揮 · 路徑掛機 · 指令追蹤</div>
+      </div>
+    </div>
+    <div class="top-nodes" id="nodes-strip"></div>
+    <div class="top-right">
+      <span id="conn-badge" class="badge warn"><i class="pulse"></i><span id="conn-txt">連線中…</span></span>
+      <span id="meta-txt" class="meta-txt">載入中…</span>
+      <button class="btn sm" id="btn-refresh" title="強制刷新快照">↻ 刷新</button>
+      <button class="btn sm" id="btn-prune" title="移除逾時離線分頁">🧹 清離線</button>
+    </div>
+  </div>
+
   <div class="kpis">
-    <div class="kpi cyan"><small>線上視窗 / 進場</small><strong id="k-online">0 / 0</strong></div>
-    <div class="kpi green"><small>掛機中（改／遊）</small><strong id="k-auto">0</strong></div>
-    <div class="kpi red"><small>PK 中 / 異常警告</small><strong id="k-pk">0 / 0</strong></div>
-    <div class="kpi amber"><small>預估總時薪金幣</small><strong id="k-gold">0</strong></div>
-    <div class="kpi"><small>近 10 分鐘擊殺</small><strong id="k-kills">0</strong></div>
-    <div class="kpi"><small>跨分身 WS 連線</small><strong id="k-ws">0</strong></div>
+    <div class="kpi" style="--kpi-accent:rgba(52,211,153,.7)"><div class="lbl">在線角色</div><div class="val" id="k-online" style="color:var(--green)">0 / 0</div><div class="sub" id="k-online-sub">世界 0 · 死 0</div></div>
+    <div class="kpi" style="--kpi-accent:rgba(62,224,207,.75)"><div class="lbl">AUTO / 路徑 / PK</div><div class="val" id="k-auto" style="color:var(--teal)">0</div><div class="sub" id="k-auto-sub">遊戲 0 · 修改器 0 · PK 0</div></div>
+    <div class="kpi" style="--kpi-accent:rgba(247,201,72,.75)"><div class="lbl">全隊總金幣</div><div class="val" id="k-gold" style="color:var(--gold)">0</div><div class="sub" id="k-gold-sub">—</div></div>
+    <div class="kpi" style="--kpi-accent:rgba(251,191,36,.75)"><div class="lbl">10 分鐘打幣</div><div class="val" id="k-g10" style="color:#ffd86b">+0</div><div class="sub" id="k-g10-sub">預估 0 / 時</div></div>
+    <div class="kpi" style="--kpi-accent:rgba(56,189,248,.75)"><div class="lbl">10 分鐘經驗</div><div class="val" id="k-e10" style="color:var(--blue)">+0</div><div class="sub" id="k-e10-sub">擊殺 0 隻</div></div>
+    <div class="kpi" style="--kpi-accent:rgba(255,93,108,.7)"><div class="lbl">警示 / 阻斷</div><div class="val" id="k-alert" style="color:var(--green)">0</div><div class="sub" id="k-alert-sub">全隊健康運作</div></div>
   </div>
 
-  <div class="panel">
-    <div class="panel-hd">
-      <h2>👑 隊長遠端一鍵指揮台 <span class="sub" id="leader-hint">自動鎖定目前頻道的隊長發令（全動作跟隨含走/點傳送點自動同步＋極速擬人錯峰派發）</span></h2>
-      <span class="sub" id="cmd-feedback">就緒</span>
+  <div class="deck">
+    <div class="deck-row">
+      <span class="deck-title">👑 隊長指揮台</span>
+      <select class="sel" id="grp-sel" aria-label="選擇組隊頻道"><option value="all">🌐 全部連線角色</option></select>
+      <button class="btn gold" data-cmd="rally">📍 集合</button>
+      <button class="btn pri" data-cmd="follow-all-on">🧲 全動作跟隨</button>
+      <button class="btn" data-cmd="follow-all-off">🔓 解除跟隨</button>
+      <button class="btn purple" data-cmd="leader-portal">🌀 全隊過傳送點</button>
+      <button class="btn" data-cmd="game-auto-on">🤖 全隊遊戲AUTO</button>
+      <button class="btn" data-cmd="game-auto-off">⏸ 停遊戲AUTO</button>
+      <button class="btn" data-cmd="auto-on">⚔ 全隊修改器AUTO</button>
+      <button class="btn" data-cmd="auto-off">⏸ 全隊停掛</button>
+      <button class="btn" data-cmd="focus">🎯 集火</button>
+      <button class="btn danger" data-cmd="stop-pk">🛑 急停PK</button>
+      <button class="btn danger" data-cmd="stop-all" title="緊急停止全隊 AUTO / PK / 跟隨 / 路徑">🚨 緊急全停</button>
+      <button class="btn danger" data-cmd="town-stone">🏠 全隊回城</button>
     </div>
-    <div class="cmd-grid">
-      <button class="btn pri" data-lcmd="follow-all-on">🧲 跟隨隊長所有動作</button>
-      <button class="btn pri" data-lcmd="leader-portal" title="通知全隊迅速跟上並踩過隊長剛經過或身邊 10 格內最近的傳送點">🌀 全隊迅速過傳送點</button>
-      <button class="btn" data-lcmd="follow-all-off">🔓 解除全動作跟隨</button>
-      <button class="btn acc" data-lcmd="rally">📍 全隊集合</button>
-      <button class="btn ok" data-lcmd="auto-on">⚔ 全隊修改器 AUTO</button>
-      <button class="btn ok" data-lcmd="game-auto-on">🤖 全隊遊戲 AUTO</button>
-      <button class="btn warn" data-lcmd="auto-off">⏸ 全隊停全部 AUTO</button>
-      <button class="btn acc" data-lcmd="focus">🎯 同步集火隊長目標</button>
-      <button class="btn dan" data-lcmd="stop-pk">■ 全隊急停 PK</button>
-      <button class="btn dan" data-lcmd="town-stone">🏠 全隊主城石回城</button>
-    </div>
-    <div class="divider"></div>
-    <div class="panel-hd" style="margin-bottom:7px">
-      <h2 style="font-size:12px">🛠 全體分頁批次控制與維護</h2>
-      <span class="sub">直接下發至目前篩選範圍內的所有視窗</span>
-    </div>
-    <div class="cmd-grid">
-      <button class="btn sm acc" id="btn-bulk-fix">🔧 一鍵對齊全隊員設定（開執勤＋對齊隊長名＋解卡）</button>
-      <button class="btn sm ok" id="btn-bulk-eauto-on">⚙ 全體開修改器AUTO</button>
-      <button class="btn sm ok" id="btn-bulk-gauto-on">🤖 全體開遊戲AUTO</button>
-      <button class="btn sm warn" id="btn-bulk-auto-off">⏸ 全體停掛</button>
-      <button class="btn sm" id="btn-bulk-ping">🏓 全體 Ping 測速</button>
-      <button class="btn sm warn" id="btn-bulk-reload-old">↻ 錯峰重整舊版分頁</button>
-      <button class="btn sm dan" id="btn-bulk-reload-all">↻ 全體錯峰 F5（避開 PK）</button>
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-hd">
-      <h2>👥 線上角色即時監控與單控 <span class="sub" id="char-count-lbl">(0 人)</span></h2>
-      <span class="sub">每 2 秒自動推送 · 狀態變化即時更新</span>
-    </div>
-    <div class="chars" id="chars-box">
-      <div class="empty">尚無已連線的遊戲視窗。<br>請在 Chrome 安裝本機載入殼並開啟遊戲頁面，角色會自動出現在此。</div>
+    <div class="deck-row">
+      <span class="deck-lbl">⚡ 批次遙控</span>
+      <button class="btn sm pri" id="btn-bulk-duty">⚡ 開啟執勤</button>
+      <button class="btn sm" id="btn-bulk-heal">🔧 解卡重置</button>
+      <button class="btn sm gold" id="btn-bulk-fix" title="依各伺服器／頻道自動對齊隊長名稱並解鎖跟隨開關">🔗 同步隊長名</button>
+      <button class="btn sm" id="btn-bulk-ping">📡 Ping</button>
+      <span class="deck-sep"></span>
+      <button class="btn sm" id="btn-bulk-gauto-on">🤖 遊戲AUTO開</button>
+      <button class="btn sm" id="btn-bulk-eauto-on">⚙ 修改AUTO開</button>
+      <button class="btn sm" id="btn-bulk-auto-off">⏸ 停全AUTO</button>
+      <span class="deck-sep"></span>
+      <button class="btn sm purple" id="btn-bulk-ph-start" title="對選定範圍啟動路徑掛機">🗺 路徑啟動</button>
+      <button class="btn sm" id="btn-bulk-ph-stop" title="對選定範圍停止路徑掛機">⏹ 路徑停止</button>
+      <button class="btn sm gold" id="btn-bulk-ph-skip" title="讓城鎮休息中的角色立即出發返程">⏩ 跳過休息</button>
+      <span class="deck-sep"></span>
+      <button class="btn sm gold" id="btn-bulk-reload-old">🔄 升級舊版</button>
+      <button class="btn sm danger" id="btn-bulk-reload">🔄 全體 F5</button>
     </div>
   </div>
 
-  <div class="panel">
-    <div class="panel-hd">
-      <h2>📡 隊長指令派發與擬人錯峰回執追蹤</h2>
-      <span class="sub">即時監控每位隊員接收狀態與延遲</span>
+  <div class="toolbar">
+    <div class="search-wrap">
+      <input class="inp" id="search-box" type="text" placeholder="🔍 搜尋角色 / 地圖 / 職業 / 節點 (按 / 聚焦)" autocomplete="off">
+      <button class="search-clear" id="search-clear" type="button" title="清除搜尋">✕</button>
     </div>
-    <div class="traces" id="traces-box">
-      <div class="empty" style="padding:14px">尚無指令發送紀錄</div>
+    <div class="pills" id="filter-pills">
+      <button class="pill active" data-flt="all" type="button">全部 (0)</button>
+      <button class="pill" data-flt="auto" type="button">掛機中 (0)</button>
+      <button class="pill" data-flt="pk" type="button">PK 中 (0)</button>
+      <button class="pill" data-flt="path" type="button">路徑掛機 (0)</button>
+      <button class="pill" data-flt="alert" type="button">異常警示 (0)</button>
+    </div>
+    <div class="toolbar-right">
+      <select class="sel" id="sort-sel" style="min-width:142px" aria-label="排序方式">
+        <option value="default">排序：服 / 頻道 / 職務</option>
+        <option value="gold10m">排序：10分打幣 高→低</option>
+        <option value="gold">排序：持有金幣 高→低</option>
+        <option value="exp10m">排序：10分經驗 高→低</option>
+        <option value="level">排序：等級 高→低</option>
+        <option value="hp">排序：血量 低→高</option>
+      </select>
+      <button class="btn sm" id="btn-density" type="button" title="切換完整／精簡卡片檢視">▤ 精簡</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <div class="panel-hd">
+        <span>⚔ 連線角色與組隊就緒矩陣 <span class="hd-sub" id="char-cnt">(0)</span></span>
+        <span class="hd-sub" id="ready-cnt">就緒 0 · 阻斷 0</span>
+      </div>
+      <div class="chars" id="chars"><div class="empty">等待角色連線回報中…</div></div>
+    </div>
+    <div class="panel">
+      <div class="panel-hd">
+        <span>📡 隊長指令即時追蹤流水帳</span>
+        <span class="hd-sub" id="trace-cnt">0 筆</span>
+      </div>
+      <div class="traces" id="traces"><div class="empty">尚無隊長指令紀錄</div></div>
     </div>
   </div>
 </div>
-
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
-(() => {
+(function(){
   'use strict';
   const TOKEN = __EDISON_MONITOR_TOKEN__;
-  let snap = null;
-  let ws = null;
-  let wsRetry = 0;
-  let toastTimer = 0;
-  let selectedGroup = 'all';
-
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
-  const fmtNum = (n) => {
-    const v = Number(n) || 0;
-    if (Math.abs(v) >= 1e8) return (v / 1e8).toFixed(2) + '億';
-    if (Math.abs(v) >= 1e4) return (v / 1e4).toFixed(1) + '萬';
-    return v.toLocaleString();
+
+  let latestSnap = null;
+  let allChars = [];
+  let traces = [];
+  let selectedGroup = 'all';
+  let activeFilter = 'all';
+  let searchQuery = '';
+  let sortMode = 'default';
+  let compactMode = false;
+  try { compactMode = localStorage.getItem('edison_webmon_compact') === '1'; } catch (_) {}
+
+  let ws = null;
+  let wsOk = false;
+  let reconnectTimer = null;
+  let pingTimer = null;
+  let lastRxAt = 0;
+  let lastPingAt = 0;
+  let rttMs = -1;
+  let toastTimer = null;
+
+  const cardMap = new Map();
+  const traceMap = new Map();
+
+  const CMD_NAMES = {
+    'rally':'📍 全隊集合','follow-all-on':'🧲 全動作跟隨','follow-all-off':'🔓 解除跟隨',
+    'leader-warp':'✈ 飛狩獵場','leader-portal':'🌀 全隊過傳送點','leader-item-tp':'🏠 道具傳送',
+    'game-auto-on':'🤖 全隊遊戲AUTO','game-auto-off':'⏸ 停遊戲AUTO',
+    'auto-on':'⚔ 全隊修改器AUTO','auto-off':'⏸ 全隊停掛',
+    'stop-pk':'🛑 急停PK','stop-all':'🚨 全隊緊急全停',
+    'town-stone':'🏠 主城石回城','focus':'🎯 廣播集火'
   };
 
-  function toast(msg, isErr = false) {
+  const PATH_STAGE_LABELS = {
+    recording:'🔴 錄製路徑', running:'🗺 跑圖返程', armed:'🛡 路徑警戒',
+    recalling:'🏠 路徑回城', 'recall-pause':'🏠 撤離停頓', 'retry-recall':'🔄 卡點重試',
+    resting:'☕ 城鎮休息', 'dead-wait':'💀 待復活', reviving:'💀 復活中', paused:'🛑 路徑熔斷'
+  };
+
+  const num = (v, fb = 0) => { const n = Number(v); return Number.isFinite(n) ? n : fb; };
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  const fmtN = (n) => Math.round(num(n)).toLocaleString('en-US');
+  const fmtC = (v, signed = false) => {
+    const n = num(v);
+    const sign = n < 0 ? '-' : (signed && n > 0 ? '+' : '');
+    const a = Math.abs(n);
+    if (a >= 1e8) return sign + (a / 1e8).toFixed(2) + '億';
+    if (a >= 1e6) return sign + Math.round(a / 1e4).toLocaleString('en-US') + '萬';
+    if (a >= 1e4) return sign + (a / 1e4).toFixed(1).replace(/\.0$/, '') + '萬';
+    return sign + Math.round(a).toLocaleString('en-US');
+  };
+  const cleanCharName = (name) => String(name || '').replace(/^\[☁[^\]]+\]\s*/, '').trim();
+  const isCharAlert = (c) => !!(c.dead || c.reconnecting || c.stale || (c.hpPct != null && num(c.hpPct, 100) < 35) || c.weightWarn === 'over' || c.weightWarn === 'no-attack');
+  const isCharPath = (c) => !!(c.pathHuntStage && c.pathHuntStage !== 'idle');
+
+  const setText = (el, txt) => { if (el && el.textContent !== txt) el.textContent = txt; };
+  const setClass = (el, cls) => { if (el && el.className !== cls) el.className = cls; };
+
+  function showToast(msg, tone = 'ok', ms = 3600) {
     const el = $('toast');
     el.textContent = msg;
-    el.className = 'toast' + (isErr ? ' err' : '');
-    el.style.display = 'block';
+    el.className = 'toast show' + (tone === 'warn' ? ' warn' : (tone === 'err' ? ' err' : ''));
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4200);
+    toastTimer = setTimeout(() => el.classList.remove('show'), ms);
   }
 
-  async function apiControl(body) {
-    const r = await fetch('/api/monitor/control', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
-      body: JSON.stringify(body)
-    });
-    const d = await r.json();
-    if (!r.ok || !d.ok) throw new Error(d.error || ('HTTP ' + r.status));
-    return d;
+  function setConn(state, text) {
+    const el = $('conn-badge');
+    el.className = 'badge ' + state;
+    setText($('conn-txt'), text);
   }
 
-  async function fetchSnapshot() {
-    try {
-      const r = await fetch('/api/monitor/snapshot', { headers: { 'X-Edison-Token': TOKEN } });
-      if (!r.ok) return;
-      const d = await r.json();
-      if (d && d.ok) { snap = d; render(); }
-    } catch (_) {}
+  function updateDensityUi() {
+    $('chars').classList.toggle('compact', compactMode);
+    setText($('btn-density'), compactMode ? '▦ 完整' : '▤ 精簡');
+    $('btn-density').classList.toggle('on', compactMode);
+  }
+  updateDensityUi();
+
+  function getGroupChars() {
+    if (selectedGroup === 'all') return allChars;
+    const parts = selectedGroup.split(':');
+    const srv = parts[0] || '';
+    const ch = Number(parts[1]) || 0;
+    return allChars.filter(c => String(c.server || 's2') === srv && num(c.squadChannel, 1) === ch);
   }
 
-  function connectWs() {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = proto + '//' + location.host + '/api/monitor/ws?tk=' + encodeURIComponent(TOKEN);
-    const pill = $('ws-pill');
-    try { ws = new WebSocket(url); } catch (_) { scheduleReconnect(); return; }
-    ws.onopen = () => {
-      wsRetry = 0;
-      pill.textContent = '⚡ WS 即時連線';
-      pill.className = 'pill ok';
-    };
-    ws.onmessage = (ev) => {
-      let msg;
-      try { msg = JSON.parse(String(ev.data || '{}')); } catch (_) { return; }
-      if (msg.type === 'snapshot') {
-        snap = msg;
-        render();
-      } else if (msg.type === 'control-ack' || msg.type === 'cmd-ack') {
-        const a = msg.ack || msg || {};
-        toast((a.ok ? '✓ ' : '⚠ ') + (a.charName || '角色') + ' [' + (a.action || '') + ']：' + (a.detail || ''), !a.ok);
-        $('cmd-feedback').textContent = (a.charName || '') + '：' + (a.detail || a.action || '');
-      } else if (msg.type === 'cmd-trace' && snap) {
-        const t = msg.trace;
-        if (t && t.cmdId) {
-          const arr = Array.isArray(snap.squadTraces) ? snap.squadTraces.slice() : [];
-          const ix = arr.findIndex(x => x.cmdId === t.cmdId);
-          if (ix >= 0) arr[ix] = t; else arr.unshift(t);
-          snap.squadTraces = arr.slice(0, 40);
-          renderTraces();
-        }
+  function getFilteredChars() {
+    const base = getGroupChars();
+    const q = searchQuery.trim().toLowerCase();
+    const out = base.filter(c => {
+      if (activeFilter === 'auto' && !(c.edisonAutoOn || c.gameAutoOn)) return false;
+      if (activeFilter === 'pk' && !c.pkEnabled) return false;
+      if (activeFilter === 'path' && !isCharPath(c)) return false;
+      if (activeFilter === 'alert' && !isCharAlert(c)) return false;
+      if (q) {
+        const hay = [
+          c.charName, c.className, c.mapName, c.server, 'ch' + num(c.squadChannel, 1),
+          c.stateSummary, c.remoteNodeLabel, c.squadBlocker, c.pathHuntStage, c.profileName
+        ].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-    };
-    ws.onerror = () => {};
-    ws.onclose = () => {
-      pill.textContent = '🔄 重新連線中…';
-      pill.className = 'pill warn';
-      scheduleReconnect();
-    };
+      return true;
+    });
+
+    if (sortMode === 'gold10m') out.sort((a, b) => num(b.gold10m) - num(a.gold10m));
+    else if (sortMode === 'gold') out.sort((a, b) => num(b.gold, -1) - num(a.gold, -1));
+    else if (sortMode === 'exp10m') out.sort((a, b) => num(b.exp10m) - num(a.exp10m));
+    else if (sortMode === 'level') out.sort((a, b) => num(b.level) - num(a.level) || num(b.expPct, -1) - num(a.expPct, -1));
+    else if (sortMode === 'hp') out.sort((a, b) => num(a.hpPct, 999) - num(b.hpPct, 999));
+    return out;
   }
 
-  function scheduleReconnect() {
-    wsRetry++;
-    setTimeout(connectWs, Math.min(5000, 600 * wsRetry));
+  function renderRemoteNodes(nodes) {
+    const wrap = $('nodes-strip');
+    const list = Array.isArray(nodes) ? nodes : [];
+    const sig = list.map(n => [n.id, n.connected ? 1 : 0, num(n.charCount), n.serverVersion || ''].join(':')).join('|');
+    if (wrap.dataset.sig === sig) return;
+    wrap.dataset.sig = sig;
+    wrap.replaceChildren();
+    for (const n of list) {
+      const pill = document.createElement('span');
+      pill.className = 'node-pill ' + (n.connected ? 'ok' : 'err');
+      const dot = document.createElement('i');
+      dot.className = 'dot';
+      const txt = document.createElement('span');
+      txt.textContent = '☁ ' + String(n.label || n.id || '節點') + (n.connected ? (' · ' + num(n.charCount) + '隻') : ' · 離線');
+      pill.title = (n.host ? n.host + ' · ' : '') + (n.serverVersion ? 'v' + n.serverVersion : '');
+      pill.append(dot, txt);
+      wrap.appendChild(pill);
+    }
   }
 
-  function groupKey(c) {
-    return String(c.server || 's2').toUpperCase() + ':CH' + (Number(c.squadChannel) || 1);
-  }
-
-  function filteredChars() {
-    const all = Array.isArray(snap?.characters) ? snap.characters : [];
-    if (selectedGroup === 'all') return all;
-    return all.filter(c => groupKey(c) === selectedGroup);
-  }
-
-  function activeLeaders() {
-    const list = filteredChars();
-    return list.filter(c => c.squadRole === 'leader' && !c.stale && c.controlCapable);
-  }
-
-  function render() {
-    if (!snap) return;
-    const s = snap.summary || {};
-    const st = snap.serverStats || {};
-    $('ver-pill').textContent = '腳本 v' + (snap.serverVersion || '—');
-    $('prof-pill').textContent = '角色檔 ' + (st.profileCount ?? 0) + ' 組 (rev #' + (st.rev ?? 0) + ')';
-    const rNodes = Array.isArray(st.remoteNodes) ? st.remoteNodes : [];
-    $('remote-pills').innerHTML = rNodes.map(rn => `<span class="pill ${rn.connected?'ok':'warn'}">☁ ${esc(rn.label)}: ${rn.connected?('已連線 ('+(rn.charCount||0)+'人)'):'連線中…'}</span>`).join('');
-    $('k-online').textContent = (s.onlineCount || 0) + ' / ' + (s.inWorldCount || 0);
-    $('k-auto').textContent = (s.autoTotalCount || 0) + ' (' + (s.autoEdisonCount || 0) + '/' + (s.autoGameCount || 0) + ')';
-    $('k-pk').textContent = (s.pkCount || 0) + ' / ' + (s.alertCount || 0);
-    $('k-gold').textContent = fmtNum(s.totalGoldPerHour || 0) + '/時';
-    $('k-kills').textContent = fmtNum(s.totalKills10m || 0);
-    $('k-ws').textContent = String(st.wsSquadTotal ?? 0);
-
-    // Sync group dropdown options
-    const all = Array.isArray(snap.characters) ? snap.characters : [];
-    const grpSet = [...new Set(all.map(groupKey))].sort();
+  function updateGroupSelect() {
     const sel = $('grp-sel');
-    const curOpts = [...sel.options].map(o => o.value).join('|');
-    const wantOpts = ['all', ...grpSet].join('|');
-    if (curOpts !== wantOpts) {
-      sel.innerHTML = '<option value="all">全部伺服器／頻道 (' + all.length + ')</option>' +
-        grpSet.map(g => '<option value="' + esc(g) + '">' + esc(g) + '</option>').join('');
-      if (selectedGroup !== 'all' && !grpSet.includes(selectedGroup)) selectedGroup = 'all';
+    const map = new Map();
+    for (const c of allChars) {
+      if (c.squadRole === 'off') continue;
+      const srv = String(c.server || 's2');
+      const ch = num(c.squadChannel, 1);
+      const k = srv + ':' + ch;
+      if (!map.has(k)) map.set(k, { key: k, srv, ch, leader: '', count: 0 });
+      const g = map.get(k);
+      g.count++;
+      if (c.squadRole === 'leader' && !g.leader) g.leader = cleanCharName(c.charName);
+    }
+    const opts = [{ v: 'all', l: '🌐 全部連線角色 (' + allChars.length + ' 隻)' }];
+    for (const g of map.values()) {
+      opts.push({
+        v: g.key,
+        l: '[' + g.srv.toUpperCase() + ' Ch' + g.ch + '] ' + (g.leader ? ('👑 ' + g.leader) : '無隊長') + ' (' + g.count + '人)'
+      });
+    }
+    const sig = opts.map(o => o.v + '=' + o.l).join('|');
+    if (sel.dataset.sig !== sig) {
+      sel.dataset.sig = sig;
+      sel.replaceChildren();
+      for (const o of opts) {
+        const el = document.createElement('option');
+        el.value = o.v;
+        el.textContent = o.l;
+        sel.appendChild(el);
+      }
+      if (!opts.some(o => o.v === selectedGroup)) selectedGroup = 'all';
       sel.value = selectedGroup;
     }
+  }
 
-    const leaders = activeLeaders();
-    $('leader-hint').textContent = leaders.length
-      ? ('已鎖定隊長：' + leaders.map(l => l.charName + ' [' + groupKey(l) + ']').join('、') + '（v7.0.171 擬人錯峰派發）')
-      : '⚠ 目前範圍內未偵測到線上「👑 隊長」分頁（請先在任一視窗切為隊長）';
+  function updateFilterPillCounts() {
+    const base = getGroupChars();
+    let cAuto = 0, cPk = 0, cPath = 0, cAlert = 0;
+    for (const c of base) {
+      if (c.edisonAutoOn || c.gameAutoOn) cAuto++;
+      if (c.pkEnabled) cPk++;
+      if (isCharPath(c)) cPath++;
+      if (isCharAlert(c)) cAlert++;
+    }
+    const labels = {
+      all: '全部 (' + base.length + ')',
+      auto: '掛機中 (' + cAuto + ')',
+      pk: 'PK 中 (' + cPk + ')',
+      path: '路徑掛機 (' + cPath + ')',
+      alert: '異常警示 (' + cAlert + ')'
+    };
+    document.querySelectorAll('#filter-pills .pill').forEach(p => {
+      const k = p.dataset.flt;
+      if (labels[k]) setText(p, labels[k]);
+      p.classList.toggle('active', k === activeFilter);
+    });
+  }
 
+  function createCharCard(tabId) {
+    const el = document.createElement('div');
+    el.className = 'ccard';
+    el.dataset.tid = tabId;
+
+    const r1 = document.createElement('div'); r1.className = 'row';
+    const nw = document.createElement('div'); nw.className = 'name-wrap';
+    const srvTag = document.createElement('span'); srvTag.className = 'tag srv';
+    const nmEl = document.createElement('span'); nmEl.className = 'name';
+    const clsEl = document.createElement('span'); clsEl.className = 'cls';
+    nw.append(srvTag, nmEl, clsEl);
+    const roleTag = document.createElement('span'); roleTag.className = 'tag off';
+    r1.append(nw, roleTag);
+
+    const bars = document.createElement('div'); bars.className = 'bars';
+    const hpBox = document.createElement('div'); hpBox.className = 'bar-box';
+    const hpHd = document.createElement('div'); hpHd.className = 'bar-head';
+    const hpLbl = document.createElement('span'); hpLbl.textContent = 'HP';
+    const hpVal = document.createElement('span');
+    hpHd.append(hpLbl, hpVal);
+    const hpTrack = document.createElement('div'); hpTrack.className = 'bar hp';
+    const hpFill = document.createElement('i');
+    hpTrack.appendChild(hpFill);
+    hpBox.append(hpHd, hpTrack);
+
+    const mpBox = document.createElement('div'); mpBox.className = 'bar-box';
+    const mpHd = document.createElement('div'); mpHd.className = 'bar-head';
+    const mpLbl = document.createElement('span'); mpLbl.textContent = 'MP';
+    const mpVal = document.createElement('span');
+    mpHd.append(mpLbl, mpVal);
+    const mpTrack = document.createElement('div'); mpTrack.className = 'bar mp';
+    const mpFill = document.createElement('i');
+    mpTrack.appendChild(mpFill);
+    mpBox.append(mpHd, mpTrack);
+    bars.append(hpBox, mpBox);
+
+    const meta1 = document.createElement('div'); meta1.className = 'meta';
+    const stEl = document.createElement('span'); stEl.className = 'st';
+    const pathTag = document.createElement('span'); pathTag.className = 'tag path'; pathTag.style.display = 'none';
+    const nodeTag = document.createElement('span'); nodeTag.className = 'tag node'; nodeTag.style.display = 'none';
+    const locEl = document.createElement('span');
+    meta1.append(stEl, pathTag, nodeTag, locEl);
+
+    const meta2 = document.createElement('div'); meta2.className = 'meta meta-extra';
+    const goldEl = document.createElement('span');
+    const autoGoldEl = document.createElement('span'); autoGoldEl.className = 'gold-auto'; autoGoldEl.style.display = 'none';
+    const expEl = document.createElement('span');
+    const verEl = document.createElement('span');
+    meta2.append(goldEl, autoGoldEl, expEl, verEl);
+
+    const blockerEl = document.createElement('div'); blockerEl.className = 'blocker';
+
+    const acts = document.createElement('div'); acts.className = 'acts';
+    const mkAct = (act, label, extraCls = '') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn sm' + (extraCls ? (' ' + extraCls) : '');
+      b.dataset.act = act;
+      b.dataset.tid = tabId;
+      b.textContent = label;
+      return b;
+    };
+    const bGAuto = mkAct('game-auto', '🤖 遊戲AUTO');
+    const bEAuto = mkAct('edison-auto', '⚙ 修改AUTO');
+    const bPath = mkAct('path-toggle', '🗺 路徑');
+    const bSkip = mkAct('path-hunt-skip-rest', '⏩ 跳休', 'gold'); bSkip.style.display = 'none';
+    const bResetH = mkAct('path-hunt-reset-hits', '↺ 重置打飛', 'gold'); bResetH.style.display = 'none';
+    const bTown = mkAct('town-recall', '🏠 回城');
+    const bDuty = mkAct('squad-duty', '🔧 執勤');
+    const bReload = mkAct('reload', '🔄 F5');
+    acts.append(bGAuto, bEAuto, bPath, bSkip, bResetH, bTown, bDuty, bReload);
+
+    el.append(r1, bars, meta1, meta2, blockerEl, acts);
+    return {
+      el, srvTag, nmEl, clsEl, roleTag, hpVal, hpTrack, hpFill, mpVal, mpFill,
+      stEl, pathTag, nodeTag, locEl, goldEl, autoGoldEl, expEl, verEl, blockerEl,
+      bGAuto, bEAuto, bPath, bSkip, bResetH, bDuty
+    };
+  }
+
+  function patchCharCard(rec, c) {
+    const hpP = Math.max(0, Math.min(100, num(c.hpPct, 0)));
+    const mpP = Math.max(0, Math.min(100, num(c.mpPct, 0)));
+    const alert = isCharAlert(c);
+    const srv = String(c.server || 's2').toUpperCase();
+    const role = String(c.squadRole || 'off');
+    const ch = num(c.squadChannel, 1);
+
+    let cardCls = 'ccard';
+    if (role === 'leader') cardCls += ' leader';
+    if (c.pkEnabled) cardCls += ' pk';
+    if (alert) cardCls += ' alert';
+    if (c.stale) cardCls += ' stale';
+    setClass(rec.el, cardCls);
+
+    setClass(rec.srvTag, 'tag srv' + (srv === 'S3' ? ' s3' : ''));
+    setText(rec.srvTag, srv);
+    setText(rec.nmEl, cleanCharName(c.charName) || '(未命名)');
+    const lvTxt = (c.className ? (c.className + ' ') : '') + (num(c.level) > 0 ? ('Lv.' + num(c.level)) : '');
+    setText(rec.clsEl, lvTxt);
+
+    const roleTxt = role === 'leader' ? ('👑 隊長 Ch' + ch)
+      : (role === 'member' ? ('🛡 隊員 Ch' + ch)
+      : (role === 'free' ? ('🦅 自由 Ch' + ch) : '單練'));
+    setClass(rec.roleTag, 'tag ' + (['leader','member','free'].includes(role) ? role : 'off'));
+    setText(rec.roleTag, roleTxt);
+
+    setText(rec.hpVal, c.hpPct != null ? (hpP + '%' + (c.hp != null ? (' · ' + fmtN(c.hp)) : '')) : '—');
+    setClass(rec.hpTrack, 'bar hp' + (hpP < 35 ? ' low' : (hpP < 65 ? ' warn' : '')));
+    const hpW = hpP + '%';
+    if (rec.hpFill.style.width !== hpW) rec.hpFill.style.width = hpW;
+
+    setText(rec.mpVal, c.mpPct != null ? (mpP + '%' + (c.mp != null ? (' · ' + fmtN(c.mp)) : '')) : '—');
+    const mpW = mpP + '%';
+    if (rec.mpFill.style.width !== mpW) rec.mpFill.style.width = mpW;
+
+    setText(rec.stEl, String(c.stateSummary || '待命'));
+
+    const ph = String(c.pathHuntStage || '');
+    if (ph && ph !== 'idle') {
+      rec.pathTag.style.display = '';
+      setText(rec.pathTag, PATH_STAGE_LABELS[ph] || ('🗺 ' + ph));
+      setClass(rec.pathTag, 'tag path' + (ph === 'paused' ? ' danger' : ((ph === 'resting' || ph === 'recalling' || ph === 'retry-recall') ? ' warn' : '')));
+    } else {
+      rec.pathTag.style.display = 'none';
+    }
+
+    if (c.remoteNodeLabel) {
+      rec.nodeTag.style.display = '';
+      setText(rec.nodeTag, '☁ ' + c.remoteNodeLabel);
+    } else {
+      rec.nodeTag.style.display = 'none';
+    }
+
+    const mapStr = c.mapName || (c.mapId != null ? ('圖' + num(c.mapId)) : '—');
+    const xyStr = (c.x != null && c.y != null) ? (' (' + num(c.x) + ',' + num(c.y) + ')') : '';
+    setText(rec.locEl, '📍 ' + mapStr + xyStr);
+
+    const g10 = num(c.gold10m);
+    const gNow = c.gold != null ? fmtC(c.gold) : '—';
+    setText(rec.goldEl, '💰 ' + gNow + ' (10分 +' + fmtC(g10) + ')');
+
+    if (c.goldSinceAuto != null && Number.isFinite(Number(c.goldSinceAuto))) {
+      const dg = Math.round(Number(c.goldSinceAuto));
+      rec.autoGoldEl.style.display = '';
+      setText(rec.autoGoldEl, 'AUTO ' + (dg >= 0 ? '+' : '') + fmtC(dg));
+      setClass(rec.autoGoldEl, 'gold-auto' + (dg < 0 ? ' neg' : ''));
+    } else {
+      rec.autoGoldEl.style.display = 'none';
+    }
+
+    const expStr = c.expPct != null ? (num(c.expPct).toFixed(2) + '%') : '—';
+    setText(rec.expEl, '📈 ' + expStr + (num(c.exp10m) > 0 ? (' (+' + fmtC(c.exp10m) + ')') : ''));
+
+    const verShort = c.ver ? String(c.ver).replace('-gemini', '') : '舊版';
+    const lagStr = c.squadRelayTransport === 'ws' ? ('⚡WS' + (num(c.squadCmdLagMs, -1) >= 0 ? (' ' + num(c.squadCmdLagMs) + 'ms') : '')) : (c.squadRelayConnected ? '🌐HTTP' : '單機');
+    setText(rec.verEl, (c.controlCapable ? '⚡' : '🖥') + verShort + ' · ' + lagStr);
+
+    const blk = String(c.squadBlocker || '');
+    const blkCls = blk.startsWith('⛔') ? 'bad' : (blk.startsWith('⚠') ? 'warn' : (blk.startsWith('✅') || blk.startsWith('👑') ? 'ok' : ''));
+    setClass(rec.blockerEl, 'blocker' + (blkCls ? (' ' + blkCls) : ''));
+    setText(rec.blockerEl, blk || '—');
+
+    rec.bGAuto.classList.toggle('on', !!c.gameAutoOn);
+    rec.bEAuto.classList.toggle('on', !!c.edisonAutoOn);
+    const pathActive = !!(ph && ph !== 'idle' && ph !== 'paused');
+    rec.bPath.classList.toggle('on', pathActive);
+    rec.bPath.dataset.pathActive = pathActive ? '1' : '0';
+    setText(rec.bPath, pathActive ? '⏹ 停路徑' : '🗺 開路徑');
+    rec.bSkip.style.display = ph === 'resting' ? '' : 'none';
+    rec.bResetH.style.display = ph === 'paused' ? '' : 'none';
+    rec.bDuty.classList.toggle('on', !!c.squadActive);
+    rec.bDuty.style.display = role === 'off' ? 'none' : '';
+  }
+
+  function renderChars() {
+    updateFilterPillCounts();
+    const list = getFilteredChars();
+    setText($('char-cnt'), '(' + list.length + '/' + allChars.length + ')');
+    let okReady = 0, blocked = 0;
+    for (const c of list) {
+      const b = String(c.squadBlocker || '');
+      if (b.startsWith('⛔')) blocked++;
+      else if (b.startsWith('✅') || b.startsWith('👑')) okReady++;
+    }
+    setText($('ready-cnt'), '就緒 ' + okReady + ' · 阻斷 ' + blocked);
+
+    const wrap = $('chars');
+    if (!list.length) {
+      cardMap.clear();
+      if (!wrap.firstElementChild || !wrap.firstElementChild.classList.contains('empty')) {
+        const emp = document.createElement('div');
+        emp.className = 'empty';
+        emp.textContent = allChars.length ? '沒有符合篩選條件的角色' : '目前沒有連線中的角色';
+        wrap.replaceChildren(emp);
+      } else {
+        setText(wrap.firstElementChild, allChars.length ? '沒有符合篩選條件的角色' : '目前沒有連線中的角色');
+      }
+      return;
+    }
+
+    if (wrap.firstElementChild && wrap.firstElementChild.classList.contains('empty')) {
+      wrap.replaceChildren();
+    }
+
+    const liveIds = new Set();
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const tid = String(c.tabId || '');
+      liveIds.add(tid);
+      let rec = cardMap.get(tid);
+      if (!rec) {
+        rec = createCharCard(tid);
+        cardMap.set(tid, rec);
+      }
+      patchCharCard(rec, c);
+      const curAtIdx = wrap.children[i];
+      if (curAtIdx !== rec.el) {
+        wrap.insertBefore(rec.el, curAtIdx || null);
+      }
+    }
+
+    for (const [tid, rec] of cardMap) {
+      if (!liveIds.has(tid)) {
+        rec.el.remove();
+        cardMap.delete(tid);
+      }
+    }
+  }
+
+  function createTraceRow(cmdId) {
+    const el = document.createElement('div'); el.className = 'tr'; el.dataset.cid = cmdId;
+    const hd = document.createElement('div'); hd.className = 'hd';
+    const cmdNm = document.createElement('span'); cmdNm.className = 'cmd-nm';
+    const tm = document.createElement('span'); tm.className = 'tm';
+    hd.append(cmdNm, tm);
+    const sub = document.createElement('div'); sub.className = 'sub';
+    const lead = document.createElement('span');
+    const res = document.createElement('span');
+    sub.append(lead, res);
+    const mem = document.createElement('div'); mem.className = 'mem';
+    el.append(hd, sub, mem);
+    return { el, cmdNm, tm, lead, res, mem };
+  }
+
+  function patchTraceRow(rec, t) {
+    const tmStr = num(t.ts) > 0 ? new Date(num(t.ts)).toTimeString().slice(0, 8) : '--:--:--';
+    const resps = Array.isArray(t.responses) ? t.responses : [];
+    const exp = Array.isArray(t.expectedMembers) ? t.expectedMembers : [];
+    const okCnt = resps.filter(r => r.status === 'ok').length;
+    const rejCnt = resps.filter(r => r.status === 'rejected').length;
+    const wrnCnt = resps.filter(r => r.status === 'warn').length;
+
+    let resTxt = '📡 已廣播', resCls = '';
+    if (!resps.length && exp.length) { resTxt = '⏳ 等待 ' + exp.length + ' 員回執'; }
+    else if (rejCnt > 0) { resTxt = '⛔ ' + okCnt + '執行 / ' + rejCnt + '拒收'; resCls = 'rej'; }
+    else if (wrnCnt > 0) { resTxt = '⚠ ' + okCnt + '執行 / ' + wrnCnt + '警告'; resCls = 'wrn'; }
+    else if (resps.length) {
+      const avg = Math.round(resps.reduce((s, r) => s + num(r.lagMs), 0) / resps.length);
+      resTxt = '✅ ' + okCnt + (exp.length ? ('/' + exp.length) : '') + ' 執行 · ' + avg + 'ms';
+      resCls = 'ok';
+    }
+
+    const parts = [];
+    for (const r of resps) {
+      const ic = r.status === 'ok' ? '✅' : (r.status === 'rejected' ? '⛔' : '⚠');
+      parts.push(ic + String(r.charName || r.tabId || '') + '(' + (r.status === 'ok' ? (num(r.lagMs) + 'ms') : (String(r.reason || '') + ':' + String(r.detail || ''))) + ')');
+    }
+    const got = new Set(resps.map(r => String(r.tabId || '')));
+    for (const e of exp) {
+      if (!got.has(String(e.tabId || ''))) parts.push('⬜' + String(e.charName || e.tabId || '') + '(未回執)');
+    }
+
+    const cmdLbl = CMD_NAMES[t.cmd] || String(t.cmd || '');
+    setText(rec.cmdNm, '[' + String(t.srv || 's2').toUpperCase() + ' Ch' + num(t.ch, 1) + '] ' + cmdLbl + (t.detail ? (' (' + t.detail + ')') : ''));
+    setText(rec.tm, tmStr);
+    setText(rec.lead, '👑 ' + (t.leaderName || '隊長') + ' · 投遞 ' + num(t.delivered) + ' WS');
+    setClass(rec.res, resCls);
+    setText(rec.res, resTxt);
+    setText(rec.mem, parts.length ? parts.join(' ｜ ') : '—');
+  }
+
+  function renderTraces() {
+    const wrap = $('traces');
+    const slice = traces.slice(0, 45);
+    setText($('trace-cnt'), slice.length + ' 筆');
+
+    if (!slice.length) {
+      traceMap.clear();
+      if (!wrap.firstElementChild || !wrap.firstElementChild.classList.contains('empty')) {
+        const emp = document.createElement('div');
+        emp.className = 'empty';
+        emp.textContent = '尚無隊長指令紀錄';
+        wrap.replaceChildren(emp);
+      }
+      return;
+    }
+
+    if (wrap.firstElementChild && wrap.firstElementChild.classList.contains('empty')) {
+      wrap.replaceChildren();
+    }
+
+    const liveIds = new Set();
+    for (let i = 0; i < slice.length; i++) {
+      const t = slice[i];
+      const cid = String(t.cmdId || ('idx:' + i));
+      liveIds.add(cid);
+      let rec = traceMap.get(cid);
+      if (!rec) {
+        rec = createTraceRow(cid);
+        traceMap.set(cid, rec);
+      }
+      patchTraceRow(rec, t);
+      const curAtIdx = wrap.children[i];
+      if (curAtIdx !== rec.el) {
+        wrap.insertBefore(rec.el, curAtIdx || null);
+      }
+    }
+
+    for (const [cid, rec] of traceMap) {
+      if (!liveIds.has(cid)) {
+        rec.el.remove();
+        traceMap.delete(cid);
+      }
+    }
+  }
+
+  function applySnapshot(snap) {
+    latestSnap = snap;
+    allChars = Array.isArray(snap.characters) ? snap.characters : [];
+    if (Array.isArray(snap.squadTraces)) traces = snap.squadTraces.slice();
+    const s = snap.summary || {};
+    const pathCnt = allChars.filter(isCharPath).length;
+    const blockedCnt = allChars.filter(c => String(c.squadBlocker || '').startsWith('⛔')).length;
+
+    setText($('k-online'), num(s.onlineCount) + ' / ' + num(s.totalCount));
+    setText($('k-online-sub'), '世界 ' + num(s.inWorldCount) + ' · 死亡 ' + num(s.deadCount));
+    setText($('k-auto'), String(num(s.autoTotalCount)));
+    setText($('k-auto-sub'), '遊戲 ' + num(s.autoGameCount) + ' · 修改器 ' + num(s.autoEdisonCount) + ' · 路徑 ' + pathCnt + ' · PK ' + num(s.pkCount));
+    setText($('k-gold'), fmtN(s.totalGold));
+    setText($('k-gold-sub'), '簡寫 ' + fmtC(s.totalGold));
+    setText($('k-g10'), '+' + fmtN(s.totalGold10m));
+    setText($('k-g10-sub'), '預估 ' + fmtC(s.totalGoldPerHour) + ' / 時');
+    setText($('k-e10'), '+' + fmtC(s.totalExp10m));
+    setText($('k-e10-sub'), '10分擊殺 ' + fmtN(s.totalKills10m) + ' 隻');
+
+    const alertTot = num(s.alertCount);
+    const kAl = $('k-alert');
+    setText(kAl, String(alertTot));
+    kAl.style.color = alertTot > 0 ? 'var(--red)' : (blockedCnt > 0 ? 'var(--orange)' : 'var(--green)');
+    setText($('k-alert-sub'), alertTot > 0 ? ('⚠ ' + alertTot + ' 異常 · 阻斷 ' + blockedCnt) : (blockedCnt > 0 ? ('⛔ ' + blockedCnt + ' 隻阻斷待修') : '✅ 全隊健康運作'));
+
+    const wsTot = num(snap.serverStats?.wsSquadTotal);
+    setText($('meta-txt'), 'v' + String(snap.serverVersion || '?').replace('-gemini', '') + ' · WS ' + wsTot + '頁 · ' + new Date().toTimeString().slice(0, 8));
+    renderRemoteNodes(snap.serverStats?.remoteNodes);
+    updateGroupSelect();
     renderChars();
     renderTraces();
   }
 
-  function renderChars() {
-    const list = filteredChars();
-    const latestVer = snap?.serverVersion || '';
-    $('char-count-lbl').textContent = '(' + list.length + ' 人)';
-    const box = $('chars-box');
-    if (!list.length) {
-      box.innerHTML = '<div class="empty">尚無已連線的遊戲視窗。<br>請在 Chrome 開啟 <a href="/install/loader.user.js" target="_blank" style="color:var(--cyan)">/install/loader.user.js</a> 安裝載入殼後開啟遊戲。</div>';
-      return;
+  async function sendControl(action, targets, payload = {}, skipPk = false, staggerMs = 0) {
+    try {
+      const r = await fetch('/api/monitor/control?tk=' + encodeURIComponent(TOKEN), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        body: JSON.stringify({ action, targets, payload, skipPk, staggerMs })
+      });
+      return await r.json();
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
     }
-    box.innerHTML = list.map(c => {
-      const roleCls = c.squadRole === 'leader' ? 'ldr' : (c.squadRole === 'member' ? 'mem' : (c.squadRole === 'free' ? 'free' : ''));
-      const roleLbl = c.squadRole === 'leader' ? '👑 隊長' : (c.squadRole === 'member' ? '🛡 隊員' : (c.squadRole === 'free' ? '🦅 自由' : '單練'));
-      const cardCls = 'char' + (c.squadRole === 'leader' ? ' leader' : '') + (c.pkEnabled ? ' pk' : '') + (c.dead ? ' dead' : '') + (c.stale ? ' stale' : '');
-      const hpPct = c.hpPct != null ? c.hpPct : 0;
-      const mpPct = c.mpPct != null ? c.mpPct : 0;
-      const isOld = latestVer && c.ver && c.ver !== latestVer;
-      const blkCls = String(c.squadBlocker || '').startsWith('✅') || String(c.squadBlocker || '').startsWith('👑') ? 'ok' : (String(c.squadBlocker || '').startsWith('⛔') ? 'bad' : '');
-      const dis = (!c.controlCapable || c.stale) ? ' disabled' : '';
-      return `<div class="${cardCls}" data-tid="${esc(c.tabId)}">
-        <div class="c-top">
-          <div class="c-name">
-            <span>${esc(c.charName || '(未進場)')}</span>
-            <span class="badge ${roleCls}">${roleLbl} CH${Number(c.squadChannel)||1}</span>
-            <span class="badge">${esc(String(c.server||'s2').toUpperCase())}</span>
-            ${c.ver ? `<span class="badge ${isOld?'old':''}">v${esc(c.ver.replace('-gemini',''))}</span>` : ''}
-          </div>
-          <span class="sub">${c.level ? ('Lv.' + c.level + ' ' + esc(c.className||'')) : ''}</span>
-        </div>
-        <div class="bars">
-          <div class="bar-box"><div class="bar-fill hp" style="width:${hpPct}%"></div><div class="bar-txt"><span>HP</span><span>${c.hp!=null?(c.hp+'/'+c.maxHp+' ('+hpPct+'%)'):'—'}</span></div></div>
-          <div class="bar-box"><div class="bar-fill mp" style="width:${mpPct}%"></div><div class="bar-txt"><span>MP</span><span>${c.mp!=null?(c.mp+'/'+c.maxMp+' ('+mpPct+'%)'):'—'}</span></div></div>
-        </div>
-        <div class="c-meta">
-          <span>📍 ${esc(c.mapName || (c.mapId!=null?('地圖'+c.mapId):'未進圖'))}${c.x!=null?(' ('+c.x+','+c.y+')'):''}</span>
-          ${c.weightPct!=null?`<span>🎒 負重 ${c.weightPct}%</span>`:''}
-          ${c.goldPerHour>0?`<span>💰 ${fmtNum(c.goldPerHour)}/時</span>`:''}
-          ${c.goldSinceAuto!=null?`<span style="color:${c.goldSinceAuto>0?'#5bf5c8':(c.goldSinceAuto<0?'#ff847d':'#ffd46b')}">📊 AUTO金幣 ${c.goldSinceAuto>=0?'+':''}${fmtNum(c.goldSinceAuto)}</span>`:''}
-          ${c.kills10m>0?`<span>⚔ ${c.kills10m}殺/10m</span>`:''}
-        </div>
-        <div class="c-state">${esc(c.stateSummary || '待命中')}${c.squadFollowAllActive?' · 🧲全動作跟隨':''}</div>
-        <div class="c-blocker ${blkCls}">${esc(c.squadBlocker || '')}</div>
-        <div class="c-acts">
-          <button class="btn sm ${c.edisonAutoOn?'ok':''}" data-act="edison-auto" data-tid="${esc(c.tabId)}"${dis}>⚙ 改AUTO:${c.edisonAutoOn?'開':'關'}</button>
-          <button class="btn sm ${c.gameAutoOn?'ok':''}" data-act="game-auto" data-tid="${esc(c.tabId)}"${dis}>🤖 遊AUTO:${c.gameAutoOn?'開':'關'}</button>
-          <button class="btn sm ${c.squadActive?'acc':''}" data-act="squad-duty" data-tid="${esc(c.tabId)}"${dis}>🛡 執勤:${c.squadActive?'開':'關'}</button>
-          <button class="btn sm" data-act="squad-heal" data-tid="${esc(c.tabId)}"${dis}>🔧 除卡</button>
-          <button class="btn sm warn" data-act="town-recall" data-tid="${esc(c.tabId)}"${dis}>🏠 回城</button>
-          <button class="btn sm dan" data-act="reload" data-tid="${esc(c.tabId)}"${dis}>↻ F5</button>
-        </div>
-      </div>`;
-    }).join('');
   }
 
-  function renderTraces() {
-    const traces = Array.isArray(snap?.squadTraces) ? snap.squadTraces : [];
-    const box = $('traces-box');
-    if (!traces.length) {
-      box.innerHTML = '<div class="empty" style="padding:14px">尚無指令發送紀錄</div>';
-      return;
+  function reportCtrlToast(label, res, fallbackZeroMsg) {
+    if (!res || !res.ok) return showToast('⚠ ' + label + '失敗：中樞未回應', 'err');
+    const sent = num(res.dispatchedCount);
+    const fb = num(res.fallbackCount);
+    if (sent > 0) {
+      showToast('⚡ ' + label + '：已送出 ' + sent + ' 隻' + (fb > 0 ? ('（另有 ' + fb + ' 隻舊版需升級）') : ''), 'ok');
+    } else {
+      showToast(fallbackZeroMsg || ('⚠ ' + label + '：沒有可遙控目標' + (fb > 0 ? ('（' + fb + ' 隻舊版需 F5 升級）') : '')), 'warn', 4200);
     }
-    const cmdNames = {'follow-all-on':'🧲 全動作跟隨','follow-all-off':'🔓 解除跟隨',rally:'📍 全隊集合','auto-on':'⚔ 修改器AUTO','auto-off':'⏸ 停全部AUTO','game-auto-on':'🤖 遊戲AUTO','game-auto-off':'⏸ 關遊戲AUTO','leader-warp':'✈ 同步飛圖','leader-portal':'🌀 同步進門','leader-item-tp':'🏠 同步道具傳送',focus:'🎯 同步集火','stop-pk':'■ 急停PK','town-stone':'🏠 主城石回城'};
-    box.innerHTML = traces.slice(0, 20).map(t => {
-      const tm = new Date(t.ts || Date.now()).toLocaleTimeString('zh-TW', { hour12: false });
-      const resps = Array.isArray(t.responses) ? t.responses : [];
-      const okCnt = resps.filter(r => r.status === 'ok').length;
-      const expCnt = Array.isArray(t.expectedMembers) ? t.expectedMembers.length : 0;
-      const chips = resps.map(r => `<span class="chip ${esc(r.status||'')}" title="${esc(r.detail||r.reason||'')}">${esc(r.charName||r.tabId?.slice(0,6)||'?')} · ${esc(r.status)} (${r.lagMs||0}ms)</span>`).join('');
-      return `<div class="trace">
-        <div class="trace-hd">
-          <span>${esc(cmdNames[t.cmd] || t.cmd)} ${t.detail ? ('· ' + esc(t.detail)) : ''} <span class="sub">by ${esc(t.leaderName||'隊長')} [CH${t.ch||1}]</span></span>
-          <span class="sub">${tm} · 回執 ${okCnt}/${Math.max(expCnt, resps.length)}${t.staggerSent ? (' · 錯峰 ' + t.staggerSent + ' 員') : ''}</span>
-        </div>
-        <div class="trace-resps">${chips || '<span class="sub">等待隊員錯峰執行回執…</span>'}</div>
-      </div>`;
-    }).join('');
   }
 
-  // Leader command buttons
-  document.querySelectorAll('[data-lcmd]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const cmd = btn.dataset.lcmd;
-      const leaders = activeLeaders();
-      if (!leaders.length) {
-        toast('⚠ 目前沒有線上「👑 隊長」視窗可發令', true);
+  function scheduleReconnect(delayMs) {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(() => { reconnectTimer = null; connectWs(); }, delayMs);
+  }
+
+  function connectWs() {
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    if (ws) {
+      try { ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null; ws.close(); } catch (_) {}
+      ws = null;
+    }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const sock = new WebSocket(proto + '//' + location.host + '/api/monitor/ws?tk=' + encodeURIComponent(TOKEN));
+    ws = sock;
+
+    sock.onopen = () => {
+      if (ws !== sock) return;
+      wsOk = true;
+      lastRxAt = Date.now();
+      setConn('ok', '⚡ WS 即時連線');
+      pingTimer = setInterval(() => {
+        if (ws !== sock || sock.readyState !== 1) return;
+        const now = Date.now();
+        if (lastRxAt > 0 && (now - lastRxAt) > 32000) {
+          try { sock.close(); } catch (_) {}
+          return;
+        }
+        lastPingAt = now;
+        try { sock.send('{"type":"ping"}'); } catch (_) {}
+      }, 15000);
+    };
+
+    sock.onmessage = (ev) => {
+      if (ws !== sock) return;
+      lastRxAt = Date.now();
+      let d;
+      try { d = JSON.parse(ev.data); } catch (_) { return; }
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'pong') {
+        if (lastPingAt > 0) {
+          rttMs = Math.max(0, Math.min(9999, Date.now() - lastPingAt));
+          setConn('ok', '⚡ WS 即時 · ' + rttMs + 'ms');
+        }
         return;
       }
-      try {
-        const r = await apiControl({ action: 'squad-leader-cmd', targets: leaders.map(l => l.tabId), payload: { cmd } });
-        toast('👑 已透過 ' + leaders.map(l => l.charName).join('、') + ' 下達：' + btn.textContent.trim() + '（發送 ' + r.dispatchedCount + ' 隊長）');
-      } catch (e) {
-        toast('✗ 指令失敗：' + e.message, true);
+      if (d.type === 'snapshot') { applySnapshot(d); return; }
+      if (d.type === 'cmd-trace' && d.trace) {
+        const idx = traces.findIndex(x => x.cmdId === d.trace.cmdId);
+        if (idx >= 0) traces[idx] = d.trace;
+        else traces.unshift(d.trace);
+        if (traces.length > 60) traces.length = 60;
+        renderTraces();
+        return;
       }
-    });
-  });
+      if (d.type === 'control-ack') {
+        showToast((d.ok ? '✅ ' : '⚠ ') + '[' + (d.charName || d.tabId || '') + '] ' + String(d.detail || ''), d.ok ? 'ok' : 'warn');
+      }
+    };
 
-  // Per-character controls (delegated)
-  $('chars-box').addEventListener('click', async (ev) => {
-    const btn = ev.target.closest('button[data-act]');
-    if (!btn || btn.disabled) return;
-    const act = btn.dataset.act;
-    const tid = btn.dataset.tid;
-    const payload = (act === 'edison-auto' || act === 'game-auto' || act === 'squad-duty') ? { on: 'toggle' } : {};
+    sock.onclose = () => {
+      if (ws !== sock) return;
+      wsOk = false;
+      if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+      setConn('err', '🔴 連線中斷 · 自動重連中…');
+      scheduleReconnect(1800);
+    };
+    sock.onerror = () => { try { sock.close(); } catch (_) {} };
+  }
+
+  async function pullHttpSnapshot() {
     try {
-      await apiControl({ action: act, targets: [tid], payload });
-      toast('✓ 已發送 ' + act);
-    } catch (e) {
-      toast('✗ 操作失敗：' + e.message, true);
+      const r = await fetch('/api/monitor/snapshot?tk=' + encodeURIComponent(TOKEN));
+      const j = await r.json();
+      if (j && j.ok) {
+        applySnapshot(j);
+        if (!wsOk) setConn('warn', '🟠 HTTP 輪詢中');
+      }
+    } catch (_) {}
+  }
+
+  // Filter & Search & Sort Controls
+  $('grp-sel').onchange = (e) => { selectedGroup = e.target.value; renderChars(); };
+  $('sort-sel').onchange = (e) => { sortMode = e.target.value; renderChars(); };
+  $('btn-density').onclick = () => {
+    compactMode = !compactMode;
+    try { localStorage.setItem('edison_webmon_compact', compactMode ? '1' : '0'); } catch (_) {}
+    updateDensityUi();
+  };
+  const sBox = $('search-box'), sClr = $('search-clear');
+  sBox.addEventListener('input', () => {
+    searchQuery = sBox.value || '';
+    sClr.classList.toggle('show', !!searchQuery);
+    renderChars();
+  });
+  sClr.onclick = () => { searchQuery = ''; sBox.value = ''; sClr.classList.remove('show'); sBox.focus(); renderChars(); };
+  document.querySelectorAll('#filter-pills .pill').forEach(p => {
+    p.onclick = () => { activeFilter = p.dataset.flt || 'all'; renderChars(); };
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === '/' && document.activeElement !== sBox && !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)) {
+      e.preventDefault(); sBox.focus(); sBox.select();
+    } else if (e.key === 'Escape' && document.activeElement === sBox) {
+      if (sBox.value) { searchQuery = ''; sBox.value = ''; sClr.classList.remove('show'); renderChars(); }
+      sBox.blur();
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      if (wsOk && ws && ws.readyState === 1) { try { ws.send('{"type":"refresh"}'); } catch (_) {} }
+      else pullHttpSnapshot();
     }
   });
 
-  // Bulk controls
-  const targetTabIds = () => filteredChars().filter(c => c.controlCapable && !c.stale).map(c => c.tabId);
+  // Top Actions
+  $('btn-refresh').onclick = () => {
+    if (wsOk && ws && ws.readyState === 1) { try { ws.send('{"type":"refresh"}'); showToast('↻ 已刷新即時快照'); return; } catch (_) {} }
+    pullHttpSnapshot();
+    showToast('↻ 已透過 HTTP 刷新');
+  };
+  $('btn-prune').onclick = () => {
+    if (wsOk && ws && ws.readyState === 1) { try { ws.send('{"type":"prune-offline"}'); showToast('🧹 已清理離線角色'); return; } catch (_) {} }
+    showToast('⚠ WS 尚未連線', 'warn');
+  };
 
+  // Leader Command Buttons
+  document.querySelectorAll('[data-cmd]').forEach(btn => {
+    btn.onclick = async () => {
+      const cmd = btn.dataset.cmd;
+      const list = getGroupChars();
+      const leaders = list.filter(c => c.squadRole === 'leader' && c.controlCapable);
+      if (!leaders.length) return showToast('⚠ 選定範圍內沒有可遙控的「👑 隊長」角色', 'warn');
+      showToast('👑 正在透過 ' + leaders.length + ' 位隊長下達【' + (CMD_NAMES[cmd] || cmd) + '】…');
+      const res = await sendControl('squad-leader-cmd', leaders.map(c => c.tabId), { cmd });
+      reportCtrlToast('隊長指令【' + (CMD_NAMES[cmd] || cmd) + '】', res);
+    };
+  });
+
+  // Bulk Control Buttons
+  const targetTabs = () => selectedGroup === 'all' ? 'all' : getGroupChars().map(c => c.tabId);
+  $('btn-bulk-duty').onclick = async () => reportCtrlToast('開啟執勤', await sendControl('squad-duty', targetTabs(), { on: true }));
+  $('btn-bulk-heal').onclick = async () => reportCtrlToast('解卡重置', await sendControl('squad-heal', targetTabs(), {}));
   $('btn-bulk-fix').onclick = async () => {
-    const list = filteredChars().filter(c => c.controlCapable && !c.stale);
-    const members = list.filter(c => c.squadRole === 'member');
-    if (!members.length) return toast('目前範圍內沒有可修復的隊員分頁', true);
-    const ldr = activeLeaders()[0];
-    try {
-      await apiControl({ action: 'squad-duty', targets: members.map(m => m.tabId), payload: { on: true } });
-      await apiControl({ action: 'squad-fix-leader-name', targets: members.map(m => m.tabId), payload: { leaderName: ldr ? ldr.charName : '', clearOnlyChecked: true, enableFollowAll: true } });
-      await apiControl({ action: 'squad-heal', targets: members.map(m => m.tabId) });
-      toast('🔧 已對 ' + members.length + ' 位隊員執行：開執勤＋對齊隊長' + (ldr ? ('「' + ldr.charName + '」') : '') + '＋清除卡住狀態');
-    } catch (e) { toast('✗ 修復失敗：' + e.message, true); }
+    const list = getGroupChars();
+    const groups = new Map();
+    for (const c of list) {
+      if (c.squadRole === 'off') continue;
+      const k = String(c.server || 's2') + ':' + num(c.squadChannel, 1);
+      if (!groups.has(k)) groups.set(k, { leader: '', members: [] });
+      const g = groups.get(k);
+      if (c.squadRole === 'leader' && !g.leader) g.leader = cleanCharName(c.charName);
+      else if (c.squadRole === 'member') g.members.push(c.tabId);
+    }
+    let totalSent = 0;
+    for (const g of groups.values()) {
+      if (!g.members.length) continue;
+      const r = await sendControl('squad-fix-leader-name', g.members, { leaderName: g.leader, clearOnlyChecked: true, enableFollowAll: true });
+      if (r && r.ok) totalSent += num(r.dispatchedCount);
+    }
+    if (totalSent > 0) showToast('🔗 已分組同步 ' + totalSent + ' 位隊員的隊長名並解鎖跟隨開關');
+    else showToast('⚠ 選定範圍內沒有可遙控的隊員分頁', 'warn');
   };
-
-  $('btn-bulk-eauto-on').onclick = async () => {
-    const ids = targetTabIds(); if (!ids.length) return toast('沒有可控制的視窗', true);
-    try { const r = await apiControl({ action: 'edison-auto', targets: ids, payload: { on: true } }); toast('⚙ 已開啟 ' + r.dispatchedCount + ' 個視窗的修改器 AUTO'); } catch (e) { toast('✗ ' + e.message, true); }
-  };
-  $('btn-bulk-gauto-on').onclick = async () => {
-    const ids = targetTabIds(); if (!ids.length) return toast('沒有可控制的視窗', true);
-    try { const r = await apiControl({ action: 'game-auto', targets: ids, payload: { on: true } }); toast('🤖 已開啟 ' + r.dispatchedCount + ' 個視窗的遊戲 AUTO'); } catch (e) { toast('✗ ' + e.message, true); }
-  };
+  $('btn-bulk-ping').onclick = async () => reportCtrlToast('Ping 壓測', await sendControl('squad-ping', targetTabs(), { sentAt: Date.now() }));
+  $('btn-bulk-gauto-on').onclick = async () => reportCtrlToast('遊戲 AUTO 開啟', await sendControl('game-auto', targetTabs(), { on: true }));
+  $('btn-bulk-eauto-on').onclick = async () => reportCtrlToast('修改器 AUTO 開啟', await sendControl('edison-auto', targetTabs(), { on: true }));
   $('btn-bulk-auto-off').onclick = async () => {
-    const ids = targetTabIds(); if (!ids.length) return toast('沒有可控制的視窗', true);
-    try {
-      await apiControl({ action: 'edison-auto', targets: ids, payload: { on: false } });
-      await apiControl({ action: 'game-auto', targets: ids, payload: { on: false } });
-      toast('⏸ 已暫停 ' + ids.length + ' 個視窗的全部 AUTO');
-    } catch (e) { toast('✗ ' + e.message, true); }
+    const t = targetTabs();
+    const [r1, r2] = await Promise.all([
+      sendControl('game-auto', t, { on: false }),
+      sendControl('edison-auto', t, { on: false })
+    ]);
+    const sent = Math.max(num(r1?.dispatchedCount), num(r2?.dispatchedCount));
+    if (sent > 0) showToast('⏸ 已停止 ' + sent + ' 隻角色的雙軌 AUTO');
+    else showToast('⚠ 沒有可遙控的角色可停掛', 'warn');
   };
-  $('btn-bulk-ping').onclick = async () => {
-    const ids = targetTabIds(); if (!ids.length) return toast('沒有可控制的視窗', true);
-    try { await apiControl({ action: 'squad-ping', targets: ids, payload: { sentAt: Date.now() } }); toast('🏓 已向 ' + ids.length + ' 個視窗發送 Ping'); } catch (e) { toast('✗ ' + e.message, true); }
-  };
+  $('btn-bulk-ph-start').onclick = async () => reportCtrlToast('路徑掛機啟動', await sendControl('path-hunt-start', targetTabs(), { smart: true }));
+  $('btn-bulk-ph-stop').onclick = async () => reportCtrlToast('路徑掛機停止', await sendControl('path-hunt-stop', targetTabs(), {}));
+  $('btn-bulk-ph-skip').onclick = async () => reportCtrlToast('跳過休息出發', await sendControl('path-hunt-skip-rest', targetTabs(), {}));
   $('btn-bulk-reload-old').onclick = async () => {
-    try { const r = await apiControl({ action: 'reload', targets: 'outdated', staggerMs: 850, skipPk: true }); toast('↻ 已排程錯峰重整 ' + r.dispatchedCount + ' 個舊版分頁（跳過 PK ' + r.skippedPkCount + '）'); } catch (e) { toast('✗ ' + e.message, true); }
+    const sv = latestSnap?.serverVersion || '';
+    const targets = selectedGroup === 'all'
+      ? 'outdated'
+      : getGroupChars().filter(c => c.basicOnly || !c.controlCapable || (sv && c.ver !== sv)).map(c => c.tabId);
+    if (Array.isArray(targets) && !targets.length) return showToast('✅ 選定範圍內所有角色皆已是最新版！');
+    reportCtrlToast('升級舊版分頁', await sendControl('reload', targets, {}, true, 400), '✅ 所有可遙控分頁皆已是最新版');
   };
-  $('btn-bulk-reload-all').onclick = async () => {
-    const ids = targetTabIds(); if (!ids.length) return toast('沒有可控制的視窗', true);
-    if (!confirm('確定要錯峰重新整理這 ' + ids.length + ' 個分頁（自動避開 PK 中）？')) return;
-    try { const r = await apiControl({ action: 'reload', targets: selectedGroup === 'all' ? 'all' : ids, staggerMs: 850, skipPk: true }); toast('↻ 已排程錯峰重整 ' + r.dispatchedCount + ' 個分頁（避開 PK ' + r.skippedPkCount + '）'); } catch (e) { toast('✗ ' + e.message, true); }
+  $('btn-bulk-reload').onclick = async () => {
+    if (!confirm('確定對選定範圍所有角色錯峰 F5 重整（自動跳過 PK 中）？')) return;
+    reportCtrlToast('全體錯峰 F5', await sendControl('reload', targetTabs(), {}, true, 400));
   };
 
-  $('grp-sel').onchange = (e) => { selectedGroup = e.target.value; render(); };
-  $('btn-refresh').onclick = () => { fetchSnapshot(); toast('↻ 已手動刷新'); };
+  // Per-Character Quick Actions (Delegated — never interrupted by DOM patching!)
+  $('chars').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    const tid = btn.dataset.tid;
+    if (!act || !tid) return;
+    if (act === 'game-auto') reportCtrlToast('切換遊戲 AUTO', await sendControl('game-auto', [tid], { on: 'toggle' }));
+    else if (act === 'edison-auto') reportCtrlToast('切換修改器 AUTO', await sendControl('edison-auto', [tid], { on: 'toggle' }));
+    else if (act === 'path-toggle') {
+      const stop = btn.dataset.pathActive === '1';
+      reportCtrlToast(stop ? '停止路徑掛機' : '啟動路徑掛機', await sendControl(stop ? 'path-hunt-stop' : 'path-hunt-start', [tid], { smart: true }));
+    }
+    else if (act === 'path-hunt-skip-rest') reportCtrlToast('跳過休息出發', await sendControl('path-hunt-skip-rest', [tid], {}));
+    else if (act === 'path-hunt-reset-hits') reportCtrlToast('重置打飛並出發', await sendControl('path-hunt-reset-hits', [tid], { restart: true }));
+    else if (act === 'town-recall') reportCtrlToast('緊急回城', await sendControl('town-recall', [tid], {}));
+    else if (act === 'squad-duty') reportCtrlToast('切換執勤', await sendControl('squad-duty', [tid], { on: 'toggle' }));
+    else if (act === 'reload') reportCtrlToast('單人 F5 重整', await sendControl('reload', [tid], {}, false, 0));
+  });
 
-  fetchSnapshot();
   connectWs();
+  pullHttpSnapshot();
+  setInterval(() => { if (!wsOk) pullHttpSnapshot(); }, 2500);
 })();
 </script>
 </body>

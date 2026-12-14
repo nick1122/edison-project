@@ -187,7 +187,13 @@ public static class ChromiumController
             await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, tmo.Token);
             var buf = new byte[4096];
             _ = await ws.ReceiveAsync(new ArraySegment<byte>(buf), tmo.Token);
-            try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None); } catch { }
+            try
+            {
+                using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                closeCts.CancelAfter(500);
+                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", closeCts.Token);
+            }
+            catch { }
             return true;
         }
         catch

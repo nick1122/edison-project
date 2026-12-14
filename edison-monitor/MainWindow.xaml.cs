@@ -30,13 +30,17 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<ChromiumTabRow> _browserTabRows = new();
 
     private readonly Dictionary<string, CharacterRowViewModel> _rowByKey = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SquadTraceRowViewModel> _traceRowById = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _loggedRejectKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (bool dead, bool pk, bool stale, bool lowHp)> _prevAlertState = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _lastSoundAt = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _lastRescueAt = new(StringComparer.Ordinal);
     private readonly List<SquadCmdTrace> _traces = new();
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(5) };
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(9) };
     private readonly CancellationTokenSource _cts = new();
+
+    private const string DefaultReadyToast = "✅ 就緒 · 雙擊任一角色列可切換至對應 Chrome / Chromium 分頁，右鍵可執行單人遠端控制。";
 
     private ClientWebSocket? _ws;
     private readonly SemaphoreSlim _wsSendLock = new(1, 1);
@@ -81,6 +85,7 @@ public partial class MainWindow : Window
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         _rescueTimer?.Stop();
+        _toastTimer?.Stop();
         _cts.Cancel();
         try { _ws?.Dispose(); } catch { }
         try { _http.Dispose(); } catch { }
@@ -213,16 +218,18 @@ public partial class MainWindow : Window
     {
         var ws = _ws;
         if (ws == null || ws.State != WebSocketState.Open) return false;
-        await _wsSendLock.WaitAsync(ct);
+        bool acquired = false;
         try
         {
+            await _wsSendLock.WaitAsync(ct);
+            acquired = true;
             if (ws.State != WebSocketState.Open) return false;
             var bytes = Encoding.UTF8.GetBytes(json);
             await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
             return true;
         }
         catch { return false; }
-        finally { _wsSendLock.Release(); }
+        finally { if (acquired) _wsSendLock.Release(); }
     }
 
     private async Task<bool> TryHttpSnapshotAsync(CancellationToken ct)
@@ -281,7 +288,7 @@ public partial class MainWindow : Window
             if (doc.RootElement.TryGetProperty("type", out var tProp))
             {
                 var t = tProp.GetString();
-                if (t == "pong") return;
+                if (t == "pong" || t == "control-result") return;
                 if (t == "control-ack")
                 {
                     var ack = JsonSerializer.Deserialize<MonitorControlAck>(json, JsonOpts);
@@ -304,6 +311,7 @@ public partial class MainWindow : Window
                         _ = Dispatcher.BeginInvoke(() => UpsertSquadTrace(ev.Trace));
                     return;
                 }
+                if (t != "snapshot") return;
             }
             var snap = JsonSerializer.Deserialize<MonitorSnapshot>(json, JsonOpts);
             if (snap != null && (snap.Ok || snap.Characters != null))
@@ -337,7 +345,20 @@ public partial class MainWindow : Window
         var wsInfo = snap.ServerStats != null ? $" · WS {snap.ServerStats.WsSquadTotal}頁" : "";
         MetaText.Text = $"腳本 {ver}{wsInfo} · 更新 {DateTime.Now:HH:mm:ss}";
 
+        var rNodes = snap.ServerStats?.RemoteNodes;
+        if (rNodes != null && rNodes.Count > 0)
+        {
+            var pills = rNodes.Select(n => $"{(n.Connected ? "🟢" : "🔴")} ☁ {n.Label}({(n.Connected ? n.CharCount + "隻" : "離線")})");
+            RemoteNodesText.Text = string.Join("  ·  ", pills);
+            RemoteNodesBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            RemoteNodesBadge.Visibility = Visibility.Collapsed;
+        }
+
         // Tab 1 KPI Cards
+        var pathCnt = _latestChars.Count(c => !string.IsNullOrWhiteSpace(c.PathHuntStage) && c.PathHuntStage != "idle");
         KpiOnlineVal.Text = $"{s.OnlineCount} / {s.TotalCount}";
         KpiOnlineSub.Text = $"世界內 {s.InWorldCount} · 死亡 {s.DeadCount} · 警示 {s.AlertCount}";
         KpiGoldVal.Text = Fmt.Exact(s.TotalGold);
@@ -347,7 +368,7 @@ public partial class MainWindow : Window
         KpiExp10mVal.Text = $"+{Fmt.Compact(s.TotalExp10m)}";
         KpiExp10mSub.Text = $"10分擊殺 {s.TotalKills10m:N0} 隻";
         KpiAutoVal.Text = $"AUTO {s.AutoTotalCount}";
-        KpiAutoSub.Text = $"遊戲 {s.AutoGameCount} · 修改器 {s.AutoEdisonCount} · PK {s.PkCount}";
+        KpiAutoSub.Text = $"遊戲 {s.AutoGameCount} · 修改器 {s.AutoEdisonCount} · 路徑 {pathCnt} · PK {s.PkCount}";
 
         var autoCnt = _latestChars.Count(c => c.EdisonAutoOn || c.GameAutoOn);
         var pkCnt = _latestChars.Count(c => c.PkEnabled);
@@ -358,6 +379,7 @@ public partial class MainWindow : Window
         FilterAll.Content = $"全部 ({_latestChars.Count})";
         FilterAuto.Content = $"掛機中 ({autoCnt})";
         FilterPk.Content = $"PK 中 ({pkCnt})";
+        FilterPath.Content = $"路徑掛機 ({pathCnt})";
         FilterAlert.Content = $"異常警示 ({alertCnt})";
 
         // Alert transition detection (Death / PK / Low HP / Stale)
@@ -473,19 +495,68 @@ public partial class MainWindow : Window
         while (_traces.Count > 50) _traces.RemoveAt(_traces.Count - 1);
         RebuildTraceGrid();
 
-        // Log rejected leader commands directly into Alert Feed so user notices immediately!
+        // Log rejected leader commands directly into Alert Feed (deduplicated per cmdId+tabId+reason!)
         if (tr.Responses != null)
         {
             foreach (var r in tr.Responses.Where(x => x.Status == "rejected"))
-                AddAlertEvent("warn", "指令拒收", r.CharName, $"拒收 {Fmt.CmdLabel(tr.Cmd)} → {r.Reason}：{r.Detail}");
+            {
+                var rKey = $"{tr.CmdId}:{r.TabId}:{r.Reason}";
+                if (_loggedRejectKeys.Add(rKey))
+                {
+                    if (_loggedRejectKeys.Count > 500) _loggedRejectKeys.Clear();
+                    AddAlertEvent("warn", "指令拒收", r.CharName, $"拒收 {Fmt.CmdLabel(tr.Cmd)} → {r.Reason}：{r.Detail}");
+                }
+            }
+        }
+    }
+
+    private static void SyncCollectionInPlace<T>(ObservableCollection<T> target, IList<T> desired) where T : class
+    {
+        var desiredSet = new HashSet<T>(desired);
+        for (var i = target.Count - 1; i >= 0; i--)
+        {
+            if (!desiredSet.Contains(target[i]))
+                target.RemoveAt(i);
+        }
+        for (var idx = 0; idx < desired.Count; idx++)
+        {
+            var item = desired[idx];
+            var curIdx = target.IndexOf(item);
+            if (curIdx < 0) target.Insert(idx, item);
+            else if (curIdx != idx) target.Move(curIdx, idx);
         }
     }
 
     private void RebuildTraceGrid()
     {
-        _traceRows.Clear();
-        foreach (var t in _traces) _traceRows.Add(new SquadTraceRowViewModel(t));
+        var desired = new List<SquadTraceRowViewModel>(_traces.Count);
+        var activeIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var t in _traces)
+        {
+            var cid = string.IsNullOrEmpty(t.CmdId) ? $"{t.Ts}:{t.Seq}:{t.Cmd}" : t.CmdId;
+            if (!activeIds.Add(cid)) continue;
+            if (_traceRowById.TryGetValue(cid, out var vm))
+            {
+                vm.Apply(t);
+            }
+            else
+            {
+                vm = new SquadTraceRowViewModel(t);
+                _traceRowById[cid] = vm;
+            }
+            desired.Add(vm);
+        }
+        foreach (var staleId in _traceRowById.Keys.Where(k => !activeIds.Contains(k)).ToList())
+            _traceRowById.Remove(staleId);
+
+        SyncCollectionInPlace(_traceRows, desired);
         TraceCountText.Text = $"共 {_traceRows.Count} 筆指令追蹤";
+    }
+
+    private void LeaderChannelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (LeaderChannelCombo.SelectedItem is LeaderChannelOption opt)
+            _selectedLeaderKey = opt.Key;
     }
 
     private void RefreshLeaderDeckAndReadiness()
@@ -508,11 +579,13 @@ public partial class MainWindow : Window
             .ToList();
 
         var curItems = LeaderChannelCombo.Items.OfType<LeaderChannelOption>().ToList();
-        var same = curItems.Count == leaders.Count && !curItems.Zip(leaders).Any(p => p.First.Display != p.Second.Display);
+        var same = curItems.Count == leaders.Count && !curItems.Zip(leaders).Any(p => p.First.Key != p.Second.Key || p.First.Display != p.Second.Display);
         if (!same)
         {
             LeaderChannelCombo.ItemsSource = leaders;
-            var match = leaders.FirstOrDefault(x => x.Key == _selectedLeaderKey) ?? leaders.FirstOrDefault();
+            var match = leaders.FirstOrDefault(x => x.Key == _selectedLeaderKey)
+                        ?? leaders.FirstOrDefault(x => !string.IsNullOrEmpty(_selectedLeaderKey) && _selectedLeaderKey.StartsWith($"{x.Server}:{x.Channel}:", StringComparison.Ordinal))
+                        ?? leaders.FirstOrDefault();
             if (match != null)
             {
                 LeaderChannelCombo.SelectedItem = match;
@@ -520,19 +593,20 @@ public partial class MainWindow : Window
             }
         }
 
-        // Update Readiness Matrix
-        _readinessRows.Clear();
+        // Update Readiness Matrix in-place (zero flicker, preserves selection & context menu!)
+        var desiredReadiness = new List<CharacterRowViewModel>(_latestChars.Count);
         int okReady = 0, blocked = 0;
         foreach (var c in _latestChars)
         {
             var key = string.IsNullOrEmpty(c.CharKey) ? c.TabId : c.CharKey;
             if (_rowByKey.TryGetValue(key, out var vm))
             {
-                _readinessRows.Add(vm);
+                desiredReadiness.Add(vm);
                 if (vm.SquadBlockerText.StartsWith("⛔")) blocked++;
                 else if (vm.SquadBlockerText.StartsWith("✅") || vm.SquadBlockerText.StartsWith("👑")) okReady++;
             }
         }
+        SyncCollectionInPlace(_readinessRows, desiredReadiness);
         ReadinessSummaryText.Text = $"正常就緒 {okReady} 隻 · 存在阻斷/舊版 {blocked} 隻";
     }
 
@@ -545,14 +619,13 @@ public partial class MainWindow : Window
             .ToList();
 
         var denom = totalGold10m > 0 ? totalGold10m : Math.Max(1L, ranked.FirstOrDefault()?.Raw.Gold10m ?? 1L);
-        _profitRows.Clear();
         for (var i = 0; i < ranked.Count; i++)
         {
             ranked[i].RankIndex = i + 1;
             ranked[i].Gold10mSharePct = totalGold10m > 0 ? Math.Min(100.0, 100.0 * ranked[i].Raw.Gold10m / denom) : 0;
             ranked[i].RefreshRankBindings();
-            _profitRows.Add(ranked[i]);
         }
+        SyncCollectionInPlace(_profitRows, ranked);
     }
 
     private void RefreshDiagnosticsTab(MonitorSnapshot snap)
@@ -598,6 +671,7 @@ public partial class MainWindow : Window
         {
             if (FilterAuto.IsChecked == true && !(c.EdisonAutoOn || c.GameAutoOn)) continue;
             if (FilterPk.IsChecked == true && !c.PkEnabled) continue;
+            if (FilterPath.IsChecked == true && (string.IsNullOrWhiteSpace(c.PathHuntStage) || c.PathHuntStage == "idle")) continue;
             if (FilterAlert.IsChecked == true)
             {
                 var isAlert = c.Dead || c.Reconnecting || c.Stale ||
@@ -609,7 +683,8 @@ public partial class MainWindow : Window
             {
                 var hit = ContainsCI(c.CharName, query) || ContainsCI(c.ClassName, query) || ContainsCI(c.MapName, query) ||
                           ContainsCI(c.Server, query) || ContainsCI(c.ProfileName, query) || ContainsCI($"Ch{c.SquadChannel}", query) ||
-                          ContainsCI(c.StateSummary, query) || ContainsCI(c.AutoMessage, query);
+                          ContainsCI(c.StateSummary, query) || ContainsCI(c.AutoMessage, query) || ContainsCI(c.RemoteNodeLabel, query) ||
+                          ContainsCI(c.PathHuntStage, query);
                 if (!hit) continue;
             }
             filtered.Add(c);
@@ -716,9 +791,17 @@ public partial class MainWindow : Window
     private void ShowToast(string msg, double seconds = 4.5)
     {
         ToastText.Text = msg;
-        _toastTimer?.Stop();
-        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
-        _toastTimer.Tick += (_, _) => _toastTimer.Stop();
+        if (_toastTimer == null)
+        {
+            _toastTimer = new DispatcherTimer();
+            _toastTimer.Tick += (_, _) =>
+            {
+                _toastTimer.Stop();
+                ToastText.Text = DefaultReadyToast;
+            };
+        }
+        _toastTimer.Stop();
+        _toastTimer.Interval = TimeSpan.FromSeconds(Math.Max(1.0, seconds));
         _toastTimer.Start();
     }
 
@@ -735,7 +818,10 @@ public partial class MainWindow : Window
     {
         if (AutoRescueToggle.IsChecked != true || _latestChars.Count == 0) return;
         var nowUtc = DateTime.UtcNow;
-        foreach (var c in _latestChars.Where(c => c.Stale && c.AgeMs >= 60_000 && !string.IsNullOrWhiteSpace(c.CharName)))
+        foreach (var c in _latestChars.Where(c =>
+            c.Stale && c.AgeMs >= 60_000 && !string.IsNullOrWhiteSpace(c.CharName) &&
+            string.IsNullOrWhiteSpace(c.RemoteNodeId) &&
+            !c.TabId.StartsWith("remote:", StringComparison.OrdinalIgnoreCase)))
         {
             var key = string.IsNullOrEmpty(c.CharKey) ? c.TabId : c.CharKey;
             if (_lastRescueAt.TryGetValue(key, out var lastAt) && (nowUtc - lastAt).TotalSeconds < 180) continue;
@@ -839,6 +925,11 @@ public partial class MainWindow : Window
 
     private async Task FocusCharacterTabAsync(CharacterRowViewModel vm)
     {
+        if (vm.IsRemote)
+        {
+            ShowToast($"☁ 「{vm.CharName}」位於遠端節點 {vm.RemoteNodeTag}，無法切換本機瀏覽器分頁（仍可透過本控制台背景遙控）", 5);
+            return;
+        }
         if (!await _osActionLock.WaitAsync(0)) { ShowToast("⏳ 分頁操作進行中，請稍候..."); return; }
         try
         {
@@ -846,6 +937,7 @@ public partial class MainWindow : Window
             var r = await ChromiumController.FocusGameTabAsync(vm.Raw.CharName, vm.Raw.TabTitle, vm.Raw.Server, _cts.Token);
             ShowToast(r.Message, 4.5);
         }
+        catch (Exception ex) { ShowToast($"⚠ 切換分頁異常：{ex.Message}"); }
         finally { _osActionLock.Release(); }
     }
 
@@ -859,12 +951,18 @@ public partial class MainWindow : Window
             ShowToast($"🔄 已背景送出「{c.CharName}」F5 重整指令！");
             return;
         }
+        if (vm.IsRemote)
+        {
+            ShowToast($"⚠ 遠端角色「{c.CharName}」無法背景送出 F5（請確認遠端節點連線與腳本版本）", 5);
+            return;
+        }
         if (!await _osActionLock.WaitAsync(0)) return;
         try
         {
             var osRes = await ChromiumController.ReloadSingleGameTabAsync(c.CharName, c.TabTitle, c.Server, _cts.Token);
             ShowToast(osRes.Message, 5);
         }
+        catch (Exception ex) { ShowToast($"⚠ 重整異常：{ex.Message}"); }
         finally { _osActionLock.Release(); }
     }
 
@@ -880,6 +978,33 @@ public partial class MainWindow : Window
     {
         var vm = GetSelectedRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "切換修改器 AUTO", await SendServerControlAsync("edison-auto", new[] { vm.Raw.TabId }, false, 0, new { on = "toggle" }));
+    }
+
+    private async void RowPathHuntStart_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "啟動路徑掛機", await SendServerControlAsync("path-hunt-start", new[] { vm.Raw.TabId }, false, 0, new { smart = true }));
+    }
+
+    private async void RowPathHuntStop_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "停止路徑掛機", await SendServerControlAsync("path-hunt-stop", new[] { vm.Raw.TabId }, false, 0));
+    }
+
+    private async void RowPathHuntSkipRest_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "跳過城鎮休息出發", await SendServerControlAsync("path-hunt-skip-rest", new[] { vm.Raw.TabId }, false, 0));
+    }
+
+    private async void RowPathHuntToggle_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        var ph = vm.Raw.PathHuntStage ?? "";
+        var stop = !string.IsNullOrEmpty(ph) && ph != "idle" && ph != "paused";
+        var act = stop ? "path-hunt-stop" : "path-hunt-start";
+        ReportSingleControlResult(vm.CharName, stop ? "停止路徑掛機" : "啟動路徑掛機", await SendServerControlAsync(act, new[] { vm.Raw.TabId }, false, 0, stop ? new { } : new { smart = true }));
     }
 
     private async void RowTownRecall_Click(object sender, RoutedEventArgs e)
@@ -1079,6 +1204,9 @@ public partial class MainWindow : Window
     private async void BulkGameAutoOff_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("game-auto", "全體關閉遊戲 AUTO", new { on = false });
     private async void BulkEdisonAutoOn_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("edison-auto", "全體開啟修改器 AUTO", new { on = true });
     private async void BulkEdisonAutoOff_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("edison-auto", "全體關閉修改器 AUTO", new { on = false });
+    private async void BulkPathHuntStart_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("path-hunt-start", "全體啟動路徑掛機", new { smart = true });
+    private async void BulkPathHuntStop_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("path-hunt-stop", "全體停止路徑掛機", new { });
+    private async void BulkPathHuntSkipRest_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("path-hunt-skip-rest", "全體跳過城鎮休息出發", new { });
     private async void BulkTownRecall_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("town-recall", "全體緊急回城", new { });
 
     private async Task RunBulkActionAsync(string action, string label, object payload)
