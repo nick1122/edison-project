@@ -1302,7 +1302,7 @@ function startServer(opts = {}) {
           charCount: rChars.length,
           serverVersion: ns.serverVersion || '',
           lastRxAt: ns.lastRxAt || 0,
-          profileSync: ns.peerSync ? { ok: ns.peerSync.lastOk, lastSyncAt: ns.peerSync.lastSyncAt, lastCheckAt: ns.peerSync.lastCheckAt, pulls: ns.peerSync.pullCount, pushes: ns.peerSync.pushCount, error: ns.peerSync.lastError } : null
+          profileSync: ns.peerSync ? { ok: ns.peerSync.lastOk, secrets: ns.peerSync.secrets, lastSyncAt: ns.peerSync.lastSyncAt, lastCheckAt: ns.peerSync.lastCheckAt, pulls: ns.peerSync.pullCount, pushes: ns.peerSync.pushCount, secretPulls: ns.peerSync.secretPulls, secretPushes: ns.peerSync.secretPushes, error: ns.peerSync.lastError } : null
         });
         if (!fresh) continue;
         wsSquadTotal += Number(ns.serverStats?.wsSquadTotal) || 0;
@@ -1967,6 +1967,7 @@ function startServer(opts = {}) {
           url: String(n.url || ('http://127.0.0.1:' + (Number(n.localPort) || 38946))).replace(/\/+$/, ''),
           token: String(n.token || '').trim(),
           profileSync: n.profileSync === true,
+          profileSyncSecrets: n.profileSync === true && n.profileSyncSecrets === true,
           ssh: n.ssh && typeof n.ssh === 'object' ? n.ssh : null
         }))
         .filter(n => n.id);
@@ -2076,7 +2077,7 @@ function startServer(opts = {}) {
       ws: null,
       wsTimer: null,
       wsFailStreak: 0,
-      peerSync: cfg.profileSync ? { busy: false, lastRemoteRev: -1, lastLocalRev: -1, lastSyncAt: 0, lastCheckAt: 0, lastOk: null, lastError: '', pullCount: 0, pushCount: 0, failStreak: 0 } : null
+      peerSync: cfg.profileSync ? { busy: false, secrets: !!cfg.profileSyncSecrets, lastRemoteRev: -1, lastLocalRev: -1, lastSyncAt: 0, lastCheckAt: 0, lastOk: null, lastError: '', pullCount: 0, pushCount: 0, secretPulls: 0, secretPushes: 0, failStreak: 0 } : null
     };
     remoteNodeStates.set(cfg.id, ns);
 
@@ -2271,7 +2272,7 @@ function startServer(opts = {}) {
       const env = encryptJson(secretsState, keys.encKey);
       atomicWriteFile(paths.secretsFile, JSON.stringify({ ...env, rev: globalRev, updatedAt: secretsState.updatedAt }, null, 2));
     }
-    if (pChanged && typeof onProfilesPersisted === 'function') {
+    if ((pChanged || sChanged) && typeof onProfilesPersisted === 'function') {
       try { onProfilesPersisted(opts && opts.fromPeer ? String(opts.fromPeer) : ''); } catch (_) {}
     }
   };
@@ -2314,22 +2315,30 @@ function startServer(opts = {}) {
       }
       const now = Date.now();
       const pulled = mergeProfilesState(profilesState, remoteP, now);
+      const remoteS = (ps.secrets && full.secretsData && typeof full.secretsData === 'object') ? full.secretsData : null;
+      const pulledS = remoteS ? mergeSecretsState(secretsState, remoteS, now) : { state: secretsState, changed: false };
       if (pulled.changed) {
         profilesState = pulled.state;
         ps.pullCount++;
-        persistAll(true, false, { fromPeer: ns.cfg.id });
       }
+      if (pulledS.changed) {
+        secretsState = pulledS.state;
+        ps.secretPulls++;
+      }
+      if (pulled.changed || pulledS.changed) persistAll(pulled.changed, pulledS.changed, { fromPeer: ns.cfg.id });
       let afterRev = Number(full.rev) || rRev;
       const needPush = mergeProfilesState(remoteP, profilesState, now).changed;
-      if (needPush) {
+      const needPushS = !!(remoteS && mergeSecretsState(remoteS, secretsState, now).changed);
+      if (needPush || needPushS) {
         const pushed = await peerSyncFetchJson(ns.cfg.url + '/api/sync', {
           method: 'POST',
           headers: { ...hdr, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ profilesData: profilesState, syncSecrets: false }),
+          body: JSON.stringify(needPushS ? { profilesData: profilesState, secretsData: secretsState, syncSecrets: true } : { profilesData: profilesState, syncSecrets: false }),
           timeoutMs: 20000
         });
         afterRev = Number(pushed.rev) || afterRev;
-        ps.pushCount++;
+        if (needPush) ps.pushCount++;
+        if (needPushS) ps.secretPushes++;
       }
       ps.lastRemoteRev = afterRev;
       ps.lastLocalRev = globalRev;
@@ -2337,10 +2346,12 @@ function startServer(opts = {}) {
       ps.lastOk = true;
       ps.lastError = '';
       ps.failStreak = 0;
-      if (pulled.changed || needPush) {
+      if (pulled.changed || needPush || pulledS.changed || needPushS) {
         const parts = [];
-        if (pulled.changed) parts.push('拉取遠端更新');
-        if (needPush) parts.push('推送本機更新');
+        if (pulled.changed) parts.push('拉取遠端設定檔');
+        if (needPush) parts.push('推送本機設定檔');
+        if (pulledS.changed) parts.push('拉取遠端密碼');
+        if (needPushS) parts.push('推送本機密碼');
         console.log('[EdisonPeerSync] ' + ns.cfg.id + ' 設定檔雙向同步完成（' + parts.join('＋') + '）· 本機 rev #' + globalRev + ' / 遠端 rev #' + afterRev);
       }
     } catch (err) {
@@ -3041,7 +3052,7 @@ function startServer(opts = {}) {
       if (configuredRemoteNodes.length) {
         console.log('  遠端橋 : ' + configuredRemoteNodes.map(n => n.label + ' (127.0.0.1:' + n.localPort + ')').join(', '));
         const __psNodes = configuredRemoteNodes.filter(n => n.profileSync);
-        if (__psNodes.length) console.log('  設定檔 : 雙向同步 → ' + __psNodes.map(n => n.label).join(', ') + '（每 12 秒巡檢 · 本機變更 1.5 秒內推送）');
+        if (__psNodes.length) console.log('  設定檔 : 雙向同步 → ' + __psNodes.map(n => n.label + (n.profileSyncSecrets ? '（含密碼）' : '')).join(', ') + '（每 12 秒巡檢 · 本機變更 1.5 秒內推送）');
       }
       console.log('  資料夾 : ' + paths.dataDir);
       console.log('  狀態   : 已就緒 (rev #' + globalRev + ' · 角色 ' + Object.keys(profilesState.profiles || {}).length + ' 組)');
