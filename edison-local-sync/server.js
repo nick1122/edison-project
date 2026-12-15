@@ -1301,7 +1301,8 @@ function startServer(opts = {}) {
           connected: fresh,
           charCount: rChars.length,
           serverVersion: ns.serverVersion || '',
-          lastRxAt: ns.lastRxAt || 0
+          lastRxAt: ns.lastRxAt || 0,
+          profileSync: ns.peerSync ? { ok: ns.peerSync.lastOk, lastSyncAt: ns.peerSync.lastSyncAt, lastCheckAt: ns.peerSync.lastCheckAt, pulls: ns.peerSync.pullCount, pushes: ns.peerSync.pushCount, error: ns.peerSync.lastError } : null
         });
         if (!fresh) continue;
         wsSquadTotal += Number(ns.serverStats?.wsSquadTotal) || 0;
@@ -1947,6 +1948,8 @@ function startServer(opts = {}) {
   // =========================================================================
   const remoteNodeStates = new Map();
   let remoteBridgeStopped = false;
+  let peerSyncInterval = null;
+  let peerSyncKickTimer = null;
 
   const loadRemoteNodeConfigs = () => {
     const cfgFile = path.join(paths.dataDir, 'remote-nodes.json');
@@ -1963,6 +1966,7 @@ function startServer(opts = {}) {
           localPort: Math.max(1024, Math.min(65535, Number(n.localPort) || 38946)),
           url: String(n.url || ('http://127.0.0.1:' + (Number(n.localPort) || 38946))).replace(/\/+$/, ''),
           token: String(n.token || '').trim(),
+          profileSync: n.profileSync === true,
           ssh: n.ssh && typeof n.ssh === 'object' ? n.ssh : null
         }))
         .filter(n => n.id);
@@ -2071,7 +2075,8 @@ function startServer(opts = {}) {
       resolvingIp: false,
       ws: null,
       wsTimer: null,
-      wsFailStreak: 0
+      wsFailStreak: 0,
+      peerSync: cfg.profileSync ? { busy: false, lastRemoteRev: -1, lastLocalRev: -1, lastSyncAt: 0, lastCheckAt: 0, lastOk: null, lastError: '', pullCount: 0, pushCount: 0, failStreak: 0 } : null
     };
     remoteNodeStates.set(cfg.id, ns);
 
@@ -2202,6 +2207,8 @@ function startServer(opts = {}) {
 
   const stopAllRemoteBridges = () => {
     remoteBridgeStopped = true;
+    if (peerSyncInterval) { clearInterval(peerSyncInterval); peerSyncInterval = null; }
+    if (peerSyncKickTimer) { clearTimeout(peerSyncKickTimer); peerSyncKickTimer = null; }
     for (const ns of remoteNodeStates.values()) {
       if (ns.sshTimer) { clearTimeout(ns.sshTimer); ns.sshTimer = null; }
       if (ns.wsTimer) { clearTimeout(ns.wsTimer); ns.wsTimer = null; }
@@ -2250,7 +2257,8 @@ function startServer(opts = {}) {
   let secretsState = loadSecretsFromDisk(keys.encKey, paths.secretsFile);
   let globalRev = Math.max(Number(profilesState.rev) || 0, Number(secretsState.rev) || 0);
 
-  const persistAll = (pChanged, sChanged) => {
+  let onProfilesPersisted = null;
+  const persistAll = (pChanged, sChanged, opts = null) => {
     if (!pChanged && !sChanged) return;
     globalRev++;
     if (pChanged) {
@@ -2263,7 +2271,113 @@ function startServer(opts = {}) {
       const env = encryptJson(secretsState, keys.encKey);
       atomicWriteFile(paths.secretsFile, JSON.stringify({ ...env, rev: globalRev, updatedAt: secretsState.updatedAt }, null, 2));
     }
+    if (pChanged && typeof onProfilesPersisted === 'function') {
+      try { onProfilesPersisted(opts && opts.fromPeer ? String(opts.fromPeer) : ''); } catch (_) {}
+    }
   };
+
+  // =========================================================================
+  // Host-to-Host Profile Sync (hub pulls/pushes profiles.json over SSH tunnel)
+  // =========================================================================
+  const peerSyncFetchJson = async (url, opts = {}) => {
+    const r = await fetch(url, {
+      method: opts.method || 'GET',
+      headers: opts.headers || {},
+      body: opts.body,
+      signal: AbortSignal.timeout(opts.timeoutMs || 12000)
+    });
+    const txt = await r.text();
+    let j = null;
+    try { j = JSON.parse(txt); } catch (_) {}
+    if (!r.ok || !j || j.ok === false) throw new Error((j && j.error) || ('HTTP_' + r.status));
+    return j;
+  };
+
+  const runPeerProfileSync = async (ns, reason = 'poll') => {
+    const ps = ns.peerSync;
+    if (!ps || ps.busy || remoteBridgeStopped) return;
+    ps.busy = true;
+    const hdr = { 'X-Edison-Token': ns.cfg.token || keys.token };
+    try {
+      const revRes = await peerSyncFetchJson(ns.cfg.url + '/api/rev', { headers: hdr, timeoutMs: 6000 });
+      const rRev = Number(revRes.rev) || 0;
+      if (reason === 'poll' && rRev === ps.lastRemoteRev && globalRev === ps.lastLocalRev) {
+        ps.lastOk = true;
+        ps.lastError = '';
+        ps.failStreak = 0;
+        return;
+      }
+      const full = await peerSyncFetchJson(ns.cfg.url + '/api/sync', { headers: hdr, timeoutMs: 20000 });
+      const remoteP = full.profilesData;
+      if (!remoteP || typeof remoteP !== 'object' || !remoteP.profiles || typeof remoteP.profiles !== 'object') {
+        throw new Error('BAD_REMOTE_PROFILES');
+      }
+      const now = Date.now();
+      const pulled = mergeProfilesState(profilesState, remoteP, now);
+      if (pulled.changed) {
+        profilesState = pulled.state;
+        ps.pullCount++;
+        persistAll(true, false, { fromPeer: ns.cfg.id });
+      }
+      let afterRev = Number(full.rev) || rRev;
+      const needPush = mergeProfilesState(remoteP, profilesState, now).changed;
+      if (needPush) {
+        const pushed = await peerSyncFetchJson(ns.cfg.url + '/api/sync', {
+          method: 'POST',
+          headers: { ...hdr, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profilesData: profilesState, syncSecrets: false }),
+          timeoutMs: 20000
+        });
+        afterRev = Number(pushed.rev) || afterRev;
+        ps.pushCount++;
+      }
+      ps.lastRemoteRev = afterRev;
+      ps.lastLocalRev = globalRev;
+      ps.lastSyncAt = now;
+      ps.lastOk = true;
+      ps.lastError = '';
+      ps.failStreak = 0;
+      if (pulled.changed || needPush) {
+        const parts = [];
+        if (pulled.changed) parts.push('拉取遠端更新');
+        if (needPush) parts.push('推送本機更新');
+        console.log('[EdisonPeerSync] ' + ns.cfg.id + ' 設定檔雙向同步完成（' + parts.join('＋') + '）· 本機 rev #' + globalRev + ' / 遠端 rev #' + afterRev);
+      }
+    } catch (err) {
+      ps.lastOk = false;
+      ps.failStreak = Math.min(20, ps.failStreak + 1);
+      const msg = String(err?.message || err).slice(0, 120);
+      if (msg !== ps.lastError && ps.failStreak <= 3) console.warn('[EdisonPeerSync] ' + ns.cfg.id + ' 同步失敗：' + msg);
+      ps.lastError = msg;
+    } finally {
+      ps.lastCheckAt = Date.now();
+      ps.busy = false;
+    }
+  };
+
+  const peerSyncNodes = () => [...remoteNodeStates.values()].filter(ns => ns.peerSync);
+  onProfilesPersisted = (fromPeer) => {
+    if (remoteBridgeStopped || !peerSyncNodes().length) return;
+    if (peerSyncKickTimer) clearTimeout(peerSyncKickTimer);
+    peerSyncKickTimer = setTimeout(() => {
+      peerSyncKickTimer = null;
+      for (const ns of peerSyncNodes()) {
+        if (fromPeer && ns.cfg.id === fromPeer) continue;
+        runPeerProfileSync(ns, 'kick');
+      }
+    }, 1500);
+  };
+  if (peerSyncNodes().length) {
+    setTimeout(() => { for (const ns of peerSyncNodes()) runPeerProfileSync(ns, 'startup'); }, 4000);
+    peerSyncInterval = setInterval(() => {
+      for (const ns of peerSyncNodes()) {
+        const ps = ns.peerSync;
+        const backoffMs = ps.failStreak > 0 ? Math.min(120000, ps.failStreak * 15000) : 0;
+        if (backoffMs && (Date.now() - ps.lastCheckAt) < backoffMs) continue;
+        runPeerProfileSync(ns, 'poll');
+      }
+    }, 12000);
+  }
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -2926,6 +3040,8 @@ function startServer(opts = {}) {
       console.log('  指揮台 : http://' + HOST + ':' + addr.port + '/monitor');
       if (configuredRemoteNodes.length) {
         console.log('  遠端橋 : ' + configuredRemoteNodes.map(n => n.label + ' (127.0.0.1:' + n.localPort + ')').join(', '));
+        const __psNodes = configuredRemoteNodes.filter(n => n.profileSync);
+        if (__psNodes.length) console.log('  設定檔 : 雙向同步 → ' + __psNodes.map(n => n.label).join(', ') + '（每 12 秒巡檢 · 本機變更 1.5 秒內推送）');
       }
       console.log('  資料夾 : ' + paths.dataDir);
       console.log('  狀態   : 已就緒 (rev #' + globalRev + ' · 角色 ' + Object.keys(profilesState.profiles || {}).length + ' 組)');
