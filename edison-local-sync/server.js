@@ -851,8 +851,12 @@ function startServer(opts = {}) {
     const dispatched = [];
     const skippedPk = [];
     const needsOsFallback = [];
-    let staggerIdx = 0;
+    const humanStaggerOn = reqBody?.humanStagger !== false;
+    const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits']);
+    const EMERG_STAGGER_ACTS = new Set(['town-recall', 'squad-stop-all']);
 
+    // Partition eligible Tier-1 targets first so we can shuffle multi-target dispatches naturally
+    const eligibleTargets = [];
     for (const c of targets) {
       if (isBulk && skipPk && c.pkEnabled && action === 'reload') {
         skippedPk.push({ tabId: c.tabId, charKey: c.charKey, charName: c.charName, server: c.server });
@@ -870,7 +874,48 @@ function startServer(opts = {}) {
         });
         continue;
       }
-      const delayMs = (action === 'reload' && staggerMs > 0) ? (staggerIdx * staggerMs) : 0;
+      eligibleTargets.push(c);
+    }
+
+    const useHumanGameStagger = humanStaggerOn && eligibleTargets.length > 1 && STAGGER_GAME_ACTS.has(action);
+    if (useHumanGameStagger) {
+      for (let i = eligibleTargets.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = eligibleTargets[i];
+        eligibleTargets[i] = eligibleTargets[j];
+        eligibleTargets[j] = tmp;
+      }
+    }
+
+    const sampleSkewStep = (lo, hi, pauseProb) => {
+      const skew = 0.55 * Math.pow(Math.random(), 1.35) + 0.45 * ((Math.random() + Math.random()) * 0.5);
+      let step = Math.round(lo + skew * Math.max(40, hi - lo));
+      if (Math.random() < pauseProb) step += Math.round((hi - lo) * (0.25 + Math.random() * 0.38));
+      return Math.max(lo, step);
+    };
+
+    let staggerIdx = 0;
+    let cumDelayMs = 0;
+    for (const c of eligibleTargets) {
+      let delayMs = 0;
+      if (action === 'reload' && staggerMs > 0) {
+        if (staggerIdx > 0) {
+          const jStep = humanStaggerOn ? Math.max(100, Math.round(staggerMs * (0.88 + Math.random() * 0.24))) : staggerMs;
+          cumDelayMs += jStep;
+        }
+        delayMs = Math.min(12000, cumDelayMs);
+      } else if (useHumanGameStagger) {
+        const isEmerg = EMERG_STAGGER_ACTS.has(action);
+        const baseLo = isEmerg ? 95 : (staggerMs > 0 ? Math.max(95, Math.round(staggerMs * 0.72)) : 185);
+        const baseHi = isEmerg ? 245 : (staggerMs > 0 ? Math.max(baseLo + 80, Math.round(staggerMs * 1.35)) : 490);
+        const capMs = isEmerg ? 4500 : 12000;
+        if (staggerIdx === 0) {
+          cumDelayMs = isEmerg ? Math.round(35 + Math.random() * 75) : Math.round(55 + Math.random() * 135);
+        } else {
+          cumDelayMs += sampleSkewStep(baseLo, baseHi, isEmerg ? 0.08 : 0.18);
+        }
+        delayMs = Math.min(capMs, cumDelayMs);
+      }
       staggerIdx++;
       const cmd = {
         type: 'monitor-cmd',
