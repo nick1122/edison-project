@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Edison修改器
 // @namespace    https://webl1.com/
-// @version      7.0.192-gemini
+// @version      7.0.193-gemini
 // @match        https://s2.webl1.com/*
 // @match        https://*.webl1.com/*
 // @run-at       document-start
@@ -15,7 +15,7 @@
 // @inject-into  page
 // @sandbox      JavaScript
 // ==/UserScript==
-(function(window){'use strict';const EDISON_VERSION='7.0.192-gemini';async function __edCopyText(txt,opts=null){const s=String(txt??'');if(navigator.clipboard&&typeof navigator.clipboard.writeText==='function'){try{await navigator.clipboard.writeText(s);return true;}catch(_){if(opts?.noFallback)throw _;}}const t=document.createElement('textarea');t.value=s;t.style.cssText='position:fixed;left:-2000px;top:0;opacity:0';(document.body||document.documentElement).appendChild(t);t.select();let ok=false;try{ok=document.execCommand('copy');}finally{t.remove();}if(!ok&&opts?.throwOnFail)throw new Error('瀏覽器拒絕複製');return ok;}function __edDownloadFile(filename,content,mime='application/json;charset=utf-8',revokeMs=15000){const url=URL.createObjectURL(new Blob([content],{type:mime}));try{const a=document.createElement('a');a.href=url;a.download=filename;a.style.display='none';(document.body||document.documentElement).appendChild(a);a.click();a.remove();}finally{setTimeout(()=>{try{URL.revokeObjectURL(url);}catch(_){}},revokeMs);}}const __r0=Object.create(null);const __actorTimingMap=new WeakMap();__r0.__atGet=(actor,key)=>{const rec=actor&&typeof actor==='object'?__actorTimingMap.get(actor):null;return rec?rec[key]:undefined;};__r0.__atSet=(actor,key,val)=>{if(!actor||typeof actor!=='object')return;let rec=__actorTimingMap.get(actor);if(!rec){rec=Object.create(null);__actorTimingMap.set(actor,rec);}
+(function(window){'use strict';const EDISON_VERSION='7.0.193-gemini';async function __edCopyText(txt,opts=null){const s=String(txt??'');if(navigator.clipboard&&typeof navigator.clipboard.writeText==='function'){try{await navigator.clipboard.writeText(s);return true;}catch(_){if(opts?.noFallback)throw _;}}const t=document.createElement('textarea');t.value=s;t.style.cssText='position:fixed;left:-2000px;top:0;opacity:0';(document.body||document.documentElement).appendChild(t);t.select();let ok=false;try{ok=document.execCommand('copy');}finally{t.remove();}if(!ok&&opts?.throwOnFail)throw new Error('瀏覽器拒絕複製');return ok;}function __edDownloadFile(filename,content,mime='application/json;charset=utf-8',revokeMs=15000){const url=URL.createObjectURL(new Blob([content],{type:mime}));try{const a=document.createElement('a');a.href=url;a.download=filename;a.style.display='none';(document.body||document.documentElement).appendChild(a);a.click();a.remove();}finally{setTimeout(()=>{try{URL.revokeObjectURL(url);}catch(_){}},revokeMs);}}const __r0=Object.create(null);const __actorTimingMap=new WeakMap();__r0.__atGet=(actor,key)=>{const rec=actor&&typeof actor==='object'?__actorTimingMap.get(actor):null;return rec?rec[key]:undefined;};__r0.__atSet=(actor,key,val)=>{if(!actor||typeof actor!=='object')return;let rec=__actorTimingMap.get(actor);if(!rec){rec=Object.create(null);__actorTimingMap.set(actor,rec);}
 rec[key]=val;};let __uiShadowHost=null;let __uiShadowRoot=null;const __uiElCache=Object.create(null);const __uiSecCache=Object.create(null);function uiEl(id){if(!id)return null;const c=__uiElCache[id];if(c&&c.isConnected)return c;const el=__uiShadowRoot?__uiShadowRoot.getElementById(id):document.getElementById(id);if(el&&el.isConnected)__uiElCache[id]=el;else if(c)delete __uiElCache[id];return el;}
 function uiSectionActive(name){if(document.hidden&&__r0.L1_MOD?.bgEcoUiOn!==false)return false;const p=uiEl('l1-mod-panel');if(!p||p.classList.contains('min'))return false;let sec=__uiSecCache[name];if(!sec||!sec.isConnected){sec=p.querySelector('.l1-section[data-section="'+name+'"]');if(sec&&sec.isConnected)__uiSecCache[name]=sec;}return!!(sec&&sec.classList.contains('active'));}
 function uiQs(sel){if(!sel)return null;return __uiShadowRoot?__uiShadowRoot.querySelector(sel):document.querySelector(sel);}
@@ -2084,7 +2084,6 @@ if(marketRunActive()){marketSetStatus('已有進行中的交易所'+(marketRun.p
 if(!patchReady||typeof __r0.__L1_marketCtl?.ready!=='function'){marketSetStatus('核心尚未載入完成，暫無法連接交易所');return false;}
 if(!__r0.__L1_marketCtl.ready()){marketSetStatus('角色、地圖或遊戲交易所連線尚未就緒');return false;}
 if(pk.enabled){marketSetStatus('⚠ PK 模式運行中，為保安全不執行交易所上架');return false;}
-if(__r0.G?.autoOn){marketSetStatus('⚠ 請先關閉遊戲內建 AUTO 再執行交易所上架');return false;}
 const candidates=marketSelItems(c);if(!candidates.length){marketSetStatus('背包內沒有清單中可交易的安全物品（已排除裝備中／上鎖／綁定／象牙塔'+(c.autoMarketIncludeEnch?'':'／已強化')+'）');return false;}
 const queue=marketBuildShuffledQueue(candidates);const maxPerRun=Math.max(1,Math.min(30,Math.round(Number(c.autoMarketMaxPerRun)||10)));const shouldPauseAuto=Boolean(!previewOnly&&fromAuto&&!fromTrip&&c.autoMarketAutoPauseAuto===true&&myAutoOn);marketRun={stage:shouldPauseAuto?'wait-pause-settle':'wait-summary',stageAt:now,startedAt:now,nextAt:shouldPauseAuto?(now+Math.round(750+Math.random()*750)):0,previewOnly,fromTrip,fromAuto,resumeMyAuto:shouldPauseAuto,queue,totalQueued:queue.length,attemptedIds:new Set(),curItem:null,curQuote:null,browseQuery:'',browsePage:0,browseAcc:[],priceCache:new Map(),summary:null,activeSlots:0,maxSlots:0,maxPerRun,listed:0,previewed:0,skipped:0,failed:0,totalValue:0,rateLimitRetries:0,paceDrift:0.94+Math.random()*0.14,message:'',outcome:''};if(shouldPauseAuto){try{setMyAuto(false,'自動上架交易所暫停 AUTO');}catch(_){}marketLogAdd('🤖 [自動上架] 暫停 AUTO，擬人準備開始逐件上架（候選 '+queue.length+' 件）','info');marketSetStatus('🤖 自動上架暫停 AUTO，擬人停頓後連接交易所…');try{__r0.__L1_bgSyncNow?.();}catch(_){}return true;}if(!__r0.__L1_marketCtl.requestSummary()){marketRun=null;marketSetStatus('無法向伺服器請求交易所狀態');return false;}
 const prefix=previewOnly?'🔍 開始試算近 3 筆行情（候選 ':(fromAuto?'🤖 [自動上架] 開始擬人逐件上架（候選 ':(fromTrip?'🏠 [回城順便] 開始擬人逐件上架（候選 ':'🏷 開始擬人逐件上架（候選 '));marketLogAdd(prefix+queue.length+' 件 · 間隔 '+c.autoMarketDelayMinSec.toFixed(1)+'～'+c.autoMarketDelayMaxSec.toFixed(1)+'s）','info');marketSetStatus((previewOnly?'🔍 查詢交易所狀態準備試算…':(fromAuto?'🤖 自動上架：查詢交易所格位與手續費…':'🏷 連接交易所確認格位與手續費…')));try{__r0.__L1_bgSyncNow?.();}catch(_){}return true;}
@@ -2100,7 +2099,6 @@ r.curItem=null;r.curQuote=null;r.stage='cooldown-next';r.stageAt=now;const minMs
 function marketTick(now=Date.now()){if(!marketRunActive())return;const r=marketRun,c=__r0.L1_MOD,ctl=__r0.__L1_marketCtl;if(!ctl||!ctl.ready()){marketStop('角色離線、死亡或連線中斷',true);return;}
 if(pk.enabled){marketStop('偵測到 PK 啟動，已自動中止上架',false);return;}
 if(autoEscapeInFlight(now)){marketStop('觸發保命逃生，已自動中止上架',false);return;}
-if(__r0.G?.autoOn){marketStop('偵測到遊戲內建 AUTO 開啟，已中止上架',false);return;}
 if(!r.previewOnly&&c.autoMarketListOn!==true){marketStop('交易所上架開關已關閉',false);return;}
 if(r.stage==='wait-pause-settle'){if(now<r.nextAt)return;r.stage='wait-summary';r.stageAt=now;if(!ctl.requestSummary()){marketFinish('error','⚠ 無法向伺服器請求交易所狀態','danger');return;}marketSetStatus('🤖 自動上架：查詢交易所格位與手續費…');return;}
 if(r.stage==='wait-summary'){if(now-r.stageAt>7500)marketFinish('error','⚠ 交易所狀態查詢逾時，請稍後再試','danger');return;}
@@ -2129,7 +2127,6 @@ if(!marketState.auto.nextCheckAt){marketScheduleNextAuto(now,'warmup','自動上
 if(now<marketState.auto.nextCheckAt)return false;
 if(pk.enabled){marketScheduleNextAuto(now,'defer','PK 進行中，延後自動上架巡檢');return false;}
 if(autoEscapeInFlight(now)){marketScheduleNextAuto(now,'defer','保命逃生中，延後自動上架巡檢');return false;}
-if(__r0.G?.autoOn){marketScheduleNextAuto(now,'defer','遊戲原生 AUTO 運行中，延後巡檢');return false;}
 if(tripRun&&!['complete','error'].includes(tripRun.stage)){marketScheduleNextAuto(now,'defer','回城後勤流程中，延後巡檢');return false;}
 if(typeof pathHunt==='object'&&pathHunt?.active&&!['armed','resting'].includes(pathHunt.stage)){marketScheduleNextAuto(now,'defer','路徑掛機跑圖中，延後巡檢');return false;}
 if(typeof deathReturn==='object'&&deathReturn?.active){marketScheduleNextAuto(now,'defer','死亡回掛流程中，延後巡檢');return false;}
