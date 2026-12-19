@@ -450,12 +450,16 @@
   }
   updateDensityUi();
 
+  function charGroupKey(c) {
+    const node = String(c.remoteNodeId || 'local');
+    const srv = String(c.server || 's2');
+    const ch = num(c.squadChannel, 1);
+    return node + ':' + srv + ':' + ch;
+  }
+
   function getGroupChars() {
     if (selectedGroup === 'all') return allChars;
-    const parts = selectedGroup.split(':');
-    const srv = parts[0] || '';
-    const ch = Number(parts[1]) || 0;
-    return allChars.filter(c => String(c.server || 's2') === srv && num(c.squadChannel, 1) === ch);
+    return allChars.filter(c => c.squadRole !== 'off' && charGroupKey(c) === selectedGroup);
   }
 
   function getFilteredChars() {
@@ -509,10 +513,12 @@
     const map = new Map();
     for (const c of allChars) {
       if (c.squadRole === 'off') continue;
+      const node = String(c.remoteNodeId || 'local');
+      const nodeLbl = c.remoteNodeId ? ('☁' + String(c.remoteNodeLabel || c.remoteNodeId) + '·') : '';
       const srv = String(c.server || 's2');
       const ch = num(c.squadChannel, 1);
-      const k = srv + ':' + ch;
-      if (!map.has(k)) map.set(k, { key: k, srv, ch, leader: '', count: 0 });
+      const k = charGroupKey(c);
+      if (!map.has(k)) map.set(k, { key: k, node, nodeLbl, srv, ch, leader: '', count: 0 });
       const g = map.get(k);
       g.count++;
       if (c.squadRole === 'leader' && !g.leader) g.leader = cleanCharName(c.charName);
@@ -521,7 +527,7 @@
     for (const g of map.values()) {
       opts.push({
         v: g.key,
-        l: '[' + g.srv.toUpperCase() + ' Ch' + g.ch + '] ' + (g.leader ? ('👑 ' + g.leader) : '無隊長') + ' (' + g.count + '人)'
+        l: '[' + g.nodeLbl + g.srv.toUpperCase() + ' Ch' + g.ch + '] ' + (g.leader ? ('👑 ' + g.leader) : '無隊長') + ' (' + g.count + '人)'
       });
     }
     const sig = opts.map(o => o.v + '=' + o.l).join('|');
@@ -717,7 +723,8 @@
     setText(rec.expEl, '📈 ' + expStr + (num(c.exp10m) > 0 ? (' (+' + fmtC(c.exp10m) + ')') : ''));
 
     const verShort = c.ver ? String(c.ver).replace('-gemini', '') : '舊版';
-    const lagStr = c.squadRelayTransport === 'ws' ? ('⚡WS' + (num(c.squadCmdLagMs, -1) >= 0 ? (' ' + num(c.squadCmdLagMs) + 'ms') : '')) : (c.squadRelayConnected ? '🌐HTTP' : '單機');
+    const isWsTr = String(c.squadRelayTransport || '').startsWith('ws');
+    const lagStr = isWsTr ? ('⚡WS' + (num(c.squadCmdLagMs, -1) >= 0 ? (' ' + num(c.squadCmdLagMs) + 'ms') : '')) : (c.squadRelayConnected ? '🌐HTTP' : '單機');
     setText(rec.verEl, (c.controlCapable ? '⚡' : '🖥') + verShort + ' · ' + lagStr);
 
     const blk = String(c.squadBlocker || '');
@@ -924,9 +931,9 @@
 
   async function sendControl(action, targets, payload = {}, skipPk = false, staggerMs = 0) {
     try {
-      const r = await fetch('/api/monitor/control?tk=' + encodeURIComponent(TOKEN), {
+      const r = await fetch('/api/monitor/control', {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
         body: JSON.stringify({ action, targets, payload, skipPk, staggerMs })
       });
       return await r.json();
@@ -936,13 +943,15 @@
   }
 
   function reportCtrlToast(label, res, fallbackZeroMsg) {
-    if (!res || !res.ok) return showToast('⚠ ' + label + '失敗：中樞未回應', 'err');
+    const rErrs = Array.isArray(res?.remoteErrors) ? res.remoteErrors : [];
+    const rErrMsg = rErrs.length ? ('（遠端異常：' + rErrs.map(e => (e.label || e.nodeId) + '=' + (e.error || '離線')).join(', ') + '）') : '';
+    if (!res || !res.ok) return showToast('⚠ ' + label + '失敗：' + (res?.error || '中樞未回應') + rErrMsg, 'err', 4800);
     const sent = num(res.dispatchedCount);
     const fb = num(res.fallbackCount);
     if (sent > 0) {
-      showToast('⚡ ' + label + '：已送出 ' + sent + ' 隻' + (fb > 0 ? ('（另有 ' + fb + ' 隻舊版需升級）') : ''), 'ok');
+      showToast('⚡ ' + label + '：已送出 ' + sent + ' 隻' + (fb > 0 ? ('（另有 ' + fb + ' 隻舊版需升級）') : '') + rErrMsg, rErrs.length ? 'warn' : 'ok', rErrs.length ? 4600 : 3200);
     } else {
-      showToast(fallbackZeroMsg || ('⚠ ' + label + '：沒有可遙控目標' + (fb > 0 ? ('（' + fb + ' 隻舊版需 F5 升級）') : '')), 'warn', 4200);
+      showToast(fallbackZeroMsg || ('⚠ ' + label + '：沒有可遙控目標' + (fb > 0 ? ('（' + fb + ' 隻舊版需 F5 升級）') : '') + rErrMsg), 'warn', 4500);
     }
   }
 
@@ -1015,15 +1024,25 @@
     sock.onerror = () => { try { sock.close(); } catch (_) {} };
   }
 
+  let httpPollInFlight = false;
   async function pullHttpSnapshot() {
+    if (httpPollInFlight) return;
+    httpPollInFlight = true;
     try {
-      const r = await fetch('/api/monitor/snapshot?tk=' + encodeURIComponent(TOKEN));
+      const r = await fetch('/api/monitor/snapshot', {
+        headers: { 'X-Edison-Token': TOKEN },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!r.ok) return;
       const j = await r.json();
       if (j && j.ok) {
         applySnapshot(j);
         if (!wsOk) setConn('warn', '🟠 HTTP 輪詢中');
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      httpPollInFlight = false;
+    }
   }
 
   // Filter & Search & Sort Controls
@@ -1092,7 +1111,7 @@
     const groups = new Map();
     for (const c of list) {
       if (c.squadRole === 'off') continue;
-      const k = String(c.server || 's2') + ':' + num(c.squadChannel, 1);
+      const k = charGroupKey(c);
       if (!groups.has(k)) groups.set(k, { leader: '', members: [] });
       const g = groups.get(k);
       if (c.squadRole === 'leader' && !g.leader) g.leader = cleanCharName(c.charName);

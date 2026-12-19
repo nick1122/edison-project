@@ -175,6 +175,17 @@ public static class ChromiumController
         }
     }
 
+    private static string GetElementRuntimeIdKey(AutomationElement el)
+    {
+        try
+        {
+            var rid = el.GetRuntimeId();
+            if (rid != null && rid.Length > 0) return string.Join(".", rid);
+        }
+        catch { }
+        return "";
+    }
+
     private static async Task<bool> SendCdpCommandAsync(string wsUrl, string jsonCmd, CancellationToken ct)
     {
         try
@@ -186,7 +197,27 @@ public static class ChromiumController
             var bytes = Encoding.UTF8.GetBytes(jsonCmd);
             await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, tmo.Token);
             var buf = new byte[4096];
-            _ = await ws.ReceiveAsync(new ArraySegment<byte>(buf), tmo.Token);
+            using var ms = new MemoryStream();
+            WebSocketReceiveResult res;
+            do
+            {
+                res = await ws.ReceiveAsync(new ArraySegment<byte>(buf), tmo.Token);
+                if (res.MessageType == WebSocketMessageType.Close) return false;
+                if (res.Count > 0) ms.Write(buf, 0, res.Count);
+            }
+            while (!res.EndOfMessage && ms.Length < 65536);
+
+            bool cmdOk = true;
+            if (ms.Length > 0)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(ms.ToArray());
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("error", out _))
+                        cmdOk = false;
+                }
+                catch { }
+            }
             try
             {
                 using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -194,7 +225,7 @@ public static class ChromiumController
                 await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", closeCts.Token);
             }
             catch { }
-            return true;
+            return cmdOk;
         }
         catch
         {
@@ -262,6 +293,7 @@ public static class ChromiumController
                             ProcName = w.ProcName,
                             WindowHandle = w.Handle,
                             WindowTitle = w.Title,
+                            RuntimeIdKey = GetElementRuntimeIdKey(tab),
                             TabTitle = tn,
                             Url = IsTabSelected(tab) ? activeUrl : "",
                             IsGameTab = isGame,
@@ -298,7 +330,12 @@ public static class ChromiumController
                 ForceForegroundWindow(row.WindowHandle);
                 Thread.Sleep(70);
                 var (tabs, _, _) = WalkBrowserChromeWithRetry(row.WindowHandle);
-                var hit = tabs.FirstOrDefault(t =>
+                AutomationElement? hit = null;
+                if (!string.IsNullOrEmpty(row.RuntimeIdKey))
+                {
+                    hit = tabs.FirstOrDefault(t => string.Equals(GetElementRuntimeIdKey(t), row.RuntimeIdKey, StringComparison.Ordinal));
+                }
+                hit ??= tabs.FirstOrDefault(t =>
                 {
                     try { return string.Equals(t.Current.Name, row.TabTitle, StringComparison.OrdinalIgnoreCase); }
                     catch { return false; }
@@ -358,15 +395,28 @@ public static class ChromiumController
                             var (tabs, btns, _) = WalkBrowserChromeWithRetry(hWnd);
                             var origSel = tabs.FirstOrDefault(IsTabSelected);
 
+                            var usedRids = new HashSet<string>(StringComparer.Ordinal);
                             foreach (var item in grp)
                             {
                                 if (ct.IsCancellationRequested) break;
-                                var hit = tabs.FirstOrDefault(t =>
+                                AutomationElement? hit = null;
+                                if (!string.IsNullOrEmpty(item.RuntimeIdKey))
                                 {
-                                    try { return string.Equals(t.Current.Name, item.TabTitle, StringComparison.OrdinalIgnoreCase); }
+                                    hit = tabs.FirstOrDefault(t => string.Equals(GetElementRuntimeIdKey(t), item.RuntimeIdKey, StringComparison.Ordinal));
+                                }
+                                hit ??= tabs.FirstOrDefault(t =>
+                                {
+                                    try
+                                    {
+                                        var rk = GetElementRuntimeIdKey(t);
+                                        if (!string.IsNullOrEmpty(rk) && usedRids.Contains(rk)) return false;
+                                        return string.Equals(t.Current.Name, item.TabTitle, StringComparison.OrdinalIgnoreCase);
+                                    }
                                     catch { return false; }
                                 });
                                 if (hit == null) continue;
+                                var hitRid = GetElementRuntimeIdKey(hit);
+                                if (!string.IsNullOrEmpty(hitRid)) usedRids.Add(hitRid);
                                 SelectTabItem(hit);
                                 Thread.Sleep(130);
                                 var (_, curBtns, _) = WalkBrowserChrome(hWnd);
@@ -432,42 +482,66 @@ public static class ChromiumController
     {
         var skipSet = new HashSet<string>(skipCharNames ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
 
-        // 1. Try CDP first
+        // 1. Try CDP first (handles CDP windows silently in background)
         var cdpTargets = await DiscoverCdpGameTargetsAsync(ct);
+        var cdpReloaded = 0;
+        var cdpSkipped = 0;
+        var details = new List<string>();
         if (cdpTargets.Count > 0)
         {
-            var reloaded = 0;
-            var details = new List<string>();
             foreach (var t in cdpTargets)
             {
-                if (skipSet.Any(sn => !string.IsNullOrWhiteSpace(sn) && t.Title.Contains(sn, StringComparison.OrdinalIgnoreCase)))
+                var cleanT = CleanTabName(t.Title);
+                if (!string.IsNullOrWhiteSpace(cleanT)) skipSet.Add(cleanT);
+                if (skipSet.Any(sn => !string.IsNullOrWhiteSpace(sn) && !string.Equals(sn, cleanT, StringComparison.OrdinalIgnoreCase) && t.Title.Contains(sn, StringComparison.OrdinalIgnoreCase)))
                 {
+                    cdpSkipped++;
                     details.Add($"跳過：{t.Title}");
                     continue;
                 }
                 if (await SendCdpCommandAsync(t.WebSocketDebuggerUrl, "{\"id\":1,\"method\":\"Page.reload\",\"params\":{\"ignoreCache\":false}}", ct))
                 {
-                    reloaded++;
+                    cdpReloaded++;
                     details.Add($"CDP F5：{t.Title}");
                     if (staggerMs > 0) await Task.Delay(staggerMs, ct);
                 }
             }
-            if (reloaded > 0)
+        }
+
+        // 2. Also scan non-CDP Chrome / Chromium windows via UIA (all CDP targets are already in skipSet so CDP windows are not touched or focused!)
+        var uiaRes = await Task.Run(() => ReloadTabsViaUia(knownCharNames, onlyCharName: null, onlyTabTitle: null, onlySrvTag: null, skipSet, staggerMs, ct), ct);
+        if (cdpTargets.Count > 0)
+        {
+            var totalReloaded = cdpReloaded + uiaRes.ReloadedCount;
+            var totalMatched = cdpTargets.Count + uiaRes.MatchedCount;
+            details.AddRange(uiaRes.Details);
+            if (totalReloaded > 0)
+            {
+                var via = uiaRes.ReloadedCount > 0 ? "CDP+UIA" : "CDP";
+                return new OsControlResult
+                {
+                    Ok = true,
+                    Via = via,
+                    MatchedCount = totalMatched,
+                    ReloadedCount = totalReloaded,
+                    Details = details,
+                    Message = $"🔄 已透過 {via} 重整 {totalReloaded}/{totalMatched} 個遊戲分頁"
+                };
+            }
+            if (cdpSkipped > 0 && uiaRes.MatchedCount == 0)
             {
                 return new OsControlResult
                 {
                     Ok = true,
                     Via = "CDP",
                     MatchedCount = cdpTargets.Count,
-                    ReloadedCount = reloaded,
+                    ReloadedCount = 0,
                     Details = details,
-                    Message = $"🔄 已透過 CDP 背景重整 {reloaded}/{cdpTargets.Count} 個遊戲分頁"
+                    Message = $"⏭ 已依設定跳過 {cdpSkipped} 個 PK／豁免 CDP 遊戲分頁"
                 };
             }
         }
-
-        // 2. Fallback to Windows UI Automation across all open Chrome / Chromium windows
-        return await Task.Run(() => ReloadTabsViaUia(knownCharNames, onlyCharName: null, onlyTabTitle: null, onlySrvTag: null, skipSet, staggerMs, ct), ct);
+        return uiaRes;
     }
 
     public static async Task<OsControlResult> ReloadSingleGameTabAsync(
@@ -834,18 +908,13 @@ public static class ChromiumController
     /// </summary>
     private static string TriggerReloadOnWindow(IntPtr hWnd, List<AutomationElement> buttons)
     {
+        // Pass 1: Prefer finding Chromium's native Toolbar Reload button FIRST (never fooled by unrelated media/extension Stop buttons)
         foreach (var btn in buttons)
         {
             string name;
             try { name = btn.Current.Name ?? ""; }
             catch { continue; }
             if (string.IsNullOrWhiteSpace(name)) continue;
-
-            if (StopBtnKeywords.Any(k => name.Contains(k, StringComparison.OrdinalIgnoreCase)) &&
-                (name.Contains("載入", StringComparison.OrdinalIgnoreCase) || name.Contains("load", StringComparison.OrdinalIgnoreCase) || name.Length <= 6))
-            {
-                return "already-loading";
-            }
 
             if (ReloadBtnKeywords.Any(k => name.Contains(k, StringComparison.OrdinalIgnoreCase)))
             {
@@ -858,6 +927,21 @@ public static class ChromiumController
                     }
                 }
                 catch { }
+            }
+        }
+
+        // Pass 2: Only if no Reload button exists, check for explicit page-load Stop button (strictly exclude generic short "Stop" buttons from media/extensions)
+        foreach (var btn in buttons)
+        {
+            string name;
+            try { name = btn.Current.Name ?? ""; }
+            catch { continue; }
+            if (string.IsNullOrWhiteSpace(name)) continue;
+
+            if (StopBtnKeywords.Any(k => name.Contains(k, StringComparison.OrdinalIgnoreCase)) &&
+                (name.Contains("載入", StringComparison.OrdinalIgnoreCase) || name.Contains("load", StringComparison.OrdinalIgnoreCase) || name.Contains("重新", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "already-loading";
             }
         }
 

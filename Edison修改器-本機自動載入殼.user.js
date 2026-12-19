@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Edison修改器
 // @namespace    https://webl1.com/
-// @version      7.0.148-local-loader-v3
+// @version      7.0.149-local-loader-v4
 // @description  自動載入本機最新 Edison 修改器＋本機硬碟角色檔／加密登入密碼雙向同步（免 file:// 權限、相容無 unsafe-eval CSP、0ms 快取秒開）
 // @match        https://s2.webl1.com/*
 // @match        https://*.webl1.com/*
@@ -30,7 +30,31 @@
   const META_KEY = '__edison_loader_meta_v2';
   const CFG_KEY = '__edison_loader_cfg_v2';
   const RELOAD_GUARD_KEY = '__edison_loader_reloaded_sha';
+  const LOADER_GUARD_SYM = Symbol.for('edison.loader.claimed.v1');
+  const LOADER_PRIVATE_PREFIXES = ['__edison_gh_loader_', '__edison_loader_'];
+  const SCRIPT_INTEGRITY_RE = /EDISON_VERSION\s*=/;
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+
+  if (pageWin[LOADER_GUARD_SYM]) {
+    console.warn('[Edison Local Loader] 已由另一支載入殼啟動 (' + (pageWin[LOADER_GUARD_SYM].loader || 'unknown') + ')，自動略過以避免重複執行。');
+    return;
+  }
+  pageWin[LOADER_GUARD_SYM] = { loader: 'local', at: Date.now() };
+
+  const isLoaderPrivateKey = (k) => {
+    const s = String(k || '');
+    return LOADER_PRIVATE_PREFIXES.some((p) => s.startsWith(p));
+  };
+  const makeNonce = () => {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        const b = new Uint8Array(16);
+        crypto.getRandomValues(b);
+        return '__eb_' + Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (_) {}
+    return '__eb_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  };
 
   const gmGet = (k, d) => {
     try { return typeof GM_getValue === 'function' ? GM_getValue(k, d) : d; } catch (_) { return d; }
@@ -51,11 +75,15 @@
   let retryTimer = 0;
   let booted = false;
 
-  function removeBanner() {
-    if (retryTimer) { clearInterval(retryTimer); retryTimer = 0; }
+  function hideBannerOnly() {
     try { bannerHost?.remove?.(); } catch (_) {}
     bannerHost = null;
     bannerRoot = null;
+  }
+
+  function removeBanner() {
+    if (retryTimer) { clearInterval(retryTimer); retryTimer = 0; }
+    hideBannerOnly();
   }
 
   function showBanner(opts) {
@@ -115,7 +143,7 @@
   function compileViaInlineScript(code) {
     const mountParent = document.documentElement || document.head || document.body;
     if (!mountParent) throw new Error('DOM 根節點尚未就緒');
-    const tok = '__eb_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const tok = makeNonce();
     const sig = 'GM_getValue,GM_setValue,GM_deleteValue,GM_addValueChangeListener,GM_xmlhttpRequest,unsafeWindow,__EDISON_LOCAL_SYNC_CFG';
     let compiled = null;
 
@@ -155,11 +183,23 @@
 
   function runEdison(code, syncCfg) {
     const fn = compileViaInlineScript(code);
+    const scopedGet = typeof GM_getValue === 'function'
+      ? (k, d) => (isLoaderPrivateKey(k) ? d : GM_getValue(k, d))
+      : undefined;
+    const scopedSet = typeof GM_setValue === 'function'
+      ? (k, v) => { if (!isLoaderPrivateKey(k)) return GM_setValue(k, v); }
+      : undefined;
+    const scopedDel = typeof GM_deleteValue === 'function'
+      ? (k) => { if (!isLoaderPrivateKey(k)) return GM_deleteValue(k); }
+      : undefined;
+    const scopedWatch = typeof GM_addValueChangeListener === 'function'
+      ? (k, cb) => (isLoaderPrivateKey(k) ? 0 : GM_addValueChangeListener(k, cb))
+      : undefined;
     fn(
-      typeof GM_getValue === 'function' ? GM_getValue : undefined,
-      typeof GM_setValue === 'function' ? GM_setValue : undefined,
-      typeof GM_deleteValue === 'function' ? GM_deleteValue : undefined,
-      typeof GM_addValueChangeListener === 'function' ? GM_addValueChangeListener : undefined,
+      scopedGet,
+      scopedSet,
+      scopedDel,
+      scopedWatch,
       typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : undefined,
       pageWin,
       syncCfg || null
@@ -208,12 +248,13 @@
   let cachedMeta = readJson(META_KEY);
   let cachedCfg = readJson(CFG_KEY);
 
-  if (typeof cachedCode === 'string' && cachedCode.length > 50000 && cachedCode.includes('EDISON_VERSION=')) {
+  if (typeof cachedCode === 'string' && cachedCode.length > 50000 && SCRIPT_INTEGRITY_RE.test(cachedCode)) {
     try {
       runEdison(cachedCode, cachedCfg);
     } catch (err) {
       console.error('[Edison Loader] 快取執行失敗，清除快取並重新下載：', err);
       cachedMeta = null;
+      gmSet(CODE_KEY, '');
       gmSet(META_KEY, '');
       showBanner({
         tone: 'err',
@@ -244,7 +285,7 @@
       }
 
       const code = await gmFetch('/script/latest.js?sha=' + encodeURIComponent(meta.sha1), 8000);
-      if (!code || code.length < 50000 || !code.includes('EDISON_VERSION=')) {
+      if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
         throw new Error('下載的腳本內容不完整（長度 ' + (code ? code.length : 0) + '）');
       }
 
@@ -310,7 +351,7 @@
           message: '原因：' + detail + '\n\n首次載入請先啟動本機服務：\nE:\\edisonProject\\edison-local-sync\\啟動同步服務.bat\n（或 背景靜默啟動.vbs）\n\n啟動後會自動下載並快取，無須重新貼上腳本。',
           actions: [
             { label: '↻ 立即重試', onClick: () => { checkAndSync(); } },
-            { label: '✕ 隱藏', onClick: removeBanner }
+            { label: '✕ 隱藏', onClick: hideBannerOnly }
           ]
         });
         if (!retryTimer) {

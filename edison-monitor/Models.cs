@@ -248,9 +248,17 @@ public sealed class MonitorControlFallbackItem
     [JsonPropertyName("reason")] public string Reason { get; set; } = "";
 }
 
+public sealed class MonitorRemoteError
+{
+    [JsonPropertyName("nodeId")] public string NodeId { get; set; } = "";
+    [JsonPropertyName("label")] public string Label { get; set; } = "";
+    [JsonPropertyName("error")] public string Error { get; set; } = "";
+}
+
 public sealed class MonitorControlResult
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("error")] public string? Error { get; set; }
     [JsonPropertyName("type")] public string? Type { get; set; }
     [JsonPropertyName("reqId")] public string? ReqId { get; set; }
     [JsonPropertyName("action")] public string Action { get; set; } = "";
@@ -259,6 +267,7 @@ public sealed class MonitorControlResult
     [JsonPropertyName("skippedPkCount")] public int SkippedPkCount { get; set; }
     [JsonPropertyName("fallbackCount")] public int FallbackCount { get; set; }
     [JsonPropertyName("needsOsFallback")] public List<MonitorControlFallbackItem>? NeedsOsFallback { get; set; }
+    [JsonPropertyName("remoteErrors")] public List<MonitorRemoteError>? RemoteErrors { get; set; }
 }
 
 public sealed class MonitorControlAck
@@ -455,7 +464,7 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         ServerBadge = srv;
         ServerBrush = srv == "S3" ? CPurple : CCyan;
         CharName = string.IsNullOrWhiteSpace(t.CharName) ? "(未命名)" : t.CharName;
-        IsRemote = !string.IsNullOrWhiteSpace(t.RemoteNodeId) || t.TabId.StartsWith("remote:", StringComparison.OrdinalIgnoreCase);
+        IsRemote = !string.IsNullOrWhiteSpace(t.RemoteNodeId) || (t.TabId ?? "").StartsWith("remote:", StringComparison.OrdinalIgnoreCase);
         RemoteNodeTag = !string.IsNullOrWhiteSpace(t.RemoteNodeLabel) ? ("☁ " + t.RemoteNodeLabel) : (IsRemote ? "☁ 遠端" : "");
         IsPathHuntActive = !string.IsNullOrWhiteSpace(t.PathHuntStage) && t.PathHuntStage != "idle";
         VerShort = Fmt.ShortVer(t.Ver);
@@ -556,7 +565,7 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         else
         {
             var modeStr = t.SquadFollowAllActive ? $"跟隨({t.SquadFollowAllPhase})" : (t.SquadActive ? (t.SquadSupportOnly ? "純補守護" : "執勤聯防") : "未執勤");
-            var relayStr = t.SquadRelayTransport == "ws"
+            var relayStr = (t.SquadRelayTransport ?? "").StartsWith("ws", StringComparison.OrdinalIgnoreCase)
                 ? (t.SquadCmdLagMs >= 0 ? $"⚡WS {t.SquadCmdLagMs}ms" : "⚡WS")
                 : (t.SquadRelayConnected ? "🌐HTTP" : "單瀏覽器");
             SquadDetailText = $"{modeStr} · {relayStr}";
@@ -736,6 +745,7 @@ public sealed class ChromiumTabRow : INotifyPropertyChanged
     public string ProcName { get; init; } = "";
     public IntPtr WindowHandle { get; init; }
     public string WindowTitle { get; init; } = "";
+    public string RuntimeIdKey { get; init; } = "";
     public string TabTitle { get; init; } = "";
     public string Url { get; init; } = "";
     public string CdpWsUrl { get; init; } = "";

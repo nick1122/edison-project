@@ -833,34 +833,55 @@ public partial class MainWindow : Window
         foreach (var c in _latestChars.Where(c =>
             c.Stale && c.AgeMs >= 60_000 && !string.IsNullOrWhiteSpace(c.CharName) &&
             string.IsNullOrWhiteSpace(c.RemoteNodeId) &&
-            !c.TabId.StartsWith("remote:", StringComparison.OrdinalIgnoreCase)))
+            !(c.TabId ?? "").StartsWith("remote:", StringComparison.OrdinalIgnoreCase)))
         {
             var key = string.IsNullOrEmpty(c.CharKey) ? c.TabId : c.CharKey;
             if (_lastRescueAt.TryGetValue(key, out var lastAt) && (nowUtc - lastAt).TotalSeconds < 180) continue;
             if (SkipPkToggle.IsChecked == true && c.PkEnabled) continue;
 
-            _lastRescueAt[key] = nowUtc;
-            var msg = $"訊號中斷 {Math.Round(c.AgeMs / 1000.0)}s，自動嘗試 F5 救援";
-            ShowToast($"🚑 [{c.CharName}] {msg}...", 5);
-            AddAlertEvent("warn", "自動救援", c.CharName, msg);
-
             if (!await _osActionLock.WaitAsync(0)) return;
             try
             {
+                _lastRescueAt[key] = nowUtc;
+                var msg = $"訊號中斷 {Math.Round(c.AgeMs / 1000.0)}s，自動嘗試 F5 救援";
+                ShowToast($"🚑 [{c.CharName}] {msg}...", 5);
+                AddAlertEvent("warn", "自動救援", c.CharName, msg);
+
                 var osRes = await ChromiumController.ReloadSingleGameTabAsync(c.CharName, c.TabTitle, c.Server, _cts.Token);
                 ShowToast(osRes.Ok ? $"🚑 已自動 F5 救援「{c.CharName}」({osRes.Via})" : osRes.Message, 5);
                 AddAlertEvent(osRes.Ok ? "ok" : "warn", "自動救援", c.CharName, osRes.Message);
             }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { ShowToast($"⚠ 自動救援異常：{ex.Message}", 4.5); }
             finally { _osActionLock.Release(); }
             break;
         }
+    }
+
+    private async Task SafeUiAsync(Func<Task> action, string label)
+    {
+        try
+        {
+            await action();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            ShowToast($"⚠ {label}異常：{ex.Message}", 5);
+        }
+    }
+
+    private static string FormatRemoteErrorsSuffix(MonitorControlResult? res)
+    {
+        if (res?.RemoteErrors == null || res.RemoteErrors.Count == 0) return "";
+        return "（遠端異常：" + string.Join(", ", res.RemoteErrors.Select(e => $"{(string.IsNullOrEmpty(e.Label) ? e.NodeId : e.Label)}={e.Error}")) + "）";
     }
 
     // =========================================================================
     // Tab 1 & Global Remote Control Handlers
     // =========================================================================
 
-    private async void ReloadAllBtn_Click(object sender, RoutedEventArgs e)
+    private async void ReloadAllBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var skipPk = SkipPkToggle.IsChecked == true;
         ShowToast("🔄 正在派發全體錯峰 F5 指令...");
@@ -872,32 +893,36 @@ public partial class MainWindow : Window
         }
 
         var parts = new List<string>();
+        var localFallbacks = (res.NeedsOsFallback ?? new List<MonitorControlFallbackItem>())
+            .Where(x => !(x.TabId ?? "").StartsWith("remote:", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var remoteFallbackCount = Math.Max(0, res.FallbackCount - localFallbacks.Count);
         var alreadyDispatchedNames = new List<string>();
         if (res.DispatchedCount > 0)
         {
             parts.Add($"背景 WS/HTTP 送出 {res.DispatchedCount} 隻");
-            if (res.NeedsOsFallback != null)
-            {
-                var fbIds = new HashSet<string>(res.NeedsOsFallback.Select(x => x.TabId), StringComparer.Ordinal);
-                alreadyDispatchedNames.AddRange(_latestChars.Where(c => !fbIds.Contains(c.TabId) && !string.IsNullOrWhiteSpace(c.CharName)).Select(c => c.CharName));
-            }
+            var fbIds = new HashSet<string>(localFallbacks.Select(x => x.TabId), StringComparer.Ordinal);
+            alreadyDispatchedNames.AddRange(_latestChars
+                .Where(c => string.IsNullOrWhiteSpace(c.RemoteNodeId) && !(c.TabId ?? "").StartsWith("remote:", StringComparison.OrdinalIgnoreCase) && !fbIds.Contains(c.TabId ?? "") && !string.IsNullOrWhiteSpace(c.CharName))
+                .Select(c => c.CharName));
         }
         if (res.SkippedPkCount > 0) parts.Add($"跳過 PK {res.SkippedPkCount} 隻");
+        if (remoteFallbackCount > 0) parts.Add($"遠端舊版 {remoteFallbackCount} 隻需在該機升級");
 
-        if (res.FallbackCount > 0 || res.TotalMatched == 0)
+        if (localFallbacks.Count > 0 || res.TotalMatched == 0)
         {
             var osRes = await RunOsForceReloadAllAsync(skipPk, quietStart: true, extraSkipNames: alreadyDispatchedNames);
             if (osRes.Ok) parts.Add($"{osRes.Via} 補刷 {osRes.ReloadedCount} 頁");
             else if (res.DispatchedCount == 0) parts.Add(osRes.Message);
-            else parts.Add($"另有 {res.FallbackCount} 隻舊版：{osRes.Message}");
+            else parts.Add($"另有本機 {localFallbacks.Count} 隻舊版：{osRes.Message}");
         }
-        var summary = "🔄 " + (parts.Count > 0 ? string.Join(" · ", parts) : "無可重整分頁");
+        var summary = "🔄 " + (parts.Count > 0 ? string.Join(" · ", parts) : "無可重整分頁") + FormatRemoteErrorsSuffix(res);
         ShowToast(summary, 5.5);
         AddAlertEvent("info", "全體 F5", "全隊", summary);
-    }
+    }, "全體 F5");
 
     private async void ForceUiaReloadBtn_Click(object sender, RoutedEventArgs e) =>
-        await RunOsForceReloadAllAsync(SkipPkToggle.IsChecked == true, quietStart: false);
+        await SafeUiAsync(() => RunOsForceReloadAllAsync(SkipPkToggle.IsChecked == true, quietStart: false), "強刷瀏覽器");
 
     private async Task<OsControlResult> RunOsForceReloadAllAsync(bool skipPk, bool quietStart = false, IEnumerable<string>? extraSkipNames = null)
     {
@@ -910,9 +935,10 @@ public partial class MainWindow : Window
         try
         {
             if (!quietStart) ShowToast("🖥 正在掃描 Chrome / Chromium 遊戲分頁並執行重整...", 5);
-            var knownNames = _latestChars.Select(c => c.CharName).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
+            var localChars = _latestChars.Where(c => string.IsNullOrWhiteSpace(c.RemoteNodeId) && !(c.TabId ?? "").StartsWith("remote:", StringComparison.OrdinalIgnoreCase)).ToList();
+            var knownNames = localChars.Select(c => c.CharName).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
             var skipNames = skipPk
-                ? _latestChars.Where(c => c.PkEnabled).Select(c => c.CharName).Where(n => !string.IsNullOrWhiteSpace(n)).ToList()
+                ? localChars.Where(c => c.PkEnabled).Select(c => c.CharName).Where(n => !string.IsNullOrWhiteSpace(n)).ToList()
                 : new List<string>();
             if (extraSkipNames != null) skipNames.AddRange(extraSkipNames);
             var osRes = await ChromiumController.ReloadAllGameTabsAsync(knownNames, skipNames, staggerMs: 350, _cts.Token);
@@ -923,17 +949,17 @@ public partial class MainWindow : Window
         finally { _osActionLock.Release(); }
     }
 
-    private async void CharRow_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    private async void CharRow_MouseDoubleClick(object sender, MouseButtonEventArgs e) => await SafeUiAsync(async () =>
     {
         if (sender is DataGridRow row && row.Item is CharacterRowViewModel vm)
             await FocusCharacterTabAsync(vm);
-    }
+    }, "切換分頁");
 
-    private async void RowFocusTab_Click(object sender, RoutedEventArgs e)
+    private async void RowFocusTab_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow();
         if (vm != null) await FocusCharacterTabAsync(vm);
-    }
+    }, "切換分頁");
 
     private async Task FocusCharacterTabAsync(CharacterRowViewModel vm)
     {
@@ -978,77 +1004,78 @@ public partial class MainWindow : Window
         finally { _osActionLock.Release(); }
     }
 
-    private async void RowReload_Click(object sender, RoutedEventArgs e) { var vm = GetSelectedRow(); if (vm != null) await ReloadSingleCharacterAsync(vm); }
+    private async void RowReload_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () => { var vm = GetSelectedRow(); if (vm != null) await ReloadSingleCharacterAsync(vm); }, "單人重整");
 
-    private async void RowToggleGameAuto_Click(object sender, RoutedEventArgs e)
+    private async void RowToggleGameAuto_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "切換遊戲 AUTO", await SendServerControlAsync("game-auto", new[] { vm.Raw.TabId }, false, 0, new { on = "toggle" }));
-    }
+    }, "切換遊戲 AUTO");
 
-    private async void RowToggleEdisonAuto_Click(object sender, RoutedEventArgs e)
+    private async void RowToggleEdisonAuto_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "切換修改器 AUTO", await SendServerControlAsync("edison-auto", new[] { vm.Raw.TabId }, false, 0, new { on = "toggle" }));
-    }
+    }, "切換修改器 AUTO");
 
-    private async void RowPathHuntStart_Click(object sender, RoutedEventArgs e)
+    private async void RowPathHuntStart_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "啟動路徑掛機", await SendServerControlAsync("path-hunt-start", new[] { vm.Raw.TabId }, false, 0, new { smart = true }));
-    }
+    }, "啟動路徑掛機");
 
-    private async void RowPathHuntStop_Click(object sender, RoutedEventArgs e)
+    private async void RowPathHuntStop_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "停止路徑掛機", await SendServerControlAsync("path-hunt-stop", new[] { vm.Raw.TabId }, false, 0));
-    }
+    }, "停止路徑掛機");
 
-    private async void RowPathHuntSkipRest_Click(object sender, RoutedEventArgs e)
+    private async void RowPathHuntSkipRest_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "跳過城鎮休息出發", await SendServerControlAsync("path-hunt-skip-rest", new[] { vm.Raw.TabId }, false, 0));
-    }
+    }, "跳過城鎮休息");
 
-    private async void RowPathHuntToggle_Click(object sender, RoutedEventArgs e)
+    private async void RowPathHuntToggle_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow(); if (vm == null) return;
         var ph = vm.Raw.PathHuntStage ?? "";
         var stop = !string.IsNullOrEmpty(ph) && ph != "idle" && ph != "paused";
         var act = stop ? "path-hunt-stop" : "path-hunt-start";
         ReportSingleControlResult(vm.CharName, stop ? "停止路徑掛機" : "啟動路徑掛機", await SendServerControlAsync(act, new[] { vm.Raw.TabId }, false, 0, stop ? new { } : new { smart = true }));
-    }
+    }, "切換路徑掛機");
 
-    private async void RowTownRecall_Click(object sender, RoutedEventArgs e)
+    private async void RowTownRecall_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "緊急回城", await SendServerControlAsync("town-recall", new[] { vm.Raw.TabId }, false, 0));
-    }
+    }, "緊急回城");
 
-    private async void RowToggleDuty_Click(object sender, RoutedEventArgs e)
+    private async void RowToggleDuty_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "切換組隊執勤", await SendServerControlAsync("squad-duty", new[] { vm.Raw.TabId }, false, 0, new { on = "toggle" }));
-    }
+    }, "切換組隊執勤");
 
-    private async void RowSquadHeal_Click(object sender, RoutedEventArgs e)
+    private async void RowSquadHeal_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "重置卡點狀態", await SendServerControlAsync("squad-heal", new[] { vm.Raw.TabId }, false, 0));
-    }
+    }, "重置卡點狀態");
 
     private void ReportSingleControlResult(string charName, string label, MonitorControlResult? res)
     {
-        if (res == null || !res.Ok) ShowToast($"⚠ [{charName}] {label}失敗：本機服務未連線");
-        else if (res.DispatchedCount > 0) ShowToast($"⚡ 已向「{charName}」送出【{label}】指令");
-        else ShowToast($"⚠ 「{charName}」尚未升級 7.0.165（請先按「🖥 強刷 Chromium」升級）", 5);
+        var rErr = FormatRemoteErrorsSuffix(res);
+        if (res == null || !res.Ok) ShowToast($"⚠ [{charName}] {label}失敗：{res?.Error ?? "本機服務未連線"}{rErr}", 5);
+        else if (res.DispatchedCount > 0) ShowToast($"⚡ 已向「{charName}」送出【{label}】指令{rErr}");
+        else ShowToast($"⚠ 「{charName}」尚未升級 7.0.165（請先按「🖥 強刷 Chromium」升級）{rErr}", 5);
     }
 
     // =========================================================================
     // Tab 2: Leader Command Deck & Squad Readiness Debugger Handlers
     // =========================================================================
 
-    private async void LeaderCmd_Click(object sender, RoutedEventArgs e)
+    private async void LeaderCmd_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         if (sender is not Button btn || btn.Tag is not string cmd) return;
         var opt = LeaderChannelCombo.SelectedItem as LeaderChannelOption;
@@ -1061,66 +1088,71 @@ public partial class MainWindow : Window
         var lbl = Fmt.CmdLabel(cmd);
         ShowToast($"👑 正在透過隊長「{opt.LeaderName}」下達【{lbl}】...");
         var res = await SendServerControlAsync("squad-leader-cmd", new[] { opt.LeaderTabId }, false, 0, new { cmd });
+        var rErr = FormatRemoteErrorsSuffix(res);
         if (res != null && res.Ok && res.DispatchedCount > 0)
         {
             ShowToast($"👑 已送出隊長指令【{lbl}】，請查看下方流水帳追蹤每位隊員回執！");
             AddAlertEvent("info", "隊長指令", opt.LeaderName, $"下達 {lbl}");
         }
+        else if (res != null && !res.Ok)
+        {
+            ShowToast($"⚠ 隊長指令失敗：{res.Error ?? "遠端未連線"}{rErr}", 5.5);
+        }
         else
         {
-            ShowToast($"⚠ 隊長「{opt.LeaderName}」尚未升級 7.0.165（請先按「🖥 強刷 Chromium」升級後即可從控制台下令！）", 5.5);
+            ShowToast($"⚠ 隊長「{opt.LeaderName}」尚未升級 7.0.165（請先按「🖥 強刷 Chromium」升級後即可從控制台下令！）{rErr}", 5.5);
         }
-    }
+    }, "隊長指令");
 
-    private async void SquadPingAll_Click(object sender, RoutedEventArgs e)
+    private async void SquadPingAll_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var sentAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var res = await SendServerControlAsync("squad-ping", "all", false, 0, new { sentAt });
-        if (res == null || !res.Ok) ShowToast("⚠ 無法連線本機服務");
-        else ShowToast($"📡 已對 {res.DispatchedCount} 隻已升級角色送出延遲壓測 Ping（另有 {res.FallbackCount} 隻舊版）", 5);
-    }
+        if (res == null || !res.Ok) ShowToast($"⚠ 無法連線本機服務{FormatRemoteErrorsSuffix(res)}");
+        else ShowToast($"📡 已對 {res.DispatchedCount} 隻已升級角色送出延遲壓測 Ping（另有 {res.FallbackCount} 隻舊版）{FormatRemoteErrorsSuffix(res)}", 5);
+    }, "延遲壓測");
 
     private async void SquadDutyAllOn_Click(object sender, RoutedEventArgs e) =>
-        await RunBulkActionAsync("squad-duty", "全體開啟組隊執勤", new { on = true });
+        await SafeUiAsync(() => RunBulkActionAsync("squad-duty", "全體開啟組隊執勤", new { on = true }), "全體執勤");
 
     private async void SquadHealAll_Click(object sender, RoutedEventArgs e) =>
-        await RunBulkActionAsync("squad-heal", "重置全隊卡住的跟隨／傳送狀態", new { });
+        await SafeUiAsync(() => RunBulkActionAsync("squad-heal", "重置全隊卡住的跟隨／傳送狀態", new { }), "全體解卡");
 
     private async void SquadFixLeaderNameAll_Click(object sender, RoutedEventArgs e) =>
-        await RunBulkActionAsync("squad-fix-leader-name", "清空隊員隊長名限制 & 解鎖跟隨開關", new { leaderName = "", clearOnlyChecked = true, enableFollowAll = true });
+        await SafeUiAsync(() => RunBulkActionAsync("squad-fix-leader-name", "清空隊員隊長名限制 & 解鎖跟隨開關", new { leaderName = "", clearOnlyChecked = true, enableFollowAll = true }), "同步隊長名");
 
     private CharacterRowViewModel? GetSelectedReadinessRow() => ReadinessGrid.SelectedItem as CharacterRowViewModel;
 
-    private async void ReadinessFocus_Click(object sender, RoutedEventArgs e) { var vm = GetSelectedReadinessRow(); if (vm != null) await FocusCharacterTabAsync(vm); }
-    private async void ReadinessReload_Click(object sender, RoutedEventArgs e) { var vm = GetSelectedReadinessRow(); if (vm != null) await ReloadSingleCharacterAsync(vm); }
-    private async void ReadinessDutyOn_Click(object sender, RoutedEventArgs e)
+    private async void ReadinessFocus_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () => { var vm = GetSelectedReadinessRow(); if (vm != null) await FocusCharacterTabAsync(vm); }, "切換分頁");
+    private async void ReadinessReload_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () => { var vm = GetSelectedReadinessRow(); if (vm != null) await ReloadSingleCharacterAsync(vm); }, "重整分頁");
+    private async void ReadinessDutyOn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedReadinessRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "強制開啟執勤", await SendServerControlAsync("squad-duty", new[] { vm.Raw.TabId }, false, 0, new { on = true }));
-    }
-    private async void ReadinessHeal_Click(object sender, RoutedEventArgs e)
+    }, "強制開啟執勤");
+    private async void ReadinessHeal_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedReadinessRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "重置跟隨暫存", await SendServerControlAsync("squad-heal", new[] { vm.Raw.TabId }, false, 0));
-    }
-    private async void ReadinessFixLeader_Click(object sender, RoutedEventArgs e)
+    }, "重置跟隨暫存");
+    private async void ReadinessFixLeader_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedReadinessRow(); if (vm == null) return;
         ReportSingleControlResult(vm.CharName, "解鎖隊長名與跟隨開關", await SendServerControlAsync("squad-fix-leader-name", new[] { vm.Raw.TabId }, false, 0, new { leaderName = "", clearOnlyChecked = true, enableFollowAll = true }));
-    }
+    }, "解鎖隊長名");
 
     // =========================================================================
     // Tab 3: Chromium Browser & Tab Inspector Handlers
     // =========================================================================
 
-    private async void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e) => await SafeUiAsync(async () =>
     {
         if (!IsLoaded) return;
         if (ReferenceEquals(e.Source, MainTabs) && MainTabs.SelectedIndex == 2 && _browserTabRows.Count == 0)
             await ScanChromiumTabsAsync();
-    }
+    }, "掃描分頁");
 
-    private async void ScanTabsBtn_Click(object sender, RoutedEventArgs e) => await ScanChromiumTabsAsync();
+    private async void ScanTabsBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(ScanChromiumTabsAsync, "掃描分頁");
 
     private async Task ScanChromiumTabsAsync()
     {
@@ -1150,7 +1182,7 @@ public partial class MainWindow : Window
         foreach (var r in _browserTabRows) r.IsSelected = false;
     }
 
-    private async void ReloadCheckedTabsBtn_Click(object sender, RoutedEventArgs e)
+    private async void ReloadCheckedTabsBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var picked = _browserTabRows.Where(r => r.IsSelected).ToList();
         if (picked.Count == 0) { ShowToast("⚠ 請先勾選至少 1 個分頁"); return; }
@@ -1162,9 +1194,9 @@ public partial class MainWindow : Window
             ShowToast(res.Message, 5);
         }
         finally { _osActionLock.Release(); }
-    }
+    }, "重整勾選分頁");
 
-    private async void FocusSelectedInspectorTab_Click(object sender, RoutedEventArgs e)
+    private async void FocusSelectedInspectorTab_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         if (BrowserTabsGrid.SelectedItem is not ChromiumTabRow row) { ShowToast("⚠ 請先點選一個分頁列"); return; }
         if (!await _osActionLock.WaitAsync(0)) return;
@@ -1174,7 +1206,7 @@ public partial class MainWindow : Window
             ShowToast(res.Message);
         }
         finally { _osActionLock.Release(); }
-    }
+    }, "切換勾選分頁");
 
     private void CopyCdpFlagBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -1199,34 +1231,58 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void BulkReloadOutdated_Click(object sender, RoutedEventArgs e)
+    private async void BulkReloadOutdated_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var skipPk = SkipPkToggle.IsChecked == true;
         var res = await SendServerControlAsync("reload", "outdated", skipPk, staggerMs: 400);
-        if (res != null && res.Ok && res.DispatchedCount > 0 && res.FallbackCount == 0)
+        if (res == null || !res.Ok)
         {
-            ShowToast($"🔄 已背景重整 {res.DispatchedCount} 個舊版分頁");
+            ShowToast($"⚠ 僅重整舊版失敗：{res?.Error ?? "本機服務未連線"}{FormatRemoteErrorsSuffix(res)}", 5);
             return;
         }
-        if (res != null && res.TotalMatched == 0) { ShowToast("✅ 所有連線角色皆已是最新版本！"); return; }
-        await RunOsForceReloadAllAsync(skipPk, quietStart: false);
-    }
+        if (res.TotalMatched == 0) { ShowToast("✅ 所有連線角色皆已是最新版本！"); return; }
 
-    private async void BulkGameAutoOn_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("game-auto", "全體開啟遊戲 AUTO", new { on = true });
-    private async void BulkGameAutoOff_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("game-auto", "全體關閉遊戲 AUTO", new { on = false });
-    private async void BulkEdisonAutoOn_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("edison-auto", "全體開啟修改器 AUTO", new { on = true });
-    private async void BulkEdisonAutoOff_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("edison-auto", "全體關閉修改器 AUTO", new { on = false });
-    private async void BulkPathHuntStart_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("path-hunt-start", "全體啟動路徑掛機", new { smart = true });
-    private async void BulkPathHuntStop_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("path-hunt-stop", "全體停止路徑掛機", new { });
-    private async void BulkPathHuntSkipRest_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("path-hunt-skip-rest", "全體跳過城鎮休息出發", new { });
-    private async void BulkTownRecall_Click(object sender, RoutedEventArgs e) => await RunBulkActionAsync("town-recall", "全體緊急回城", new { });
+        var localFallbacks = (res.NeedsOsFallback ?? new List<MonitorControlFallbackItem>())
+            .Where(x => !(x.TabId ?? "").StartsWith("remote:", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var remoteFb = Math.Max(0, res.FallbackCount - localFallbacks.Count);
+
+        if (localFallbacks.Count == 0)
+        {
+            var msg = $"🔄 已背景重整 {res.DispatchedCount} 個舊版分頁" + (remoteFb > 0 ? $"（遠端另有 {remoteFb} 隻舊版需於該機升級）" : "") + FormatRemoteErrorsSuffix(res);
+            ShowToast(msg, 5);
+            return;
+        }
+
+        // Exempt ALL healthy/already-dispatched local tabs so OS fallback ONLY touches outdated local fallback tabs!
+        var localFbIds = new HashSet<string>(localFallbacks.Select(x => x.TabId), StringComparer.Ordinal);
+        var exemptNames = _latestChars
+            .Where(c => string.IsNullOrWhiteSpace(c.RemoteNodeId) && !(c.TabId ?? "").StartsWith("remote:", StringComparison.OrdinalIgnoreCase) && !localFbIds.Contains(c.TabId ?? "") && !string.IsNullOrWhiteSpace(c.CharName))
+            .Select(c => c.CharName)
+            .ToList();
+        var osRes = await RunOsForceReloadAllAsync(skipPk, quietStart: false, extraSkipNames: exemptNames);
+        if (res.DispatchedCount > 0 || remoteFb > 0)
+        {
+            ShowToast($"🔄 舊版重整：背景 {res.DispatchedCount} 隻 · 本機補刷 {osRes.ReloadedCount} 頁" + (remoteFb > 0 ? $" · 遠端待升 {remoteFb} 隻" : "") + FormatRemoteErrorsSuffix(res), 5.5);
+        }
+    }, "僅重整舊版");
+
+    private async void BulkGameAutoOn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("game-auto", "全體開啟遊戲 AUTO", new { on = true }), "全體開啟遊戲 AUTO");
+    private async void BulkGameAutoOff_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("game-auto", "全體關閉遊戲 AUTO", new { on = false }), "全體關閉遊戲 AUTO");
+    private async void BulkEdisonAutoOn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("edison-auto", "全體開啟修改器 AUTO", new { on = true }), "全體開啟修改器 AUTO");
+    private async void BulkEdisonAutoOff_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("edison-auto", "全體關閉修改器 AUTO", new { on = false }), "全體關閉修改器 AUTO");
+    private async void BulkPathHuntStart_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("path-hunt-start", "全體啟動路徑掛機", new { smart = true }), "全體啟動路徑掛機");
+    private async void BulkPathHuntStop_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("path-hunt-stop", "全體停止路徑掛機", new { }), "全體停止路徑掛機");
+    private async void BulkPathHuntSkipRest_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("path-hunt-skip-rest", "全體跳過城鎮休息出發", new { }), "全體跳過休息");
+    private async void BulkTownRecall_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("town-recall", "全體緊急回城", new { }), "全體緊急回城");
 
     private async Task RunBulkActionAsync(string action, string label, object payload)
     {
         var res = await SendServerControlAsync(action, "all", false, 0, payload);
-        if (res == null || !res.Ok) ShowToast($"⚠ {label}失敗：本機服務未連線");
-        else if (res.DispatchedCount > 0) ShowToast($"⚡ {label}：已送出 {res.DispatchedCount} 隻" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版需升級）" : ""), 5);
-        else ShowToast("⚠ 目前沒有已升級 7.0.165 的可遙控分頁（請先按「🖥 強刷 Chromium」升級）", 5);
+        var rErr = FormatRemoteErrorsSuffix(res);
+        if (res == null || !res.Ok) ShowToast($"⚠ {label}失敗：{res?.Error ?? "本機服務未連線"}{rErr}", 5);
+        else if (res.DispatchedCount > 0) ShowToast($"⚡ {label}：已送出 {res.DispatchedCount} 隻" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版需升級）" : "") + rErr, 5);
+        else ShowToast($"⚠ 目前沒有已升級 7.0.165 的可遙控分頁（請先按「🖥 強刷 Chromium」升級）{rErr}", 5);
     }
 
     private async Task<string?> FetchDebugBundleJsonAsync()
@@ -1243,7 +1299,7 @@ public partial class MainWindow : Window
         catch { return null; }
     }
 
-    private async void CopyDebugBundleBtn_Click(object sender, RoutedEventArgs e)
+    private async void CopyDebugBundleBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var json = await FetchDebugBundleJsonAsync();
         if (string.IsNullOrEmpty(json)) { ShowToast("⚠ 無法取得中樞除錯診斷包"); return; }
@@ -1253,9 +1309,9 @@ public partial class MainWindow : Window
             ShowToast($"📋 已複製完整除錯診斷包（{Math.Round(json.Length / 1024.0, 1)} KB），可直接貼上分析！", 5);
         }
         catch (Exception ex) { ShowToast($"⚠ 複製失敗：{ex.Message}"); }
-    }
+    }, "複製診斷包");
 
-    private async void ExportDebugBundleBtn_Click(object sender, RoutedEventArgs e)
+    private async void ExportDebugBundleBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var json = await FetchDebugBundleJsonAsync();
         if (string.IsNullOrEmpty(json)) { ShowToast("⚠ 無法取得中樞除錯診斷包"); return; }
@@ -1272,7 +1328,7 @@ public partial class MainWindow : Window
             ShowToast($"💾 已匯出除錯包至 {Path.GetFileName(dlg.FileName)}");
         }
         catch (Exception ex) { ShowToast($"⚠ 匯出失敗：{ex.Message}"); }
-    }
+    }, "匯出診斷包");
 
     private void OpenProjectDirBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -1331,18 +1387,18 @@ public partial class MainWindow : Window
         ShowToast(Topmost ? "📌 已開啟視窗置頂" : "已取消視窗置頂");
     }
 
-    private async void RefreshBtn_Click(object sender, RoutedEventArgs e)
+    private async void RefreshBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         if (_wsConnected && await SendWsJsonAsync("{\"type\":\"refresh\"}", _cts.Token)) { ShowToast("↻ 已即時重新整理"); return; }
         LoadSyncConfig();
         ShowToast(await TryHttpSnapshotAsync(_cts.Token) ? "↻ 已透過 HTTP 更新快照" : "⚠ 無法連線本機同步服務");
-    }
+    }, "手動更新");
 
-    private async void PruneOfflineBtn_Click(object sender, RoutedEventArgs e)
+    private async void PruneOfflineBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         if (_wsConnected && await SendWsJsonAsync("{\"type\":\"prune-offline\"}", _cts.Token)) ShowToast("🧹 已清除離線／逾時角色");
         else ShowToast("⚠ 尚未連線至 WebSocket");
-    }
+    }, "清除離線角色");
 
     private void StartServerBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -1402,8 +1458,12 @@ public partial class MainWindow : Window
     private static string Csv(string? val)
     {
         if (string.IsNullOrEmpty(val)) return "";
-        if (val.Contains(',') || val.Contains('"') || val.Contains('\n') || val.Contains('\r'))
-            return "\"" + val.Replace("\"", "\"\"") + "\"";
-        return val;
+        var safe = val;
+        var first = safe[0];
+        if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r')
+            safe = "'" + safe;
+        if (safe.Contains(',') || safe.Contains('"') || safe.Contains('\n') || safe.Contains('\r'))
+            return "\"" + safe.Replace("\"", "\"\"") + "\"";
+        return safe;
     }
 }

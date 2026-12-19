@@ -75,6 +75,7 @@ function rotateBackups(srcFile, prefix, backupDir = BACKUP_DIR) {
 function loadOrCreateKeys(p = makePaths()) {
   ensureDirs(p);
   let keyData = null;
+  let needSaveKeys = false;
   if (fs.existsSync(p.keyFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(p.keyFile, 'utf8'));
@@ -83,9 +84,12 @@ function loadOrCreateKeys(p = makePaths()) {
         typeof parsed.token === 'string' && /^[0-9a-f]{64}$/i.test(parsed.token) &&
         typeof parsed.encKey === 'string' && /^[0-9a-f]{64}$/i.test(parsed.encKey)
       ) {
+        const hasMonTk = typeof parsed.monitorToken === 'string' && /^[0-9a-f]{64}$/i.test(parsed.monitorToken);
+        if (!hasMonTk) needSaveKeys = true;
         keyData = {
           token: parsed.token.toLowerCase(),
           encKey: parsed.encKey.toLowerCase(),
+          monitorToken: hasMonTk ? parsed.monitorToken.toLowerCase() : crypto.randomBytes(32).toString('hex'),
           port: Number(parsed.port) || PORT,
           createdAt: parsed.createdAt || new Date().toISOString()
         };
@@ -96,9 +100,13 @@ function loadOrCreateKeys(p = makePaths()) {
     keyData = {
       token: crypto.randomBytes(32).toString('hex'),
       encKey: crypto.randomBytes(32).toString('hex'),
+      monitorToken: crypto.randomBytes(32).toString('hex'),
       port: PORT,
       createdAt: new Date().toISOString()
     };
+    needSaveKeys = true;
+  }
+  if (needSaveKeys) {
     atomicWriteFile(p.keyFile, JSON.stringify(keyData, null, 2));
   }
   const url = 'http://' + HOST + ':' + (keyData.port || PORT);
@@ -176,11 +184,28 @@ function emptySecretsStore() {
   };
 }
 
-function loadProfilesFromDisk(profilesFile = PROFILES_FILE) {
+function quarantineCorruptFile(srcFile, prefix, backupDir = BACKUP_DIR) {
+  if (!fs.existsSync(srcFile)) return '';
+  try {
+    fs.mkdirSync(backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const dst = path.join(backupDir, prefix + '-corrupt-' + stamp + '.json');
+    fs.copyFileSync(srcFile, dst);
+    return dst;
+  } catch (_) {
+    return '';
+  }
+}
+
+function isUnsafeObjKey(k) {
+  return !k || k === '__proto__' || k === 'constructor' || k === 'prototype' || k === 'toString' || k === 'valueOf';
+}
+
+function loadProfilesFromDisk(profilesFile = PROFILES_FILE, backupDir = BACKUP_DIR) {
   if (!fs.existsSync(profilesFile)) return emptyProfilesStore();
   try {
     const parsed = JSON.parse(fs.readFileSync(profilesFile, 'utf8'));
-    if (!parsed || typeof parsed !== 'object') return emptyProfilesStore();
+    if (!parsed || typeof parsed !== 'object') throw new Error('NON_OBJECT_PROFILES');
     return {
       version: 1,
       rev: Number(parsed.rev) || 0,
@@ -197,17 +222,20 @@ function loadProfilesFromDisk(profilesFile = PROFILES_FILE) {
         : { updatedAt: 0, items: [] }
     };
   } catch (err) {
-    console.error('[EdisonSync] Failed to read profiles.json:', err.message);
-    return emptyProfilesStore();
+    const qPath = quarantineCorruptFile(profilesFile, 'profiles', backupDir);
+    console.error('[EdisonSync] Failed to read profiles.json:', err.message, qPath ? ('(quarantined -> ' + qPath + ')') : '');
+    const empty = emptyProfilesStore();
+    Object.defineProperty(empty, '_corruptOnDisk', { value: true, enumerable: false, configurable: true, writable: true });
+    return empty;
   }
 }
 
-function loadSecretsFromDisk(encKeyHex, secretsFile = SECRETS_FILE) {
+function loadSecretsFromDisk(encKeyHex, secretsFile = SECRETS_FILE, backupDir = BACKUP_DIR) {
   if (!fs.existsSync(secretsFile)) return emptySecretsStore();
   try {
     const env = JSON.parse(fs.readFileSync(secretsFile, 'utf8'));
     const parsed = decryptJson(env, encKeyHex);
-    if (!parsed || typeof parsed !== 'object') return emptySecretsStore();
+    if (!parsed || typeof parsed !== 'object') throw new Error('NON_OBJECT_SECRETS');
     return {
       version: 1,
       rev: Number(parsed.rev) || 0,
@@ -220,16 +248,20 @@ function loadSecretsFromDisk(encKeyHex, secretsFile = SECRETS_FILE) {
       deletedSecrets: parsed.deletedSecrets && typeof parsed.deletedSecrets === 'object' ? { ...parsed.deletedSecrets } : {}
     };
   } catch (err) {
-    console.error('[EdisonSync] Failed to decrypt secrets.enc.json:', err.message);
-    return emptySecretsStore();
+    const qPath = quarantineCorruptFile(secretsFile, 'secrets', backupDir);
+    console.error('[EdisonSync] Failed to decrypt secrets.enc.json:', err.message, qPath ? ('(quarantined -> ' + qPath + ')') : '');
+    const empty = emptySecretsStore();
+    Object.defineProperty(empty, '_corruptOnDisk', { value: true, enumerable: false, configurable: true, writable: true });
+    return empty;
   }
 }
 
 function pruneTombstones(map, refTime) {
-  const out = {};
+  const out = Object.create(null);
   if (!map || typeof map !== 'object') return out;
   const cutoff = (Number(refTime) || Date.now()) - TOMBSTONE_TTL_MS;
   for (const [k, ts] of Object.entries(map)) {
+    if (isUnsafeObjKey(k)) continue;
     const n = Number(ts) || 0;
     if (n > 0 && n >= cutoff) out[k] = n;
   }
@@ -258,20 +290,23 @@ function mergeProfilesState(disk, incoming, now) {
     activeName: disk.activeName || DEFAULT_PROFILE_NAME,
     autoSwitch: disk.autoSwitch !== false,
     autoSwitchAt: Number(disk.autoSwitchAt) || 0,
-    charBindings: { ...(disk.charBindings || {}) },
-    charBindingTimes: { ...(disk.charBindingTimes || {}) },
-    profiles: { ...(disk.profiles || {}) },
+    charBindings: Object.assign(Object.create(null), disk.charBindings || {}),
+    charBindingTimes: Object.assign(Object.create(null), disk.charBindingTimes || {}),
+    profiles: Object.assign(Object.create(null), disk.profiles || {}),
     deletedProfiles: pruneTombstones(disk.deletedProfiles, epochRef),
     sharedHuntBookmarks: {
       updatedAt: Number(disk.sharedHuntBookmarks?.updatedAt) || 0,
       items: Array.isArray(disk.sharedHuntBookmarks?.items) ? disk.sharedHuntBookmarks.items.slice() : []
     }
   };
+  for (const k of Object.keys(next.charBindings)) if (isUnsafeObjKey(k)) delete next.charBindings[k];
+  for (const k of Object.keys(next.charBindingTimes)) if (isUnsafeObjKey(k)) delete next.charBindingTimes[k];
+  for (const k of Object.keys(next.profiles)) if (isUnsafeObjKey(k)) delete next.profiles[k];
 
   // Merge tombstones first (keep newest deletion time per profile)
   const incDel = pruneTombstones(incoming.deletedProfiles, epochRef);
   for (const [name, delAt] of Object.entries(incDel)) {
-    if (name === DEFAULT_PROFILE_NAME) continue;
+    if (isUnsafeObjKey(name) || name === DEFAULT_PROFILE_NAME) continue;
     if (delAt > (next.deletedProfiles[name] || 0)) {
       next.deletedProfiles[name] = delAt;
     }
@@ -282,7 +317,7 @@ function mergeProfilesState(disk, incoming, now) {
   for (const [rawKey, entry] of Object.entries(incProfiles)) {
     if (!entry || typeof entry !== 'object') continue;
     const name = String(entry.name || rawKey || '').trim().slice(0, 48);
-    if (!name) continue;
+    if (isUnsafeObjKey(name)) continue;
     const incUpd = Number(entry.updatedAt) || 0;
     const delAt = Number(next.deletedProfiles[name]) || 0;
     if (name !== DEFAULT_PROFILE_NAME && delAt > incUpd) continue;
@@ -325,7 +360,7 @@ function mergeProfilesState(disk, incoming, now) {
   const incBindings = incoming.charBindings && typeof incoming.charBindings === 'object' ? incoming.charBindings : {};
   const incBindTimes = incoming.charBindingTimes && typeof incoming.charBindingTimes === 'object' ? incoming.charBindingTimes : {};
   for (const [ch, prof] of Object.entries(incBindings)) {
-    if (!ch || !prof || !next.profiles[prof]) continue;
+    if (isUnsafeObjKey(ch) || isUnsafeObjKey(prof) || !next.profiles[prof]) continue;
     const incT = Number(incBindTimes[ch]) || Number(next.profiles[prof]?.updatedAt) || now;
     const curT = Number(next.charBindingTimes[ch]) || 0;
     if (!next.charBindings[ch] || incT >= curT) {
@@ -386,24 +421,27 @@ function mergeSecretsState(disk, incoming, now) {
     version: 1,
     rev: disk.rev || 0,
     updatedAt: disk.updatedAt || 0,
-    profileSecrets: { ...(disk.profileSecrets || {}) },
-    accountSecrets: { ...(disk.accountSecrets || {}) },
+    profileSecrets: Object.assign(Object.create(null), disk.profileSecrets || {}),
+    accountSecrets: Object.assign(Object.create(null), disk.accountSecrets || {}),
     fallbackSecret: {
       p: String(disk.fallbackSecret?.p || ''),
       updatedAt: Number(disk.fallbackSecret?.updatedAt) || 0
     },
     deletedSecrets: pruneTombstones(disk.deletedSecrets, secEpochRef)
   };
+  for (const k of Object.keys(next.profileSecrets)) if (isUnsafeObjKey(k)) delete next.profileSecrets[k];
+  for (const k of Object.keys(next.accountSecrets)) if (isUnsafeObjKey(k)) delete next.accountSecrets[k];
 
   const incDel = pruneTombstones(incoming.deletedSecrets, secEpochRef);
   for (const [k, delAt] of Object.entries(incDel)) {
+    if (isUnsafeObjKey(k)) continue;
     if (delAt > (next.deletedSecrets[k] || 0)) next.deletedSecrets[k] = delAt;
   }
 
   // Merge profileSecrets
   const incProf = incoming.profileSecrets && typeof incoming.profileSecrets === 'object' ? incoming.profileSecrets : {};
   for (const [pk, rec] of Object.entries(incProf)) {
-    if (!pk || !rec || typeof rec !== 'object' || typeof rec.p !== 'string' || !rec.p) continue;
+    if (isUnsafeObjKey(pk) || !rec || typeof rec !== 'object' || typeof rec.p !== 'string' || !rec.p) continue;
     const incAt = Number(rec.updatedAt) || 0;
     const delAt = Number(next.deletedSecrets['prof:' + pk]) || 0;
     if (delAt > incAt) continue;
@@ -422,7 +460,7 @@ function mergeSecretsState(disk, incoming, now) {
   // Merge accountSecrets
   const incAcct = incoming.accountSecrets && typeof incoming.accountSecrets === 'object' ? incoming.accountSecrets : {};
   for (const [ak, rec] of Object.entries(incAcct)) {
-    if (!ak || !rec || typeof rec !== 'object' || typeof rec.p !== 'string' || !rec.p) continue;
+    if (isUnsafeObjKey(ak) || !rec || typeof rec !== 'object' || typeof rec.p !== 'string' || !rec.p) continue;
     const incAt = Number(rec.updatedAt) || 0;
     const delAt = Number(next.deletedSecrets['acct:' + ak]) || 0;
     if (delAt > incAt) continue;
@@ -509,11 +547,16 @@ function wsEncodeFrame(opcode, payloadBuf) {
 
 function wsSendText(socket, objOrStr) {
   if (!socket || socket.destroyed || !socket.writable) return false;
+  if ((socket.writableLength || 0) > 1048576) {
+    try { socket.destroy(); } catch (_) {}
+    return false;
+  }
   const str = typeof objOrStr === 'string' ? objOrStr : JSON.stringify(objOrStr);
   try {
     socket.write(wsEncodeFrame(0x1, Buffer.from(str, 'utf8')));
     return true;
   } catch (_) {
+    try { socket.destroy(); } catch (_) {}
     return false;
   }
 }
@@ -857,8 +900,10 @@ function startServer(opts = {}) {
 
     // Partition eligible Tier-1 targets first so we can shuffle multi-target dispatches naturally
     const eligibleTargets = [];
+    const skipPkExplicit = reqBody?.skipPk === true;
+    const effectiveSkipPk = skipPkExplicit || (isBulk && reqBody?.skipPk !== false);
     for (const c of targets) {
-      if (isBulk && skipPk && c.pkEnabled && action === 'reload') {
+      if (effectiveSkipPk && c.pkEnabled && action === 'reload') {
         skippedPk.push({ tabId: c.tabId, charKey: c.charKey, charName: c.charName, server: c.server });
         continue;
       }
@@ -960,10 +1005,10 @@ function startServer(opts = {}) {
         signal: ctrl.signal
       });
       const j = await resp.json();
-      if (!resp.ok || !j?.ok) return null;
+      if (!resp.ok || !j?.ok) return { ok: false, error: j?.error || ('HTTP_' + resp.status) };
       return j;
-    } catch (_) {
-      return null;
+    } catch (err) {
+      return { ok: false, error: err?.name === 'AbortError' ? 'REMOTE_TIMEOUT' : String(err?.message || 'REMOTE_FETCH_ERR') };
     } finally {
       clearTimeout(tmo);
     }
@@ -976,12 +1021,15 @@ function startServer(opts = {}) {
     const isBulk = rawTargets === 'all' || rawTargets === 'outdated' || rawTargets === 'stale';
 
     let localRes;
+    let hasLocalTargets = isBulk;
     const remoteCalls = [];
+    const remoteErrors = [];
 
     if (isBulk) {
       localRes = dispatchMonitorControlLocal(reqBody, rawTargets);
       for (const ns of remoteNodeStates.values()) {
         if (ns.connected) remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, reqBody, rawTargets) });
+        else remoteErrors.push({ nodeId: ns.cfg.id, label: ns.cfg.label, error: 'REMOTE_OFFLINE' });
       }
     } else if (Array.isArray(rawTargets)) {
       const localList = [];
@@ -998,6 +1046,7 @@ function startServer(opts = {}) {
           localList.push(s);
         }
       }
+      hasLocalTargets = localList.length > 0;
       localRes = localList.length
         ? dispatchMonitorControlLocal(reqBody, localList)
         : { ok: true, action, totalMatched: 0, dispatchedCount: 0, skippedPkCount: 0, fallbackCount: 0, dispatched: [], skippedPk: [], needsOsFallback: [] };
@@ -1005,13 +1054,20 @@ function startServer(opts = {}) {
         const ns = remoteNodeStates.get(nid);
         if (ns && ns.connected) {
           remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, reqBody, tList) });
+        } else {
+          remoteErrors.push({ nodeId: nid, label: ns?.cfg?.label || nid, error: ns ? 'REMOTE_OFFLINE' : 'REMOTE_UNKNOWN' });
         }
       }
     } else {
       return { ok: false, error: 'INVALID_TARGETS' };
     }
 
-    if (!remoteCalls.length) return localRes;
+    if (!remoteCalls.length) {
+      if (!hasLocalTargets && remoteErrors.length) {
+        return { ...localRes, ok: false, error: remoteErrors[0].error || 'REMOTE_OFFLINE', remoteErrors };
+      }
+      return remoteErrors.length ? { ...localRes, remoteErrors } : localRes;
+    }
     const results = await Promise.all(remoteCalls.map(x => x.promise));
     const merged = {
       ok: true,
@@ -1024,10 +1080,15 @@ function startServer(opts = {}) {
       skippedPk: [...(localRes.skippedPk || [])],
       needsOsFallback: [...(localRes.needsOsFallback || [])]
     };
+    let remoteOkCount = 0;
     for (let i = 0; i < results.length; i++) {
       const rr = results[i];
       const ns = remoteCalls[i].ns;
-      if (!rr) continue;
+      if (!rr || !rr.ok) {
+        remoteErrors.push({ nodeId: ns.cfg.id, label: ns.cfg.label, error: rr?.error || 'REMOTE_FAILED' });
+        continue;
+      }
+      remoteOkCount++;
       const pfx = 'remote:' + ns.cfg.id + ':';
       const tag = '[☁' + ns.cfg.shortLabel + '] ';
       merged.totalMatched += rr.totalMatched || 0;
@@ -1037,6 +1098,11 @@ function startServer(opts = {}) {
       for (const d of (rr.dispatched || [])) merged.dispatched.push({ ...d, tabId: pfx + d.tabId, charKey: pfx + d.charKey, charName: tag + (d.charName || '') });
       for (const s of (rr.skippedPk || [])) merged.skippedPk.push({ ...s, tabId: pfx + s.tabId, charKey: pfx + s.charKey, charName: tag + (s.charName || '') });
       for (const f of (rr.needsOsFallback || [])) merged.needsOsFallback.push({ ...f, tabId: pfx + f.tabId, charKey: pfx + f.charKey, charName: tag + (f.charName || '') });
+    }
+    if (remoteErrors.length) merged.remoteErrors = remoteErrors;
+    if (!hasLocalTargets && remoteOkCount === 0 && remoteErrors.length) {
+      merged.ok = false;
+      merged.error = remoteErrors[0].error || 'REMOTE_FAILED';
     }
     return merged;
   };
@@ -1713,7 +1779,10 @@ function startServer(opts = {}) {
       const wsPayload = JSON.stringify({ type: 'events', ch: chan.ch, seq: chan.seq, bootId: SERVER_BOOT_ID, serverNow: now, events: [ev] });
       for (const wc of [...chan.wsClients]) {
         if (isSelfOrSameBrowserFor(byeMsg, wc.tabId, wc.bid)) continue;
-        if (!wsSendText(wc.socket, wsPayload)) chan.wsClients.delete(wc);
+        if (!wsSendText(wc.socket, wsPayload)) {
+          if (typeof wc.cleanup === 'function') wc.cleanup();
+          else chan.wsClients.delete(wc);
+        }
       }
     }
     for (const w of [...chan.waiters]) {
@@ -1921,7 +1990,8 @@ function startServer(opts = {}) {
           if (wsSendText(wc.socket, wsPayload)) {
             delivered++;
           } else {
-            chan.wsClients.delete(wc);
+            if (typeof wc.cleanup === 'function') wc.cleanup();
+            else chan.wsClients.delete(wc);
           }
         }
       }
@@ -1985,7 +2055,7 @@ function startServer(opts = {}) {
       tabId: pfx + String(c.tabId || ''),
       charKey: pfx + String(c.charKey || c.tabId || ''),
       charName: baseName.startsWith('[☁') ? baseName : (tag + baseName),
-      squadRelayTransport: (c.squadRelayTransport || 'ws') + '·☁',
+      squadRelayTransport: String(c.squadRelayTransport || 'ws'),
       remoteNodeId: ns.cfg.id,
       remoteNodeLabel: ns.cfg.label
     };
@@ -2043,8 +2113,9 @@ function startServer(opts = {}) {
       cb(ip);
     };
     try {
-      const cmd = process.platform === 'win32' ? 'gcloud.cmd' : 'gcloud';
-      const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, shell: process.platform === 'win32' });
+      const p = process.platform === 'win32'
+        ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'gcloud.cmd', ...args], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, shell: false })
+        : spawn('gcloud', args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, shell: false });
       let out = '';
       const tm = setTimeout(() => { try { p.kill(); } catch (_) {} finish(''); }, 12000);
       p.stdout.on('data', d => { out += String(d || ''); });
@@ -2076,6 +2147,7 @@ function startServer(opts = {}) {
       resolvingIp: false,
       ws: null,
       wsTimer: null,
+      wsPingTimer: null,
       wsFailStreak: 0,
       peerSync: cfg.profileSync ? { busy: false, secrets: !!cfg.profileSyncSecrets, lastRemoteRev: -1, lastLocalRev: -1, lastSyncAt: 0, lastCheckAt: 0, lastOk: null, lastError: '', pullCount: 0, pushCount: 0, secretPulls: 0, secretPushes: 0, failStreak: 0 } : null
     };
@@ -2083,6 +2155,12 @@ function startServer(opts = {}) {
 
     const launchSsh = () => {
       if (remoteBridgeStopped || !cfg.ssh || cfg.ssh.enabled === false) return;
+      if (ns.sshTimer) { clearTimeout(ns.sshTimer); ns.sshTimer = null; }
+      if (ns.sshProc) {
+        const oldProc = ns.sshProc;
+        ns.sshProc = null;
+        try { oldProc.kill(); } catch (_) {}
+      }
       const targetHost = String(ns.activeHost || cfg.ssh.host || '').trim();
       if (!targetHost) return;
       const remotePort = Math.max(1024, Math.min(65535, Number(cfg.ssh.remotePort) || 38945));
@@ -2097,17 +2175,18 @@ function startServer(opts = {}) {
         '-o', 'ServerAliveInterval=20',
         '-o', 'ServerAliveCountMax=3',
         '-o', 'ExitOnForwardFailure=yes',
-        '-o', 'StrictHostKeyChecking=no'
+        '-o', 'StrictHostKeyChecking=accept-new'
       ];
       if (cfg.ssh.keyPath) args.push('-i', String(cfg.ssh.keyPath));
       if (cfg.ssh.port) args.push('-p', String(cfg.ssh.port));
-      args.push(String(cfg.ssh.user || 'User') + '@' + targetHost);
+      args.push('--', String(cfg.ssh.user || 'User') + '@' + targetHost);
       try {
         const proc = spawn('ssh', args, { stdio: 'ignore', windowsHide: true });
         ns.sshProc = proc;
         const startedAt = Date.now();
         proc.on('exit', () => {
-          if (ns.sshProc === proc) ns.sshProc = null;
+          if (ns.sshProc !== proc) return;
+          ns.sshProc = null;
           if (remoteBridgeStopped) return;
           if (Date.now() - startedAt > 15000) ns.sshFailStreak = 0;
           else ns.sshFailStreak = Math.min(6, ns.sshFailStreak + 1);
@@ -2123,13 +2202,14 @@ function startServer(opts = {}) {
                 ns.activeHost = nextIp;
                 ns.sshFailStreak = 0;
                 persistRemoteNodeHost(cfg.id, nextIp);
-                if (ns.sshTimer) { clearTimeout(ns.sshTimer); ns.sshTimer = null; }
                 launchSsh();
               }
             });
           }
-          const wait = Math.min(15000, 2500 + ns.sshFailStreak * 2000);
-          ns.sshTimer = setTimeout(() => { ns.sshTimer = null; launchSsh(); }, wait);
+          if (!ns.sshTimer && !ns.sshProc) {
+            const wait = Math.min(15000, 2500 + ns.sshFailStreak * 2000);
+            ns.sshTimer = setTimeout(() => { ns.sshTimer = null; launchSsh(); }, wait);
+          }
         });
         proc.on('error', () => {});
       } catch (_) {}
@@ -2137,6 +2217,13 @@ function startServer(opts = {}) {
 
     const connectWs = () => {
       if (remoteBridgeStopped || typeof WebSocket !== 'function') return;
+      if (ns.wsTimer) { clearTimeout(ns.wsTimer); ns.wsTimer = null; }
+      if (ns.wsPingTimer) { clearInterval(ns.wsPingTimer); ns.wsPingTimer = null; }
+      if (ns.ws) {
+        const prevSock = ns.ws;
+        ns.ws = null;
+        try { prevSock.onopen = prevSock.onmessage = prevSock.onerror = prevSock.onclose = null; prevSock.close(); } catch (_) {}
+      }
       const token = cfg.token || keys.token;
       const wsBase = cfg.url.replace(/^http(s?):\/\//i, 'ws$1://');
       const wsUrl = wsBase + '/api/monitor/ws?tk=' + encodeURIComponent(token);
@@ -2144,10 +2231,19 @@ function startServer(opts = {}) {
       try { sock = new WebSocket(wsUrl); } catch (_) { scheduleWs(); return; }
       ns.ws = sock;
       sock.onopen = () => {
-        if (ns.ws !== sock) return;
+        if (ns.ws !== sock) { try { sock.close(); } catch (_) {} return; }
         ns.connected = true;
         ns.wsFailStreak = 0;
         ns.lastRxAt = Date.now();
+        if (ns.wsPingTimer) clearInterval(ns.wsPingTimer);
+        ns.wsPingTimer = setInterval(() => {
+          if (ns.ws !== sock || sock.readyState !== 1) return;
+          if (ns.lastRxAt > 0 && (Date.now() - ns.lastRxAt) > 35000) {
+            try { sock.close(); } catch (_) {}
+            return;
+          }
+          try { sock.send('{"type":"ping"}'); } catch (_) { try { sock.close(); } catch (_) {} }
+        }, 15000);
         scheduleMonitorBroadcast(true);
       };
       sock.onmessage = (ev) => {
@@ -2183,7 +2279,9 @@ function startServer(opts = {}) {
       };
       sock.onerror = () => {};
       sock.onclose = () => {
-        if (ns.ws === sock) ns.ws = null;
+        if (ns.ws !== sock) return;
+        ns.ws = null;
+        if (ns.wsPingTimer) { clearInterval(ns.wsPingTimer); ns.wsPingTimer = null; }
         const wasConn = ns.connected;
         ns.connected = false;
         if (wasConn) scheduleMonitorBroadcast(true);
@@ -2213,6 +2311,7 @@ function startServer(opts = {}) {
     for (const ns of remoteNodeStates.values()) {
       if (ns.sshTimer) { clearTimeout(ns.sshTimer); ns.sshTimer = null; }
       if (ns.wsTimer) { clearTimeout(ns.wsTimer); ns.wsTimer = null; }
+      if (ns.wsPingTimer) { clearInterval(ns.wsPingTimer); ns.wsPingTimer = null; }
       if (ns.ws) { try { ns.ws.close(); } catch (_) {} ns.ws = null; }
       if (ns.sshProc) { try { ns.sshProc.kill(); } catch (_) {} ns.sshProc = null; }
     }
@@ -2254,25 +2353,44 @@ function startServer(opts = {}) {
       }
     }
   };
-  let profilesState = loadProfilesFromDisk(paths.profilesFile);
-  let secretsState = loadSecretsFromDisk(keys.encKey, paths.secretsFile);
+  let profilesState = loadProfilesFromDisk(paths.profilesFile, paths.backupDir);
+  let secretsState = loadSecretsFromDisk(keys.encKey, paths.secretsFile, paths.backupDir);
+  let profilesDiskCorrupt = !!profilesState._corruptOnDisk;
+  let secretsDiskCorrupt = !!secretsState._corruptOnDisk;
   let globalRev = Math.max(Number(profilesState.rev) || 0, Number(secretsState.rev) || 0);
 
   let onProfilesPersisted = null;
   const persistAll = (pChanged, sChanged, opts = null) => {
     if (!pChanged && !sChanged) return;
-    globalRev++;
+    let wroteP = false, wroteS = false;
     if (pChanged) {
-      profilesState.rev = globalRev;
-      rotateBackups(paths.profilesFile, 'profiles', paths.backupDir);
-      atomicWriteFile(paths.profilesFile, JSON.stringify(profilesState, null, 2));
+      const nonDefCnt = Object.keys(profilesState.profiles || {}).filter(k => k !== DEFAULT_PROFILE_NAME).length;
+      if (profilesDiskCorrupt && nonDefCnt === 0) {
+        console.error('[EdisonSync] Refusing to overwrite quarantined corrupt profiles.json with empty state.');
+      } else {
+        globalRev++;
+        profilesState.rev = globalRev;
+        profilesDiskCorrupt = false;
+        rotateBackups(paths.profilesFile, 'profiles', paths.backupDir);
+        atomicWriteFile(paths.profilesFile, JSON.stringify(profilesState, null, 2));
+        wroteP = true;
+      }
     }
     if (sChanged) {
-      secretsState.rev = globalRev;
-      const env = encryptJson(secretsState, keys.encKey);
-      atomicWriteFile(paths.secretsFile, JSON.stringify({ ...env, rev: globalRev, updatedAt: secretsState.updatedAt }, null, 2));
+      const hasSec = Object.keys(secretsState.profileSecrets || {}).length > 0 || Object.keys(secretsState.accountSecrets || {}).length > 0 || !!(secretsState.fallbackSecret && secretsState.fallbackSecret.p);
+      if (secretsDiskCorrupt && !hasSec) {
+        console.error('[EdisonSync] Refusing to overwrite quarantined corrupt secrets.enc.json with empty state.');
+      } else {
+        if (!wroteP) globalRev++;
+        secretsState.rev = globalRev;
+        secretsDiskCorrupt = false;
+        rotateBackups(paths.secretsFile, 'secrets', paths.backupDir);
+        const env = encryptJson(secretsState, keys.encKey);
+        atomicWriteFile(paths.secretsFile, JSON.stringify({ ...env, rev: globalRev, updatedAt: secretsState.updatedAt }, null, 2));
+        wroteS = true;
+      }
     }
-    if ((pChanged || sChanged) && typeof onProfilesPersisted === 'function') {
+    if ((wroteP || wroteS) && typeof onProfilesPersisted === 'function') {
       try { onProfilesPersisted(opts && opts.fromPeer ? String(opts.fromPeer) : ''); } catch (_) {}
     }
   };
@@ -2327,6 +2445,7 @@ function startServer(opts = {}) {
       }
       if (pulled.changed || pulledS.changed) persistAll(pulled.changed, pulledS.changed, { fromPeer: ns.cfg.id });
       let afterRev = Number(full.rev) || rRev;
+      const snapLocalRev = globalRev;
       const needPush = mergeProfilesState(remoteP, profilesState, now).changed;
       const needPushS = !!(remoteS && mergeSecretsState(remoteS, secretsState, now).changed);
       if (needPush || needPushS) {
@@ -2339,9 +2458,16 @@ function startServer(opts = {}) {
         afterRev = Number(pushed.rev) || afterRev;
         if (needPush) ps.pushCount++;
         if (needPushS) ps.secretPushes++;
+        // Fold back any concurrent newer remote changes returned in the POST response
+        const nowPost = Date.now();
+        const postP = (pushed.profilesData && typeof pushed.profilesData === 'object') ? mergeProfilesState(profilesState, pushed.profilesData, nowPost) : { state: profilesState, changed: false };
+        const postS = (ps.secrets && pushed.secretsData && typeof pushed.secretsData === 'object') ? mergeSecretsState(secretsState, pushed.secretsData, nowPost) : { state: secretsState, changed: false };
+        if (postP.changed) profilesState = postP.state;
+        if (postS.changed) secretsState = postS.state;
+        if (postP.changed || postS.changed) persistAll(postP.changed, postS.changed, { fromPeer: ns.cfg.id });
       }
       ps.lastRemoteRev = afterRev;
-      ps.lastLocalRev = globalRev;
+      ps.lastLocalRev = snapLocalRev;
       ps.lastSyncAt = now;
       ps.lastOk = true;
       ps.lastError = '';
@@ -2367,13 +2493,22 @@ function startServer(opts = {}) {
   };
 
   const peerSyncNodes = () => [...remoteNodeStates.values()].filter(ns => ns.peerSync);
+  let peerSyncKickFrom = null;
   onProfilesPersisted = (fromPeer) => {
     if (remoteBridgeStopped || !peerSyncNodes().length) return;
-    if (peerSyncKickTimer) clearTimeout(peerSyncKickTimer);
+    const fp = fromPeer || '';
+    if (peerSyncKickTimer) {
+      clearTimeout(peerSyncKickTimer);
+      if (peerSyncKickFrom !== fp) peerSyncKickFrom = '';
+    } else {
+      peerSyncKickFrom = fp;
+    }
     peerSyncKickTimer = setTimeout(() => {
+      const skipPeer = peerSyncKickFrom;
       peerSyncKickTimer = null;
+      peerSyncKickFrom = null;
       for (const ns of peerSyncNodes()) {
-        if (fromPeer && ns.cfg.id === fromPeer) continue;
+        if (skipPeer && ns.cfg.id === skipPeer) continue;
         runPeerProfileSync(ns, 'kick');
       }
     }, 1500);
@@ -2425,7 +2560,7 @@ function startServer(opts = {}) {
         return sendJson(res, 404, { ok: false, error: 'MONITOR_WEB_NOT_FOUND' });
       }
       const rawHtml = fs.readFileSync(htmlPath, 'utf8');
-      const rendered = rawHtml.replace('__EDISON_MONITOR_TOKEN__', JSON.stringify(keys.token));
+      const rendered = rawHtml.replace('__EDISON_MONITOR_TOKEN__', JSON.stringify(keys.monitorToken || keys.token));
       const buf = Buffer.from(rendered, 'utf8');
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
@@ -2486,12 +2621,18 @@ function startServer(opts = {}) {
       });
     }
 
-    const isSquadQueryAuthPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/debug-bundle';
+    const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle';
+    const isSquadQueryAuthPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || isMonitorUiPath || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace';
+    if (isMonitorUiPath && originHdr) {
+      const originOk = isExtOrEmptyOrigin || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(originHdr) || /^https:\/\/([a-z0-9-]+\.)?webl1\.com$/i.test(originHdr);
+      if (!originOk) return sendJson(res, 403, { ok: false, error: 'FORBIDDEN_ORIGIN' });
+    }
     let providedToken = String(req.headers['x-edison-token'] || '');
     if (!providedToken && isSquadQueryAuthPath) {
       try { providedToken = String(new URL(req.url, activeUrl).searchParams.get('tk') || ''); } catch (_) {}
     }
-    if (!tokenEquals(providedToken, keys.token)) {
+    const tokenOk = tokenEquals(providedToken, keys.token) || (isMonitorUiPath && keys.monitorToken && tokenEquals(providedToken, keys.monitorToken));
+    if (!tokenOk) {
       return sendJson(res, 401, { ok: false, error: 'UNAUTHORIZED' });
     }
 
@@ -2768,8 +2909,14 @@ function startServer(opts = {}) {
       const activeUrl = 'http://' + HOST + ':' + activePort;
       const parsedUrl = new URL(req.url || '/', activeUrl);
       if (parsedUrl.pathname !== '/api/squad/ws' && parsedUrl.pathname !== '/api/monitor/ws') return reject(404, 'Not Found');
+      const wsOrigin = String(req.headers.origin || '').trim();
+      if (wsOrigin) {
+        const wsOriginOk = /^(?:chrome|moz|edge)-extension:\/\//i.test(wsOrigin) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(wsOrigin) || /^https:\/\/([a-z0-9-]+\.)?webl1\.com$/i.test(wsOrigin);
+        if (!wsOriginOk) return reject(403, 'Forbidden');
+      }
       const tk = String(req.headers['x-edison-token'] || parsedUrl.searchParams.get('tk') || '');
-      if (!tokenEquals(tk, keys.token)) return reject(401, 'Unauthorized');
+      const wsTokenOk = tokenEquals(tk, keys.token) || (parsedUrl.pathname === '/api/monitor/ws' && keys.monitorToken && tokenEquals(tk, keys.monitorToken));
+      if (!wsTokenOk) return reject(401, 'Unauthorized');
       const wsKey = String(req.headers['sec-websocket-key'] || '').trim();
       if (!wsKey) return reject(400, 'Bad Request');
 
@@ -2788,9 +2935,41 @@ function startServer(opts = {}) {
         monitorWsClients.add(mc);
         wsSendText(socket, { type: 'snapshot', ...buildMonitorSnapshot(Date.now()) });
         let mbuf = (head && head.length) ? Buffer.from(head) : Buffer.alloc(0);
+        let mFragChunks = null;
+        let mFragBytes = 0;
+        const handleMonText = (text) => {
+          try {
+            const msg = JSON.parse(text);
+            if (msg?.type === 'ping') wsSendText(socket, { type: 'pong', ts: Date.now() });
+            else if (msg?.type === 'refresh') wsSendText(socket, { type: 'snapshot', ...buildMonitorSnapshot(Date.now()) });
+            else if (msg?.type === 'prune-offline') {
+              const nowP = Date.now();
+              for (const [tid, rec] of monitorTabs) if ((nowP - (rec.updatedAt || 0)) > MONITOR_STALE_MS) monitorTabs.delete(tid);
+              for (const chan of squadChannels.values()) {
+                for (const [ptid, prec] of chan.peers) {
+                  if ((nowP - (prec.ts || 0)) > MONITOR_STALE_MS) chan.peers.delete(ptid);
+                }
+              }
+              for (const ns of remoteNodeStates.values()) {
+                if (ns.connected && ns.ws && ns.ws.readyState === 1) {
+                  try { ns.ws.send('{"type":"prune-offline"}'); } catch (_) {}
+                }
+              }
+              broadcastMonitorSnapshotNow();
+            }
+            else if (msg?.type === 'control') {
+              Promise.resolve(dispatchMonitorControl(msg)).then(ctrlRes => {
+                wsSendText(socket, { type: 'control-result', reqId: String(msg.reqId || ''), ...(ctrlRes && typeof ctrlRes === 'object' ? ctrlRes : { ok: false }) });
+              }).catch(err => {
+                wsSendText(socket, { type: 'control-result', reqId: String(msg.reqId || ''), ok: false, error: String(err?.message || err) });
+              });
+            }
+          } catch (_) {}
+        };
         const procMon = () => {
           while (mbuf.length >= 2) {
             const b0 = mbuf[0], b1 = mbuf[1];
+            const fin = (b0 & 0x80) !== 0;
             const opcode = b0 & 0x0f, masked = (b1 & 0x80) !== 0;
             let len = b1 & 0x7f, offset = 2;
             if (len === 126) { if (mbuf.length < 4) break; len = mbuf.readUInt16BE(2); offset = 4; }
@@ -2807,25 +2986,26 @@ function startServer(opts = {}) {
             }
             mbuf = mbuf.subarray(total);
             if (opcode === 0x8) { try { socket.write(wsEncodeFrame(0x8, Buffer.alloc(0))); socket.end(); } catch (_) {} return; }
-            if (opcode === 0x9) { try { socket.write(wsEncodeFrame(0xA, payload)); } catch (_) {} continue; }
+            if (opcode === 0x9) { if (payload.length <= 125) { try { socket.write(wsEncodeFrame(0xA, payload)); } catch (_) {} } continue; }
             if (opcode === 0x1) {
-              try {
-                const msg = JSON.parse(payload.toString('utf8'));
-                if (msg?.type === 'ping') wsSendText(socket, { type: 'pong', ts: Date.now() });
-                else if (msg?.type === 'refresh') wsSendText(socket, { type: 'snapshot', ...buildMonitorSnapshot(Date.now()) });
-                else if (msg?.type === 'prune-offline') {
-                  const nowP = Date.now();
-                  for (const [tid, rec] of monitorTabs) if ((nowP - (rec.updatedAt || 0)) > MONITOR_STALE_MS) monitorTabs.delete(tid);
-                  broadcastMonitorSnapshotNow();
-                }
-                else if (msg?.type === 'control') {
-                  Promise.resolve(dispatchMonitorControl(msg)).then(ctrlRes => {
-                    wsSendText(socket, { type: 'control-result', reqId: String(msg.reqId || ''), ...(ctrlRes && typeof ctrlRes === 'object' ? ctrlRes : { ok: false }) });
-                  }).catch(err => {
-                    wsSendText(socket, { type: 'control-result', reqId: String(msg.reqId || ''), ok: false, error: String(err?.message || err) });
-                  });
-                }
-              } catch (_) {}
+              if (fin) {
+                mFragChunks = null;
+                mFragBytes = 0;
+                handleMonText(payload.toString('utf8'));
+              } else {
+                mFragChunks = [payload];
+                mFragBytes = payload.length;
+              }
+            } else if (opcode === 0x0 && mFragChunks) {
+              mFragBytes += payload.length;
+              if (mFragBytes > 131072) { mFragChunks = null; mFragBytes = 0; try { socket.destroy(); } catch (_) {} return; }
+              mFragChunks.push(payload);
+              if (fin) {
+                const joined = Buffer.concat(mFragChunks).toString('utf8');
+                mFragChunks = null;
+                mFragBytes = 0;
+                handleMonText(joined);
+              }
             }
           }
         };
@@ -3007,6 +3187,7 @@ function startServer(opts = {}) {
         logSquadHttp({ op: 'ws-close', ch: chan.key, tabId, bid, ageMs: Date.now() - wc.openedAt, ws: chan.wsClients.size });
         if (tabId) schedulePeerDisconnectGrace(chan, tabId);
       };
+      wc.cleanup = cleanupWs;
       socket.on('data', (chunk) => {
         if (buf.length + chunk.length > 262144) { try { socket.destroy(); } catch (_) {} return; }
         buf = buf.length ? Buffer.concat([buf, chunk]) : Buffer.from(chunk);
@@ -3023,7 +3204,12 @@ function startServer(opts = {}) {
   server.keepAliveTimeout = 30000;
   server.headersTimeout = 35000;
   server.on('close', closeAllSquadWaiters);
-  const onSigClose = () => { try { stopAllRemoteBridges(); } catch (_) {} try { server.close(); } catch (_) {} process.exit(0); };
+  const shutdown = (cb) => {
+    try { closeAllSquadWaiters(); } catch (_) {}
+    try { if (typeof server.closeAllConnections === 'function') server.closeAllConnections(); } catch (_) {}
+    return server.close(cb);
+  };
+  const onSigClose = () => { try { shutdown(); } catch (_) {} process.exit(0); };
   if (require.main === module) {
     process.on('SIGINT', onSigClose);
     process.on('SIGTERM', onSigClose);
@@ -3061,7 +3247,7 @@ function startServer(opts = {}) {
     }
   });
 
-  return { server, keys, paths, getRev: () => globalRev };
+  return { server, keys, paths, shutdown, getRev: () => globalRev };
 }
 
 if (require.main === module) {

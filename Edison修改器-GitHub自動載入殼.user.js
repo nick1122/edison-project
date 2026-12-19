@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Edison修改器 (GitHub自動載入殼)
 // @namespace    https://webl1.com/
-// @version      7.1.1-gh-loader
+// @version      7.1.2-gh-loader
 // @description  直連 GitHub 公開 Repo 免 Token 自動抓取最新 Edison 修改器與角色設定檔（0ms 快取秒開、ETag 304 零限額檢查、支援 raw 備援與本機雙源）
 // @updateURL    https://raw.githubusercontent.com/nick1122/edison-project/main/Edison%E4%BF%AE%E6%94%B9%E5%99%A8-GitHub%E8%87%AA%E5%8B%95%E8%BC%89%E5%85%A5%E6%AE%BC.user.js
 // @downloadURL  https://raw.githubusercontent.com/nick1122/edison-project/main/Edison%E4%BF%AE%E6%94%B9%E5%99%A8-GitHub%E8%87%AA%E5%8B%95%E8%BC%89%E5%85%A5%E6%AE%BC.user.js
@@ -44,7 +44,31 @@
   const RELOAD_GUARD_KEY = '__edison_gh_loader_reloaded_sha';
   const EDISON_PROFILES_KEY = 'edison-mod-char-profiles-v1';
   const EDISON_SHARED_BM_KEY = 'edison-mod-shared-hunt-bookmarks-v1';
+  const LOADER_GUARD_SYM = Symbol.for('edison.loader.claimed.v1');
+  const LOADER_PRIVATE_PREFIXES = ['__edison_gh_loader_', '__edison_loader_'];
+  const SCRIPT_INTEGRITY_RE = /EDISON_VERSION\s*=/;
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+
+  if (pageWin[LOADER_GUARD_SYM]) {
+    console.warn('[Edison GH Loader] 已由另一支載入殼啟動 (' + (pageWin[LOADER_GUARD_SYM].loader || 'unknown') + ')，自動略過以避免重複執行。');
+    return;
+  }
+  pageWin[LOADER_GUARD_SYM] = { loader: 'github', at: Date.now() };
+
+  const isLoaderPrivateKey = (k) => {
+    const s = String(k || '');
+    return LOADER_PRIVATE_PREFIXES.some((p) => s.startsWith(p));
+  };
+  const makeNonce = () => {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        const b = new Uint8Array(16);
+        crypto.getRandomValues(b);
+        return '__eb_' + Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (_) {}
+    return '__eb_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  };
 
   const gmGet = (k, d) => {
     try { return typeof GM_getValue === 'function' ? GM_getValue(k, d) : d; } catch (_) { return d; }
@@ -240,7 +264,7 @@
   function compileViaInlineScript(code) {
     const mountParent = document.documentElement || document.head || document.body;
     if (!mountParent) throw new Error('DOM 根節點尚未就緒');
-    const tok = '__eb_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const tok = makeNonce();
     const sig = 'GM_getValue,GM_setValue,GM_deleteValue,GM_addValueChangeListener,GM_xmlhttpRequest,unsafeWindow,__EDISON_LOCAL_SYNC_CFG';
     let compiled = null;
 
@@ -278,11 +302,23 @@
 
   function runEdison(code, syncCfg) {
     const fn = compileViaInlineScript(code);
+    const scopedGet = typeof GM_getValue === 'function'
+      ? (k, d) => (isLoaderPrivateKey(k) ? d : GM_getValue(k, d))
+      : undefined;
+    const scopedSet = typeof GM_setValue === 'function'
+      ? (k, v) => { if (!isLoaderPrivateKey(k)) return GM_setValue(k, v); }
+      : undefined;
+    const scopedDel = typeof GM_deleteValue === 'function'
+      ? (k) => { if (!isLoaderPrivateKey(k)) return GM_deleteValue(k); }
+      : undefined;
+    const scopedWatch = typeof GM_addValueChangeListener === 'function'
+      ? (k, cb) => (isLoaderPrivateKey(k) ? 0 : GM_addValueChangeListener(k, cb))
+      : undefined;
     fn(
-      typeof GM_getValue === 'function' ? GM_getValue : undefined,
-      typeof GM_setValue === 'function' ? GM_setValue : undefined,
-      typeof GM_deleteValue === 'function' ? GM_deleteValue : undefined,
-      typeof GM_addValueChangeListener === 'function' ? GM_addValueChangeListener : undefined,
+      scopedGet,
+      scopedSet,
+      scopedDel,
+      scopedWatch,
       typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : undefined,
       pageWin,
       syncCfg || null
@@ -346,51 +382,125 @@
     if (!remote || typeof remote !== 'object' || !remote.profiles || typeof remote.profiles !== 'object') {
       throw new Error('GitHub profiles.json 格式無效');
     }
+    const DEFAULT_NAME = '預設共用';
+    const TOMBSTONE_TTL_MS = 180 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const isUnsafeKey = (k) => !k || k === '__proto__' || k === 'constructor' || k === 'prototype' || k === 'toString' || k === 'valueOf';
+    const pruneDel = (map) => {
+      const out = Object.create(null);
+      if (!map || typeof map !== 'object') return out;
+      const cutoff = now - TOMBSTONE_TTL_MS;
+      for (const [k, ts] of Object.entries(map)) {
+        if (isUnsafeKey(k) || k === DEFAULT_NAME) continue;
+        const n = Number(ts) || 0;
+        if (n > 0 && n >= cutoff) out[k] = n;
+      }
+      return out;
+    };
+
     const localRaw = gmGet(EDISON_PROFILES_KEY, '');
     let local = null;
     try { local = localRaw ? (typeof localRaw === 'string' ? JSON.parse(localRaw) : localRaw) : null; } catch (_) {}
 
     const nextProfiles = Object.create(null);
     if (local && local.profiles && typeof local.profiles === 'object') {
-      for (const [k, v] of Object.entries(local.profiles)) nextProfiles[k] = v;
+      for (const [k, v] of Object.entries(local.profiles)) {
+        if (!isUnsafeKey(k) && v && typeof v === 'object') nextProfiles[k] = v;
+      }
+    }
+
+    // Merge tombstones first (prevents resurrecting deleted profiles across hosts!)
+    const nextDeleted = pruneDel(local?.deletedProfiles);
+    const incDeleted = pruneDel(remote.deletedProfiles);
+    for (const [name, delAt] of Object.entries(incDeleted)) {
+      if (delAt > (nextDeleted[name] || 0)) nextDeleted[name] = delAt;
     }
 
     let added = 0;
     let updated = 0;
     for (const [k, rEntry] of Object.entries(remote.profiles)) {
-      if (!rEntry || typeof rEntry !== 'object') continue;
-      const lEntry = nextProfiles[k];
+      if (isUnsafeKey(k) || !rEntry || typeof rEntry !== 'object') continue;
       const rUpd = Number(rEntry.updatedAt) || 0;
+      const delAt = Number(nextDeleted[k]) || 0;
+      if (!forceOverwrite && k !== DEFAULT_NAME && delAt > rUpd) continue;
+      const lEntry = nextProfiles[k];
       const lUpd = Number(lEntry?.updatedAt) || 0;
       if (!lEntry) {
         nextProfiles[k] = rEntry;
         added++;
+        if (delAt && rUpd >= delAt) delete nextDeleted[k];
       } else if (forceOverwrite || rUpd > lUpd) {
         nextProfiles[k] = rEntry;
         updated++;
+        if (delAt && rUpd >= delAt) delete nextDeleted[k];
       }
     }
 
-    const nextBindings = Object.assign(
-      Object.create(null),
-      remote.charBindings && typeof remote.charBindings === 'object' ? remote.charBindings : {},
-      local && local.charBindings && typeof local.charBindings === 'object' ? local.charBindings : {}
-    );
-    if (forceOverwrite && remote.charBindings && typeof remote.charBindings === 'object') {
-      Object.assign(nextBindings, remote.charBindings);
+    // Enforce tombstones against existing local profiles
+    for (const [name, delAt] of Object.entries(nextDeleted)) {
+      if (name === DEFAULT_NAME) continue;
+      const cur = nextProfiles[name];
+      if (cur && (Number(cur.updatedAt) || 0) < delAt) {
+        delete nextProfiles[name];
+      }
+    }
+
+    // Merge charBindings using charBindingTimes
+    const nextBindings = Object.create(null);
+    const nextBindTimes = Object.create(null);
+    const locBind = local?.charBindings && typeof local.charBindings === 'object' ? local.charBindings : {};
+    const locBindT = local?.charBindingTimes && typeof local.charBindingTimes === 'object' ? local.charBindingTimes : {};
+    for (const [ch, prof] of Object.entries(locBind)) {
+      if (isUnsafeKey(ch) || isUnsafeKey(prof) || !nextProfiles[prof]) continue;
+      nextBindings[ch] = prof;
+      nextBindTimes[ch] = Number(locBindT[ch]) || Number(nextProfiles[prof]?.updatedAt) || 0;
+    }
+    const remBind = remote.charBindings && typeof remote.charBindings === 'object' ? remote.charBindings : {};
+    const remBindT = remote.charBindingTimes && typeof remote.charBindingTimes === 'object' ? remote.charBindingTimes : {};
+    for (const [ch, prof] of Object.entries(remBind)) {
+      if (isUnsafeKey(ch) || isUnsafeKey(prof) || !nextProfiles[prof]) continue;
+      const rT = Number(remBindT[ch]) || Number(nextProfiles[prof]?.updatedAt) || now;
+      const cT = Number(nextBindTimes[ch]) || 0;
+      if (forceOverwrite || !nextBindings[ch] || rT > cT) {
+        nextBindings[ch] = prof;
+        nextBindTimes[ch] = rT;
+      }
+    }
+
+    const locAsAt = Number(local?.autoSwitchAt) || 0;
+    const remAsAt = Number(remote.autoSwitchAt) || 0;
+    let nextAutoSwitch = local ? (local.autoSwitch !== false) : (remote.autoSwitch !== false);
+    let nextAutoSwitchAt = locAsAt;
+    if (typeof remote.autoSwitch === 'boolean' && (forceOverwrite || !local || remAsAt > locAsAt)) {
+      nextAutoSwitch = remote.autoSwitch;
+      nextAutoSwitchAt = remAsAt || now;
     }
 
     const outObj = {
       version: 1,
       activeName: (local && local.activeName && nextProfiles[local.activeName])
         ? local.activeName
-        : (remote.activeName || '預設共用'),
-      autoSwitch: local ? (local.autoSwitch !== false) : (remote.autoSwitch !== false),
+        : (nextProfiles[remote.activeName] ? remote.activeName : (nextProfiles[DEFAULT_NAME] ? DEFAULT_NAME : (Object.keys(nextProfiles)[0] || DEFAULT_NAME))),
+      autoSwitch: nextAutoSwitch,
+      autoSwitchAt: nextAutoSwitchAt,
       charBindings: nextBindings,
-      profiles: nextProfiles
+      charBindingTimes: nextBindTimes,
+      profiles: nextProfiles,
+      deletedProfiles: nextDeleted
     };
-    if (added > 0 || updated > 0 || !local) {
-      gmSet(EDISON_PROFILES_KEY, JSON.stringify(outObj));
+    const outStr = JSON.stringify(outObj);
+    const prevStr = local ? JSON.stringify({
+      version: 1,
+      activeName: local.activeName || DEFAULT_NAME,
+      autoSwitch: local.autoSwitch !== false,
+      autoSwitchAt: Number(local.autoSwitchAt) || 0,
+      charBindings: local.charBindings || {},
+      charBindingTimes: local.charBindingTimes || {},
+      profiles: local.profiles || {},
+      deletedProfiles: local.deletedProfiles || {}
+    }) : '';
+    if (added > 0 || updated > 0 || !local || outStr !== prevStr) {
+      gmSet(EDISON_PROFILES_KEY, outStr);
     }
 
     // Also merge sharedHuntBookmarks if newer
@@ -436,7 +546,7 @@
   async function fetchFromGitHubRawFallback(cfg, cachedMeta, opts) {
     const bust = '?t=' + Date.now();
     const code = await gmRequest(rawGithubUrl(cfg, cfg.branch, cfg.scriptPath) + bust, {}, 20000);
-    if (!code || code.length < 50000 || !code.includes('EDISON_VERSION=')) {
+    if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
       throw new Error('GitHub Raw 腳本不完整（長度 ' + (code ? code.length : 0) + '）');
     }
     const version = extractVersionFromCode(code);
@@ -467,7 +577,7 @@
   async function fetchFromGitHub(cfg, cachedMeta, opts) {
     const apiBase = 'https://api.github.com/repos/' + cfg.repo;
     const treeHeaders = ghHeaders(cfg.token, 'application/vnd.github+json');
-    const canUseEtag = !!(booted && cachedMeta && cachedMeta.treeEtag && !opts.forceRedownload && !opts.forceProfiles);
+    const canUseEtag = !!(booted && cachedMeta && cachedMeta.treeEtag && !opts.forceRedownload && !opts.forceProfiles && (!cfg.syncProfiles || !!cachedMeta.profilesSha));
     if (canUseEtag) {
       treeHeaders['If-None-Match'] = cachedMeta.treeEtag;
     }
@@ -527,7 +637,7 @@
           throw err;
         }
       }
-      if (!code || code.length < 50000 || !code.includes('EDISON_VERSION=')) {
+      if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
         throw new Error('GitHub 下載的腳本不完整（長度 ' + (code ? code.length : 0) + '）');
       }
       version = extractVersionFromCode(code);
@@ -536,6 +646,7 @@
 
     let profResult = null;
     let profilesSha = cachedMeta?.profilesSha || '';
+    let profilesFailed = false;
     const profNode = tree.tree.find((x) => x && x.type === 'blob' && x.path === cfg.profilesPath);
     if (profNode && profNode.sha && (opts.forceProfiles || (cfg.syncProfiles && profNode.sha !== profilesSha))) {
       try {
@@ -556,6 +667,7 @@
         profResult = mergeProfilesFromGitHub(profText, !!opts.forceOverwriteProfiles);
         profilesSha = profNode.sha;
       } catch (e) {
+        profilesFailed = true;
         console.warn('[Edison GH Loader] profiles.json 同步略過：', e);
       }
     }
@@ -563,7 +675,7 @@
     return {
       source: 'github',
       sha: scriptNode.sha,
-      treeEtag,
+      treeEtag: profilesFailed ? '' : treeEtag,
       version,
       code,
       scriptUpdated,
@@ -584,7 +696,7 @@
     let scriptUpdated = false;
     if (!booted || !cachedMeta || cachedMeta.sha !== localShaKey) {
       code = await gmRequest(cfg.localUrl + '/script/latest.js?sha=' + encodeURIComponent(meta.sha1), { 'X-Edison-Loader': '1' }, 8000);
-      if (!code || code.length < 50000 || !code.includes('EDISON_VERSION=')) {
+      if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
         throw new Error('本機腳本不完整');
       }
       scriptUpdated = true;
@@ -604,12 +716,13 @@
   let cachedMeta = readJson(META_KEY);
   let cachedLocalSyncCfg = readJson(LOCAL_SYNC_CFG_KEY);
 
-  if (typeof cachedCode === 'string' && cachedCode.length > 50000 && cachedCode.includes('EDISON_VERSION=')) {
+  if (typeof cachedCode === 'string' && cachedCode.length > 50000 && SCRIPT_INTEGRITY_RE.test(cachedCode)) {
     try {
       runEdison(cachedCode, cachedLocalSyncCfg);
     } catch (err) {
-      console.error('[Edison GH Loader] 快取執行失敗，將重新下載：', err);
+      console.error('[Edison GH Loader] 快取執行失敗，清除快取並重新下載：', err);
       cachedMeta = null;
+      gmSet(CODE_KEY, '');
       gmSet(META_KEY, '');
     }
   }
@@ -630,21 +743,29 @@
         } catch (_) {
           res = await fetchFromGitHub(cfg, cachedMeta, opts);
         }
-      } else {
-        if (cfg.mode === 'github-first') {
-          // Silently refresh local syncCfg if local sync server happens to be running
-          gmRequest(cfg.localUrl + '/script/meta?t=' + Date.now(), { 'X-Edison-Loader': '1' }, 700)
-            .then((raw) => {
-              try {
-                const m = JSON.parse(raw);
-                if (m?.syncCfg) {
-                  cachedLocalSyncCfg = m.syncCfg;
-                  gmSet(LOCAL_SYNC_CFG_KEY, JSON.stringify(cachedLocalSyncCfg));
-                }
-              } catch (_) {}
-            })
-            .catch(() => {});
+      } else if (cfg.mode === 'github-first') {
+        const localProbe = gmRequest(cfg.localUrl + '/script/meta?t=' + Date.now(), { 'X-Edison-Loader': '1' }, 700)
+          .then((raw) => {
+            try {
+              const m = JSON.parse(raw);
+              if (m?.syncCfg) {
+                cachedLocalSyncCfg = m.syncCfg;
+                gmSet(LOCAL_SYNC_CFG_KEY, JSON.stringify(cachedLocalSyncCfg));
+              }
+            } catch (_) {}
+          })
+          .catch(() => {});
+        try {
+          res = await fetchFromGitHub(cfg, cachedMeta, opts);
+          if (!booted && !cachedLocalSyncCfg) await localProbe;
+        } catch (ghErr) {
+          try {
+            res = await fetchFromLocal(cfg, cachedMeta, 1500);
+          } catch (_) {
+            throw ghErr;
+          }
         }
+      } else {
         res = await fetchFromGitHub(cfg, cachedMeta, opts);
       }
 
@@ -652,7 +773,7 @@
         source: res.source,
         version: res.version,
         sha: res.sha,
-        treeEtag: res.treeEtag || cachedMeta?.treeEtag || '',
+        treeEtag: typeof res.treeEtag === 'string' ? res.treeEtag : (cachedMeta?.treeEtag || ''),
         profilesSha: res.profilesSha || cachedMeta?.profilesSha || '',
         size: res.code ? res.code.length : (cachedMeta?.size || 0),
         updatedAt: Date.now()
