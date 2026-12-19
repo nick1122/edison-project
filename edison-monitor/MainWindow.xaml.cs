@@ -48,6 +48,16 @@ public partial class MainWindow : Window
 
     private List<CharacterTelemetry> _latestChars = new();
     private MonitorSnapshot? _latestSnapshot;
+    private DateTime _lastJsonErrLogAt = DateTime.MinValue;
+
+    private void ReportJsonError(string source, Exception ex)
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastJsonErrLogAt).TotalSeconds < 15) return;
+        _lastJsonErrLogAt = now;
+        var msg = ex.Message.Length > 180 ? ex.Message[..180] : ex.Message;
+        _ = Dispatcher.BeginInvoke(() => AddAlertEvent("warn", "資料解析", source, msg));
+    }
     private string _selectedKey = "";
     private string _selectedLeaderKey = "";
     private string _token = "";
@@ -248,6 +258,7 @@ public partial class MainWindow : Window
                 return true;
             }
         }
+        catch (JsonException jex) { ReportJsonError("HTTP Snapshot", jex); }
         catch { }
         return false;
     }
@@ -317,6 +328,7 @@ public partial class MainWindow : Window
             if (snap != null && (snap.Ok || snap.Characters != null))
                 _ = Dispatcher.BeginInvoke(() => ApplySnapshot(snap));
         }
+        catch (JsonException jex) { ReportJsonError("WS Message", jex); }
         catch { }
     }
 

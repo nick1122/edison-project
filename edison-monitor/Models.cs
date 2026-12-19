@@ -1,10 +1,30 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Windows.Media;
 
 namespace EdisonMonitor;
+
+public sealed class FlexibleIntConverter : JsonConverter<int>
+{
+    public override int Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        return reader.TokenType switch
+        {
+            JsonTokenType.Number => reader.TryGetInt32(out var iv) ? iv : (int)Math.Round(reader.GetDouble()),
+            JsonTokenType.True => 1,
+            JsonTokenType.False => 0,
+            JsonTokenType.Null => 0,
+            JsonTokenType.String => int.TryParse(reader.GetString(), out var sv) ? sv : 0,
+            _ => 0
+        };
+    }
+
+    public override void Write(Utf8JsonWriter writer, int value, JsonSerializerOptions options)
+        => writer.WriteNumberValue(value);
+}
 
 public sealed class SyncKeyConfig
 {
@@ -96,7 +116,9 @@ public sealed class SquadCmdTrace
     [JsonPropertyName("via")] public string Via { get; set; } = "";
     [JsonPropertyName("wsClients")] public int WsClients { get; set; }
     [JsonPropertyName("delivered")] public int Delivered { get; set; }
-    [JsonPropertyName("staggerSent")] public bool StaggerSent { get; set; }
+    [JsonPropertyName("staggerSent")]
+    [JsonConverter(typeof(FlexibleIntConverter))]
+    public int StaggerSent { get; set; }
     [JsonPropertyName("detail")] public string Detail { get; set; } = "";
     [JsonPropertyName("expectedMembers")] public List<SquadCmdExpected>? ExpectedMembers { get; set; }
     [JsonPropertyName("responses")] public List<SquadCmdMemberResp>? Responses { get; set; }
@@ -619,10 +641,10 @@ public sealed class SquadTraceRowViewModel : INotifyPropertyChanged
         TimeText = t.Ts > 0
             ? DateTimeOffset.FromUnixTimeMilliseconds(t.Ts).ToLocalTime().ToString("HH:mm:ss.fff")
             : DateTime.Now.ToString("HH:mm:ss");
-        ChannelLeaderText = $"[{t.Srv.ToUpperInvariant()} Ch{t.Ch}] {(string.IsNullOrWhiteSpace(t.LeaderName) ? "隊長" : t.LeaderName)}";
-        CmdText = string.IsNullOrWhiteSpace(t.Detail) ? Fmt.CmdLabel(t.Cmd) : $"{Fmt.CmdLabel(t.Cmd)} ({t.Detail})";
-        var stagTag = t.StaggerSent ? " · 擬人錯峰" : "";
-        FanoutText = $"{t.Via.ToUpperInvariant()} · 投遞 {t.Delivered}/{Math.Max(0, t.WsClients - 1)} WS{stagTag}";
+        ChannelLeaderText = $"[{(t.Srv ?? "s2").ToUpperInvariant()} Ch{t.Ch}] {(string.IsNullOrWhiteSpace(t.LeaderName) ? "隊長" : t.LeaderName)}";
+        CmdText = string.IsNullOrWhiteSpace(t.Detail) ? Fmt.CmdLabel(t.Cmd ?? "") : $"{Fmt.CmdLabel(t.Cmd ?? "")} ({t.Detail})";
+        var stagTag = t.StaggerSent > 0 ? $" · 擬人錯峰({t.StaggerSent})" : "";
+        FanoutText = $"{(t.Via ?? "").ToUpperInvariant()} · 投遞 {t.Delivered}/{Math.Max(0, t.WsClients - 1)} WS{stagTag}";
 
         var resps = t.Responses ?? new List<SquadCmdMemberResp>();
         var expCount = t.ExpectedMembers?.Count ?? 0;
