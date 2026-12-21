@@ -94,6 +94,27 @@ public sealed class GroupAutoPresetItem
     [JsonPropertyName("settings")] public JsonElement Settings { get; set; }
 }
 
+public sealed class FindSpottedEvent
+{
+    [JsonPropertyName("type")] public string? Type { get; set; }
+    [JsonPropertyName("missionId")] public string MissionId { get; set; } = "";
+    [JsonPropertyName("finderTabId")] public string FinderTabId { get; set; } = "";
+    [JsonPropertyName("finderName")] public string FinderName { get; set; } = "";
+    [JsonPropertyName("server")] public string Server { get; set; } = "s2";
+    [JsonPropertyName("targetQuery")] public string TargetQuery { get; set; } = "";
+    [JsonPropertyName("targetId")] public long TargetId { get; set; }
+    [JsonPropertyName("targetName")] public string TargetName { get; set; } = "";
+    [JsonPropertyName("rawName")] public string RawName { get; set; } = "";
+    [JsonPropertyName("clan")] public string Clan { get; set; } = "";
+    [JsonPropertyName("mapId")] public int? MapId { get; set; }
+    [JsonPropertyName("x")] public int? X { get; set; }
+    [JsonPropertyName("y")] public int? Y { get; set; }
+    [JsonPropertyName("dead")] public bool Dead { get; set; }
+    [JsonPropertyName("safe")] public bool Safe { get; set; }
+    [JsonPropertyName("onFound")] public string OnFound { get; set; } = "";
+    [JsonPropertyName("at")] public long At { get; set; }
+}
+
 public sealed class MonitorSnapshot
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
@@ -107,6 +128,7 @@ public sealed class MonitorSnapshot
     [JsonPropertyName("huntBookmarks")] public List<HuntBookmarkItem>? HuntBookmarks { get; set; }
     [JsonPropertyName("huntTeleports")] public List<HuntTeleportItem>? HuntTeleports { get; set; }
     [JsonPropertyName("groupAutoPresets")] public List<GroupAutoPresetItem>? GroupAutoPresets { get; set; }
+    [JsonPropertyName("findSightings")] public List<FindSpottedEvent>? FindSightings { get; set; }
 }
 
 public sealed class MonitorSummary
@@ -271,6 +293,8 @@ public sealed class CharacterTelemetry
     [JsonPropertyName("pathHuntStage")] public string PathHuntStage { get; set; } = "";
     [JsonPropertyName("groupHuntStage")] public string GroupHuntStage { get; set; } = "";
     [JsonPropertyName("groupHuntTarget")] public string GroupHuntTarget { get; set; } = "";
+    [JsonPropertyName("groupFindStage")] public string GroupFindStage { get; set; } = "";
+    [JsonPropertyName("groupFindTarget")] public string GroupFindTarget { get; set; } = "";
     [JsonPropertyName("nativeAuto")] public JsonElement? NativeAuto { get; set; }
     [JsonPropertyName("remoteNodeId")] public string RemoteNodeId { get; set; } = "";
     [JsonPropertyName("remoteNodeLabel")] public string RemoteNodeLabel { get; set; } = "";
@@ -567,6 +591,7 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         }
         else if (!string.IsNullOrEmpty(t.TripStage)) { StateBadge = $"🏠 回城補給 ({t.TripStage})"; StateBrush = CCyan; RowBackground = BgNormal; }
         else if (!string.IsNullOrEmpty(t.GroupHuntStage)) { StateBadge = string.IsNullOrWhiteSpace(t.GroupHuntTarget) ? $"🧭 群體移動 ({t.GroupHuntStage})" : $"🧭 群體→{t.GroupHuntTarget}"; StateBrush = CTeal; RowBackground = BgNormal; }
+        else if (!string.IsNullOrEmpty(t.GroupFindStage)) { StateBadge = string.IsNullOrWhiteSpace(t.GroupFindTarget) ? $"🔎 尋人 ({t.GroupFindStage})" : $"🔎 尋人·{t.GroupFindTarget}"; StateBrush = COrange; RowBackground = BgNormal; }
         else if (t.SquadFollowAllActive) { StateBadge = "🧲 集合跟隨中"; StateBrush = CPurple; RowBackground = BgNormal; }
         else if (t.GameAutoOn) { StateBadge = "🤖 遊戲 AUTO"; StateBrush = CGreen; RowBackground = IsAlert ? BgAlert : BgNormal; }
         else if (t.EdisonAutoOn) { StateBadge = "⚙ 修改器 AUTO"; StateBrush = CTeal; RowBackground = IsAlert ? BgAlert : BgNormal; }
@@ -674,6 +699,12 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             AutoBadge = "🧭 群體前往中";
             AutoBrush = CTeal;
             AutoDetailText = !string.IsNullOrWhiteSpace(t.GroupHuntTarget) ? $"目標：{t.GroupHuntTarget}" : "正在前往指定掛機點…";
+        }
+        else if (!string.IsNullOrEmpty(t.GroupFindStage))
+        {
+            AutoBadge = "🔎 全隊尋人中";
+            AutoBrush = COrange;
+            AutoDetailText = !string.IsNullOrWhiteSpace(t.GroupFindTarget) ? $"尋找：{t.GroupFindTarget}" : "正在前往指定座標尋人…";
         }
         else
         {

@@ -664,13 +664,15 @@ function startServer(opts = {}) {
   const monitorCmdTraces = [];
   const monitorCmdTraceById = new Map();
   const monitorHuntCatalogBySrv = new Map();
+  const monitorFindMissions = new Map();
+  const monitorFindSightings = [];
   const serverBootAt = Date.now();
   let monitorCmdSeq = 0;
   const MONITOR_WINDOW_MS = 600000; // 10 minutes
   const MONITOR_STALE_MS = 18000;
   const MONITOR_EXPIRE_MS = 180000; // keep frozen/stale tabs visible 3m for 60s auto-rescue; closed tabs vanish instantly via telemetry-bye
   const MONITOR_CMD_TTL_MS = 25000;
-  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'native-auto-settings']);
+  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'native-auto-settings']);
   const groupAutoPresetsFile = path.join(paths.dataDir, 'group-auto-presets.json');
   const loadGroupAutoPresets = () => {
     try {
@@ -877,7 +879,7 @@ function startServer(opts = {}) {
         if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
       }
     }
-    if (msg.action === 'game-auto' || msg.action === 'edison-auto' || msg.action === 'town-recall' || msg.action === 'group-hunt' || msg.action === 'group-hunt-stop' || msg.action === 'native-auto-settings') {
+    if (msg.action === 'game-auto' || msg.action === 'edison-auto' || msg.action === 'town-recall' || msg.action === 'group-hunt' || msg.action === 'group-hunt-stop' || msg.action === 'group-find' || msg.action === 'group-find-stop' || msg.action === 'group-find-converge' || msg.action === 'native-auto-settings') {
       scheduleMonitorBroadcast(true);
     }
   };
@@ -913,7 +915,7 @@ function startServer(opts = {}) {
     const skippedPk = [];
     const needsOsFallback = [];
     const humanStaggerOn = reqBody?.humanStagger !== false;
-    const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'native-auto-settings']);
+    const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'native-auto-settings']);
     const EMERG_STAGGER_ACTS = new Set(['town-recall', 'squad-stop-all']);
 
     // Partition eligible Tier-1 targets first so we can shuffle multi-target dispatches naturally
@@ -1038,15 +1040,61 @@ function startServer(opts = {}) {
     const rawTargets = reqBody?.targets;
     const isBulk = rawTargets === 'all' || rawTargets === 'outdated' || rawTargets === 'stale';
 
+    let effBody = reqBody;
+    let missionId = '';
+    if (action === 'group-find') {
+      const srcPl = (reqBody?.payload && typeof reqBody.payload === 'object') ? reqBody.payload : {};
+      missionId = String(srcPl.missionId || '').trim().slice(0, 64) || ('gf_' + Date.now() + '_' + (++monitorCmdSeq));
+      effBody = { ...reqBody, payload: { ...srcPl, missionId } };
+    }
+
+    const finalizeDispatch = (resObj) => {
+      if (!resObj || typeof resObj !== 'object') return resObj;
+      if (action === 'group-find' && resObj.ok && missionId) {
+        const nowM = Date.now();
+        for (const [k, m] of monitorFindMissions) {
+          if (!m || (nowM - (m.createdAt || 0)) > 900000) monitorFindMissions.delete(k);
+        }
+        const targetsSet = new Set();
+        for (const d of (resObj.dispatched || [])) {
+          if (d?.tabId) targetsSet.add(String(d.tabId));
+        }
+        if (targetsSet.size > 0) {
+          monitorFindMissions.set(missionId, {
+            missionId,
+            targetQuery: String(effBody?.payload?.targetQuery || '').trim().slice(0, 64),
+            targets: targetsSet,
+            createdAt: nowM,
+            lastConvergeAt: 0,
+            lastSpotted: null
+          });
+          while (monitorFindMissions.size > 30) {
+            const firstKey = monitorFindMissions.keys().next().value;
+            if (firstKey) monitorFindMissions.delete(firstKey); else break;
+          }
+        }
+        resObj.missionId = missionId;
+      } else if (action === 'group-find-stop' && resObj.ok) {
+        const stoppedIds = new Set((resObj.dispatched || []).map(d => String(d?.tabId || '')).filter(Boolean));
+        if (stoppedIds.size) {
+          for (const [k, m] of monitorFindMissions) {
+            for (const tid of stoppedIds) m.targets.delete(tid);
+            if (!m.targets.size) monitorFindMissions.delete(k);
+          }
+        }
+      }
+      return resObj;
+    };
+
     let localRes;
     let hasLocalTargets = isBulk;
     const remoteCalls = [];
     const remoteErrors = [];
 
     if (isBulk) {
-      localRes = dispatchMonitorControlLocal(reqBody, rawTargets);
+      localRes = dispatchMonitorControlLocal(effBody, rawTargets);
       for (const ns of remoteNodeStates.values()) {
-        if (ns.connected) remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, reqBody, rawTargets) });
+        if (ns.connected) remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, effBody, rawTargets) });
         else remoteErrors.push({ nodeId: ns.cfg.id, label: ns.cfg.label, error: 'REMOTE_OFFLINE' });
       }
     } else if (Array.isArray(rawTargets)) {
@@ -1066,12 +1114,12 @@ function startServer(opts = {}) {
       }
       hasLocalTargets = localList.length > 0;
       localRes = localList.length
-        ? dispatchMonitorControlLocal(reqBody, localList)
+        ? dispatchMonitorControlLocal(effBody, localList)
         : { ok: true, action, totalMatched: 0, dispatchedCount: 0, skippedPkCount: 0, fallbackCount: 0, dispatched: [], skippedPk: [], needsOsFallback: [] };
       for (const [nid, tList] of byNode) {
         const ns = remoteNodeStates.get(nid);
         if (ns && ns.connected) {
-          remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, reqBody, tList) });
+          remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, effBody, tList) });
         } else {
           remoteErrors.push({ nodeId: nid, label: ns?.cfg?.label || nid, error: ns ? 'REMOTE_OFFLINE' : 'REMOTE_UNKNOWN' });
         }
@@ -1084,7 +1132,7 @@ function startServer(opts = {}) {
       if (!hasLocalTargets && remoteErrors.length) {
         return { ...localRes, ok: false, error: remoteErrors[0].error || 'REMOTE_OFFLINE', remoteErrors };
       }
-      return remoteErrors.length ? { ...localRes, remoteErrors } : localRes;
+      return finalizeDispatch(remoteErrors.length ? { ...localRes, remoteErrors } : localRes);
     }
     const results = await Promise.all(remoteCalls.map(x => x.promise));
     const merged = {
@@ -1122,7 +1170,99 @@ function startServer(opts = {}) {
       merged.ok = false;
       merged.error = remoteErrors[0].error || 'REMOTE_FAILED';
     }
-    return merged;
+    return finalizeDispatch(merged);
+  };
+
+  const handleMonitorFindSpotted = (raw, remoteNode = null) => {
+    if (!raw || typeof raw !== 'object') return { ok: false, error: 'INVALID_SIGHTING' };
+    const now = Date.now();
+    const missionId = String(raw.missionId || '').trim().slice(0, 64);
+    const rawFinderTabId = String(raw.finderTabId || raw.tabId || '').trim().slice(0, 96);
+    const fullFinderTabId = remoteNode && rawFinderTabId && !rawFinderTabId.startsWith('remote:')
+      ? ('remote:' + remoteNode.cfg.id + ':' + rawFinderTabId)
+      : rawFinderTabId;
+    const rawFinderName = String(raw.finderName || raw.charName || '').trim().slice(0, 64);
+    const finderName = remoteNode && rawFinderName && !rawFinderName.startsWith('[☁')
+      ? ('[☁' + remoteNode.cfg.shortLabel + '] ' + rawFinderName)
+      : (rawFinderName || fullFinderTabId.slice(0, 12) || '未知隊員');
+    const mapId = (raw.mapId != null && Number.isFinite(Number(raw.mapId))) ? Math.round(Number(raw.mapId)) : null;
+    const x = (raw.x != null && Number.isFinite(Number(raw.x))) ? Math.round(Number(raw.x)) : null;
+    const y = (raw.y != null && Number.isFinite(Number(raw.y))) ? Math.round(Number(raw.y)) : null;
+    const targetId = Math.max(0, Math.round(Number(raw.targetId) || 0));
+    const targetName = String(raw.targetName || raw.rawName || raw.targetQuery || '').trim().slice(0, 64);
+    if (!targetId && !targetName) return { ok: false, error: 'MISSING_TARGET' };
+
+    const sighting = {
+      type: 'find-spotted',
+      missionId,
+      finderTabId: fullFinderTabId,
+      finderName,
+      server: normSquadSrv(raw.server || '') || 's2',
+      targetQuery: String(raw.targetQuery || '').trim().slice(0, 64),
+      targetId,
+      targetName,
+      rawName: String(raw.rawName || '').trim().slice(0, 64),
+      clan: String(raw.clan || '').trim().slice(0, 48),
+      mapId,
+      x,
+      y,
+      dead: !!raw.dead,
+      safe: !!raw.safe,
+      onFound: String(raw.onFound || 'notify-approach').slice(0, 24),
+      at: Number.isFinite(Number(raw.at)) && Number(raw.at) > 0 ? Math.round(Number(raw.at)) : now
+    };
+
+    const prevTop = monitorFindSightings[0];
+    const isDup = prevTop &&
+      prevTop.missionId === sighting.missionId &&
+      prevTop.finderTabId === sighting.finderTabId &&
+      prevTop.targetId === sighting.targetId &&
+      prevTop.mapId === sighting.mapId &&
+      prevTop.x === sighting.x &&
+      prevTop.y === sighting.y &&
+      Math.abs(now - (prevTop.at || 0)) < 1200;
+
+    if (!isDup) {
+      monitorFindSightings.unshift(sighting);
+      if (monitorFindSightings.length > 20) monitorFindSightings.length = 20;
+      if (monitorWsClients.size) {
+        const wsPayload = JSON.stringify(sighting);
+        for (const mc of [...monitorWsClients]) {
+          if (!wsSendText(mc.socket, wsPayload)) monitorWsClients.delete(mc);
+        }
+      }
+    }
+
+    let convergedCount = 0;
+    if (missionId && mapId !== null && x !== null && y !== null) {
+      const m = monitorFindMissions.get(missionId);
+      if (m && (now - (m.lastConvergeAt || 0)) >= 2500) {
+        const others = [...m.targets].filter(tid => tid && tid !== fullFinderTabId);
+        if (others.length) {
+          m.lastConvergeAt = now;
+          m.lastSpotted = sighting;
+          convergedCount = others.length;
+          Promise.resolve(dispatchMonitorControl({
+            action: 'group-find-converge',
+            targets: others,
+            skipPk: false,
+            staggerMs: 0,
+            humanStagger: false,
+            payload: {
+              missionId,
+              mapId,
+              x,
+              y,
+              targetId,
+              targetName,
+              finderName
+            }
+          })).catch(() => {});
+        }
+      }
+    }
+    if (!isDup) scheduleMonitorBroadcast(true);
+    return { ok: true, dedup: !!isDup, sighting, convergedCount };
   };
 
   const pruneMonitorLedger = (led, now) => {
@@ -1499,7 +1639,8 @@ function startServer(opts = {}) {
       squadTraces: mergedTraces,
       huntBookmarks,
       huntTeleports: mergedTeleports,
-      groupAutoPresets
+      groupAutoPresets,
+      findSightings: monitorFindSightings.slice(0, 20)
     };
   };
 
@@ -1701,6 +1842,8 @@ function startServer(opts = {}) {
       pathHuntStage: String(raw.pathHuntStage || '').slice(0, 24),
       groupHuntStage: String(raw.groupHuntStage || '').slice(0, 24),
       groupHuntTarget: String(raw.groupHuntTarget || '').slice(0, 64),
+      groupFindStage: String(raw.groupFindStage || '').slice(0, 24),
+      groupFindTarget: String(raw.groupFindTarget || '').slice(0, 64),
       nativeAuto: (raw.nativeAuto && typeof raw.nativeAuto === 'object' && !Array.isArray(raw.nativeAuto)) ? raw.nativeAuto : (prev?.nativeAuto || null),
       stateSummary: String(raw.stateSummary || '').slice(0, 80),
       tabTitle: String(raw.tabTitle || '').slice(0, 96),
@@ -1729,7 +1872,7 @@ function startServer(opts = {}) {
       }
       if (cleanCat.length) monitorHuntCatalogBySrv.set(srv, cleanCat);
     }
-    const urgentChange = !prev || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage;
+    const urgentChange = !prev || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage || prev.groupHuntStage !== rec.groupHuntStage || prev.groupFindStage !== rec.groupFindStage;
     monitorTabs.set(tabId, rec);
     scheduleMonitorBroadcast(urgentChange);
     const commands = via === 'http' ? drainMonitorCmds(tabId, now) : [];
@@ -2365,6 +2508,8 @@ function startServer(opts = {}) {
           for (const mc of [...monitorWsClients]) {
             if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
           }
+        } else if (msg.type === 'find-spotted') {
+          handleMonitorFindSpotted(msg, ns);
         }
       };
       sock.onerror = () => {};
@@ -2712,7 +2857,7 @@ function startServer(opts = {}) {
     }
 
     const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle' || urlPath === '/api/monitor/auto-presets';
-    const isSquadQueryAuthPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || isMonitorUiPath || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace';
+    const isSquadQueryAuthPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || isMonitorUiPath || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/find-spotted';
     if (isMonitorUiPath && originHdr) {
       const originOk = isExtOrEmptyOrigin || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(originHdr) || /^https:\/\/([a-z0-9-]+\.)?webl1\.com$/i.test(originHdr);
       if (!originOk) return sendJson(res, 403, { ok: false, error: 'FORBIDDEN_ORIGIN' });
@@ -2850,6 +2995,18 @@ function startServer(opts = {}) {
       }
       broadcastMonitorControlAck(body);
       return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/monitor/find-spotted') {
+      try { req.socket?.setNoDelay?.(true); } catch (_) {}
+      let body;
+      try {
+        body = await readJsonBody(req, 16384);
+      } catch (err) {
+        return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message });
+      }
+      const r = handleMonitorFindSpotted(body);
+      return sendJson(res, r.ok ? 200 : 400, r);
     }
 
     if (req.method === 'POST' && urlPath === '/api/monitor/trace') {
@@ -3207,6 +3364,12 @@ function startServer(opts = {}) {
         if (data.type === 'monitor-cmd-ack') {
           if (!data.tabId && tabId) data.tabId = tabId;
           broadcastMonitorControlAck(data);
+          return;
+        }
+        if (data.type === 'find-spotted') {
+          if (!data.finderTabId && tabId) data.finderTabId = tabId;
+          if (!data.server && chan.srv) data.server = chan.srv;
+          handleMonitorFindSpotted(data);
           return;
         }
         if (data.type === 'squad-cmd-trace') {

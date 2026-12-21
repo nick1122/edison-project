@@ -509,6 +509,43 @@
                                 <Button Content="⚙ 完整內建 AUTO 設置" Style="{StaticResource PurpleBtn}" Padding="10,4" Margin="0,0,6,0" Click="OpenGroupAutoSettingsBtn_Click" ToolTip="一次設定並同步所有 WebL1 遊戲內建 AUTO 參數至已勾選帳號"/>
                                 <CheckBox x:Name="GhApplyNativeAutoCheck" Content="出發同步內建AUTO" Foreground="#C8E6FF" FontSize="11.5" VerticalAlignment="Center" Cursor="Hand" ToolTip="勾選後，按「群體出發掛機」時一併套用「完整內建 AUTO 設置」"/>
                             </WrapPanel>
+
+                            <!-- Row C: Group Find Player Tactical Dispatch -->
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,7,0,0">
+                                <TextBlock Text="🔎 全隊尋人：" FontSize="12" FontWeight="Bold" Foreground="#FB923C" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="目標ID/名稱" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="GfTargetBox" Style="{StaticResource DarkInput}" Width="146" Margin="0,0,8,0" ToolTip="輸入要尋找的角色名稱（支援部分比對）或數字物件/角色 ID"/>
+                                <TextBlock Text="地圖" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="GfMapBox" Style="{StaticResource DarkInput}" Width="56" Margin="0,0,6,0" ToolTip="目標地圖 ID (例如 4 或 125)"/>
+                                <TextBlock Text="X" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="GfXBox" Style="{StaticResource DarkInput}" Width="66" Margin="0,0,6,0" ToolTip="目標 X 座標（可與 Y 同時留空以地圖預設點開找）"/>
+                                <TextBlock Text="Y" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="GfYBox" Style="{StaticResource DarkInput}" Width="66" Margin="0,0,6,0" ToolTip="目標 Y 座標（可與 X 同時留空以地圖預設點開找）"/>
+                                <Button Content="⬇ 同掛機點" Style="{StaticResource DarkBtn}" Padding="7,4" Margin="0,0,5,0" Click="GfCopyGhBtn_Click" ToolTip="直接複製上方「群體掛機」地圖與座標"/>
+                                <Button Content="📍 帶入選中" Style="{StaticResource DarkBtn}" Padding="7,4" Margin="0,0,8,0" Click="GfPickCharBtn_Click" ToolTip="帶入目前選中（或第一位已勾選）角色的地圖與座標"/>
+                                <TextBlock Text="半徑" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="GfRadiusBox" Style="{StaticResource DarkInput}" Width="42" Text="24" Margin="0,0,8,0" ToolTip="抵達座標後螺旋搜尋半徑（格數 6~80）"/>
+                                <ComboBox x:Name="GfOnFoundCombo" Style="{StaticResource DarkCombo}" Width="136" SelectedIndex="0" Margin="0,0,8,0" ToolTip="任一隊員發現目標後要執行的動作">
+                                    <ComboBoxItem Content="📍 靠近並通報" Tag="notify-approach"/>
+                                    <ComboBoxItem Content="⚔ 發現即 PK 鎖定" Tag="pk"/>
+                                    <ComboBoxItem Content="🧲 持續追蹤咬住" Tag="follow"/>
+                                    <ComboBoxItem Content="🔔 原地通報停手" Tag="stop"/>
+                                </ComboBox>
+                                <CheckBox x:Name="GfRandTpCheck" Content="隨機瞬移" Foreground="#FFD59A" FontSize="11.5" VerticalAlignment="Center" Cursor="Hand" Margin="0,0,8,0" ToolTip="搜尋一輪仍未找到目標時，使用瞬移捲／瞬移魔法換點續找"/>
+                                <Button x:Name="GfStartBtn" Content="🔎 全隊出發尋人" Style="{StaticResource GoldBtn}" Padding="11,4" Margin="0,0,6,0" Click="GfStartBtn_Click"/>
+                                <Button Content="⏹ 停止尋人" Style="{StaticResource DangerBtn}" Padding="9,4" Click="GfStopBtn_Click" ToolTip="停止目標帳號正在執行的尋人任務"/>
+                            </WrapPanel>
+
+                            <!-- Live Find-Spotted Alert Banner -->
+                            <Border x:Name="GfSpottedBanner" Background="#32230E" BorderBrush="#F7C948" BorderThickness="1" CornerRadius="7" Padding="10,5" Margin="0,6,0,0" Visibility="Collapsed">
+                                <DockPanel LastChildFill="True">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                        <Button Content="📍 帶入尋獲座標" Style="{StaticResource GoldBtn}" Padding="8,3" Margin="0,0,5,0" Click="GfUseSpottedPosBtn_Click"/>
+                                        <Button Content="✕" Style="{StaticResource DarkBtn}" Padding="7,3" Click="GfHideSpottedBtn_Click"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="GfSpottedText" Text="🎯 尚未發現目標" Foreground="#FFEAA0" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                </DockPanel>
+                            </Border>
                         </StackPanel>
                     </Border>
 
@@ -1133,7 +1170,7 @@
             <DockPanel LastChildFill="False">
                 <TextBlock x:Name="ToastText" DockPanel.Dock="Left" Text="✅ 就緒 · 雙擊任一角色列可切換至對應 Chrome / Chromium 分頁，右鍵可執行單人遠端控制。"
                            FontSize="11.5" FontWeight="SemiBold" Foreground="#3EE0CF"/>
-                <TextBlock x:Name="FooterRightText" DockPanel.Dock="Right" Text="Edison Tactical Command Console v2.3"
+                <TextBlock x:Name="FooterRightText" DockPanel.Dock="Right" Text="Edison Tactical Command Console v2.4"
                            FontSize="11" Foreground="#60789B"/>
             </DockPanel>
         </Border>
