@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     private Dictionary<string, object?>? _savedGroupNativeAutoPatch;
     private FindSpottedEvent? _latestFindSpotted;
     private long _lastFindSpottedAtShown;
+    private int _findSightingCount;
     private string _ghPresetSig = "";
     private bool _updatingHeaderCheck;
 
@@ -425,6 +426,7 @@ public partial class MainWindow : Window
 
         if (snap.FindSightings != null && snap.FindSightings.Count > 0)
         {
+            _findSightingCount = snap.FindSightings.Count;
             var top = snap.FindSightings[0];
             if (top.At > _lastFindSpottedAtShown && (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - top.At) < 1_800_000)
                 HandleFindSpottedUi(top, isLive: false);
@@ -1005,6 +1007,22 @@ public partial class MainWindow : Window
         if (vm != null) FillGroupHuntFromChar(vm.Raw);
     }
 
+    private void RowPickPosForGf_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow();
+        if (vm?.Raw == null || !vm.Raw.MapId.HasValue)
+        {
+            ShowToast("⚠ 該角色目前尚無有效的地圖座標", 3.5);
+            return;
+        }
+        var c = vm.Raw;
+        if (GfPresetCombo != null && GfPresetCombo.Items.Count > 0) GfPresetCombo.SelectedIndex = 0;
+        GfMapBox.Text = c.MapId.Value.ToString();
+        GfXBox.Text = c.X.HasValue ? c.X.Value.ToString() : "";
+        GfYBox.Text = c.Y.HasValue ? c.Y.Value.ToString() : "";
+        ShowToast($"🔎 已帶入「{c.CharName}」位置至尋人欄：地圖 {c.MapId.Value}" + (c.X.HasValue && c.Y.HasValue ? $" ({c.X.Value},{c.Y.Value})" : ""), 3.5);
+    }
+
     private void GhPickCharBtn_Click(object sender, RoutedEventArgs e)
     {
         var sel = GetSelectedRow();
@@ -1080,9 +1098,15 @@ public partial class MainWindow : Window
             });
         }
 
+        var prevGfKey = (GfPresetCombo?.SelectedItem as GroupHuntPresetOption)?.Key ?? "manual";
         GhPresetCombo.ItemsSource = opts;
         var match = opts.FirstOrDefault(o => o.Key == prevKey) ?? opts[0];
         GhPresetCombo.SelectedItem = match;
+        if (GfPresetCombo != null)
+        {
+            GfPresetCombo.ItemsSource = opts;
+            GfPresetCombo.SelectedItem = opts.FirstOrDefault(o => o.Key == prevGfKey) ?? opts[0];
+        }
     }
 
     private void GhPresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1708,25 +1732,47 @@ public partial class MainWindow : Window
     private void HandleFindSpottedUi(FindSpottedEvent ev, bool isLive)
     {
         _latestFindSpotted = ev;
+        if (isLive) _findSightingCount = Math.Min(99, _findSightingCount + 1);
         if (ev.At > _lastFindSpottedAtShown) _lastFindSpottedAtShown = ev.At;
         var who = string.IsNullOrWhiteSpace(ev.FinderName) ? ev.FinderTabId : ev.FinderName;
         var tName = !string.IsNullOrWhiteSpace(ev.TargetName) ? ev.TargetName : (!string.IsNullOrWhiteSpace(ev.RawName) ? ev.RawName : ev.TargetQuery);
         var idSeg = ev.TargetId > 0 ? $" (ID:{ev.TargetId})" : "";
         var clanSeg = !string.IsNullOrWhiteSpace(ev.Clan) ? $" [{ev.Clan}]" : "";
+        var hpSeg = ev.HpPct.HasValue ? $" · HP {ev.HpPct.Value}%" : "";
+        var distSeg = ev.Dist.HasValue ? $" · 距{ev.Dist.Value}格" : "";
+        var secSeg = !string.IsNullOrWhiteSpace(ev.SectorLabel) ? $" [{ev.SectorLabel}]" : "";
         var posSeg = $"地圖 {(ev.MapId?.ToString() ?? "?")}" + (ev.X.HasValue && ev.Y.HasValue ? $" ({ev.X.Value},{ev.Y.Value})" : "");
         var flags = (ev.Safe ? " [安全區]" : "") + (ev.Dead ? " [死亡]" : "");
+        var cntSeg = _findSightingCount > 1 ? $" · 共{_findSightingCount}筆目擊" : "";
         var tmStr = ev.At > 0
             ? DateTimeOffset.FromUnixTimeMilliseconds(ev.At).ToLocalTime().ToString("HH:mm:ss")
             : DateTime.Now.ToString("HH:mm:ss");
         if (GfSpottedText != null)
-            GfSpottedText.Text = $"🎯 尋獲「{tName}」{idSeg}{clanSeg} — 由「{who}」於 {posSeg}{flags} · {tmStr}";
+            GfSpottedText.Text = $"🎯 尋獲「{tName}」{idSeg}{clanSeg}{hpSeg} — 由「{who}」{secSeg} 於 {posSeg}{distSeg}{flags} · {tmStr}{cntSeg}";
         if (GfSpottedBanner != null)
             GfSpottedBanner.Visibility = Visibility.Visible;
         if (isLive)
         {
-            ShowToast($"🎯 [{who}] 於 {posSeg} 找到「{tName}」{idSeg}！全隊自動集結中", 6.5);
-            AddAlertEvent("ok", "尋人發現", who, $"於 {posSeg} 發現「{tName}」{idSeg}{flags}");
+            ShowToast($"🎯 [{who}] 於 {posSeg} 找到「{tName}」{idSeg}{hpSeg}！全隊自動集結中", 6.5);
+            AddAlertEvent("ok", "尋人發現", who, $"於 {posSeg} 發現「{tName}」{idSeg}{hpSeg}{flags}");
             MaybePlayAlertSound("pk", $"find:{ev.MissionId}:{ev.TargetId}");
+        }
+    }
+
+    private void GfPresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        if (GfPresetCombo.SelectedItem is not GroupHuntPresetOption opt || opt.Kind == "manual") return;
+        if (opt.MapId.HasValue) GfMapBox.Text = opt.MapId.Value.ToString();
+        if (opt.ToiFloor > 0)
+        {
+            GfXBox.Text = "";
+            GfYBox.Text = "";
+        }
+        else
+        {
+            GfXBox.Text = opt.X.HasValue ? opt.X.Value.ToString() : "";
+            GfYBox.Text = opt.Y.HasValue ? opt.Y.Value.ToString() : "";
         }
     }
 
@@ -1738,6 +1784,8 @@ public partial class MainWindow : Window
             ShowToast("⚠ 上方「群體掛機」尚未填寫地圖 ID", 3.5);
             return;
         }
+        if (GfPresetCombo != null && GhPresetCombo.SelectedItem != null)
+            GfPresetCombo.SelectedItem = GhPresetCombo.SelectedItem;
         GfMapBox.Text = m;
         GfXBox.Text = (GhXBox.Text ?? "").Trim();
         GfYBox.Text = (GhYBox.Text ?? "").Trim();
@@ -1754,15 +1802,64 @@ public partial class MainWindow : Window
             ShowToast("⚠ 目前沒有可讀取座標的在線角色", 3.5);
             return;
         }
+        if (GfPresetCombo != null && GfPresetCombo.Items.Count > 0) GfPresetCombo.SelectedIndex = 0;
         GfMapBox.Text = src.MapId.Value.ToString();
         GfXBox.Text = src.X.HasValue ? src.X.Value.ToString() : "";
         GfYBox.Text = src.Y.HasValue ? src.Y.Value.ToString() : "";
         ShowToast($"📍 已帶入「{src.CharName}」位置至尋人欄：地圖 {src.MapId.Value}" + (src.X.HasValue && src.Y.HasValue ? $" ({src.X.Value},{src.Y.Value})" : ""), 3.5);
     }
 
+    private async void GfPkSpottedBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        if (_latestFindSpotted == null || !_latestFindSpotted.MapId.HasValue)
+        {
+            ShowToast("⚠ 尚未收到有效的尋獲目標座標", 3.5);
+            return;
+        }
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel)) return;
+        var q = _latestFindSpotted.TargetId > 0
+            ? _latestFindSpotted.TargetId.ToString()
+            : (!string.IsNullOrWhiteSpace(_latestFindSpotted.TargetName) ? _latestFindSpotted.TargetName : _latestFindSpotted.TargetQuery);
+        if (string.IsNullOrWhiteSpace(q))
+        {
+            ShowToast("⚠ 尋獲紀錄缺少目標資訊", 3.5);
+            return;
+        }
+        var mp = _latestFindSpotted.MapId.Value;
+        var timeoutSecs = int.TryParse((GfTimeoutBox?.Text ?? "").Trim(), out var tv) ? Math.Clamp(tv, 30, 600) : 180;
+        var payload = new Dictionary<string, object?>
+        {
+            ["targetQuery"] = q,
+            ["exactMatch"] = true,
+            ["mapId"] = mp,
+            ["x"] = _latestFindSpotted.X,
+            ["y"] = _latestFindSpotted.Y,
+            ["toiFloor"] = (mp >= 101 && mp <= 200) ? (mp - 100) : 0,
+            ["searchRadius"] = 20,
+            ["timeoutSecs"] = timeoutSecs,
+            ["onFound"] = "pk",
+            ["useRandomTp"] = false
+        };
+        var lbl = $"{(!string.IsNullOrWhiteSpace(_latestFindSpotted.TargetName) ? _latestFindSpotted.TargetName : q)} @ 圖{mp}" +
+                  (_latestFindSpotted.X.HasValue && _latestFindSpotted.Y.HasValue ? $" ({_latestFindSpotted.X.Value},{_latestFindSpotted.Y.Value})" : "");
+        ShowToast($"⚔ 正在派發【{scopeLabel}】全速集結 PK「{lbl}」...", 4.5);
+        var res = await SendServerControlAsync("group-find", targets, skipPk: false, staggerMs: 250, payload: payload);
+        var rErr = FormatRemoteErrorsSuffix(res);
+        if (res == null || !res.Ok)
+            ShowToast($"⚠ 一鍵集結 PK 失敗：{res?.Error ?? "本機服務未連線"}{rErr}", 5);
+        else if (res.DispatchedCount > 0)
+        {
+            ShowToast($"⚔ 一鍵集結 PK [{scopeLabel} → {lbl}]：已派發 {res.DispatchedCount} 隻{rErr}", 5.5);
+            AddAlertEvent("danger", "集結 PK", scopeLabel, $"集結前往 {lbl}（派發 {res.DispatchedCount} 隻）");
+        }
+        else
+            ShowToast($"⚠ [{scopeLabel}] 沒有可遙控的目標分頁{rErr}", 5);
+    }, "一鍵集結PK");
+
     private void GfUseSpottedPosBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_latestFindSpotted == null) return;
+        if (GfPresetCombo != null && GfPresetCombo.Items.Count > 0) GfPresetCombo.SelectedIndex = 0;
         if (_latestFindSpotted.MapId.HasValue) GfMapBox.Text = _latestFindSpotted.MapId.Value.ToString();
         if (_latestFindSpotted.X.HasValue) GfXBox.Text = _latestFindSpotted.X.Value.ToString();
         if (_latestFindSpotted.Y.HasValue) GfYBox.Text = _latestFindSpotted.Y.Value.ToString();
@@ -1783,7 +1880,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(targetQuery))
         {
             GfTargetBox.Focus();
-            ShowToast("⚠ 請先輸入要尋找的「角色名稱或帳號數字 ID」", 4.5);
+            ShowToast("⚠ 請先輸入要尋找的「角色名稱、數字 ID、逗號多目標或 clan:血盟」", 4.5);
             return;
         }
         var rawMap = (GfMapBox.Text ?? "").Trim();
@@ -1793,7 +1890,7 @@ public partial class MainWindow : Window
         if (!mapId.HasValue)
         {
             GfMapBox.Focus();
-            ShowToast("⚠ 請先輸入要前往搜尋的「地圖 ID」（可按「⬇ 同掛機點」或「📍 帶入選中」）", 4.5);
+            ShowToast("⚠ 請先選擇快選地點或輸入「地圖 ID」（可按「⬇ 同掛機」或「📍 帶入選中」）", 4.5);
             return;
         }
         if ((rawX.Length > 0 && rawY.Length == 0) || (rawX.Length == 0 && rawY.Length > 0))
@@ -1805,29 +1902,42 @@ public partial class MainWindow : Window
         int? y = int.TryParse(rawY, out var yv) && yv > 0 ? yv : null;
 
         int teleportId = 0, toiFloor = 0;
-        if (GhPresetCombo.SelectedItem is GroupHuntPresetOption opt && opt.Kind == "teleport" && opt.MapId == mapId)
+        var spotName = "";
+        var chosenOpt = (GfPresetCombo?.SelectedItem as GroupHuntPresetOption is { Kind: not "manual" } gfo)
+            ? gfo
+            : (GhPresetCombo.SelectedItem as GroupHuntPresetOption);
+        if (chosenOpt != null && chosenOpt.Kind != "manual" && chosenOpt.MapId == mapId)
         {
-            teleportId = opt.TeleportId;
-            toiFloor = opt.ToiFloor;
+            spotName = chosenOpt.SpotName;
+            if (chosenOpt.Kind == "teleport")
+            {
+                teleportId = chosenOpt.TeleportId;
+                toiFloor = chosenOpt.ToiFloor;
+            }
         }
         if (toiFloor <= 0 && mapId.Value >= 101 && mapId.Value <= 200) toiFloor = mapId.Value - 100;
 
-        var searchRadius = int.TryParse((GfRadiusBox.Text ?? "").Trim(), out var rv) ? Math.Clamp(rv, 6, 80) : 24;
+        var searchRadius = int.TryParse((GfRadiusBox.Text ?? "").Trim(), out var rv) ? Math.Clamp(rv, 6, 60) : 24;
+        var timeoutSecs = int.TryParse((GfTimeoutBox?.Text ?? "").Trim(), out var tv) ? Math.Clamp(tv, 30, 600) : 180;
+        var exactMatch = GfExactCheck?.IsChecked == true;
         var onFound = (GfOnFoundCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "notify-approach";
         var useRandomTp = GfRandTpCheck?.IsChecked == true;
         var staggerMs = int.TryParse((GhStaggerBox.Text ?? "").Trim(), out var sv) ? Math.Clamp(sv, 0, 5000) : 450;
 
-        var destDesc = $"地圖 {mapId.Value}" + (x.HasValue && y.HasValue ? $" ({x.Value},{y.Value})" : "");
-        ShowToast($"🔎 正在派發【{scopeLabel}】前往 {destDesc} 尋找「{targetQuery}」...");
+        var destDesc = (string.IsNullOrWhiteSpace(spotName) ? $"地圖 {mapId.Value}" : spotName) + (x.HasValue && y.HasValue ? $" ({x.Value},{y.Value})" : "");
+        ShowToast($"🔎 正在派發【{scopeLabel}】分區前往 {destDesc} 尋找「{targetQuery}」...");
         var payload = new Dictionary<string, object?>
         {
             ["targetQuery"] = targetQuery,
+            ["exactMatch"] = exactMatch,
             ["mapId"] = mapId,
             ["x"] = x,
             ["y"] = y,
             ["teleportId"] = teleportId,
             ["toiFloor"] = toiFloor,
+            ["spotName"] = spotName,
             ["searchRadius"] = searchRadius,
+            ["timeoutSecs"] = timeoutSecs,
             ["onFound"] = onFound,
             ["useRandomTp"] = useRandomTp
         };
@@ -1838,9 +1948,9 @@ public partial class MainWindow : Window
         else if (res.DispatchedCount > 0)
         {
             var fbTxt = res.FallbackCount > 0 ? $" · 舊版未援 {res.FallbackCount} 隻" : "";
-            var summary = $"🔎 全隊尋人 [{scopeLabel} → {targetQuery} @ {destDesc}]：已派發 {res.DispatchedCount} 隻{fbTxt}{rErr}";
+            var summary = $"🔎 全隊尋人 [{scopeLabel} → {targetQuery} @ {destDesc}]：已派發 {res.DispatchedCount} 隻分區搜尋{fbTxt}{rErr}";
             ShowToast(summary, 5.5);
-            AddAlertEvent("info", "全隊尋人", scopeLabel, $"前往 {destDesc} 尋找「{targetQuery}」（派發 {res.DispatchedCount} 隻）");
+            AddAlertEvent("info", "全隊尋人", scopeLabel, $"分區前往 {destDesc} 尋找「{targetQuery}」（派發 {res.DispatchedCount} 隻）");
         }
         else
             ShowToast($"⚠ [{scopeLabel}] 沒有可遙控的目標分頁（請先升級腳本版本）{rErr}", 5);

@@ -428,26 +428,33 @@
     </div>
     <div class="gf-box">
       <span class="deck-title" style="color:var(--orange)">🔎 全隊前往尋人</span>
-      <label class="gh-field">目標ID/角色 <input class="inp" id="gf-target" type="text" placeholder="輸入角色名稱或數字ID" style="width:155px;text-align:left"></label>
-      <label class="gh-field">地圖 <input class="inp" id="gf-map" type="number" min="0" max="99999" placeholder="ID" style="width:68px"></label>
-      <label class="gh-field">X <input class="inp" id="gf-x" type="number" min="0" max="65535" placeholder="座標X" style="width:74px"></label>
-      <label class="gh-field">Y <input class="inp" id="gf-y" type="number" min="0" max="65535" placeholder="座標Y" style="width:74px"></label>
+      <select class="sel" id="gf-preset" style="min-width:190px;max-width:240px" aria-label="尋人快選地點">
+        <option value="manual">📍 手動指定地圖＋座標</option>
+      </select>
+      <label class="gh-field">目標 <input class="inp" id="gf-target" type="text" list="gf-target-history" placeholder="名稱 / ID / 逗號多目標 / clan:血盟" style="width:195px;text-align:left" title="支援：角色名稱、數字ID、逗號分隔多目標(A,B,123)、或 clan:血盟名"></label>
+      <datalist id="gf-target-history"></datalist>
+      <label class="gh-field" style="cursor:pointer" title="勾選後僅比對完全相同的角色名稱、數字 ID 或血盟名稱"><input type="checkbox" id="gf-exact" style="width:15px;height:15px;accent-color:var(--orange)"> 精準</label>
+      <label class="gh-field">地圖 <input class="inp" id="gf-map" type="number" min="0" max="99999" placeholder="ID" style="width:66px"></label>
+      <label class="gh-field">X <input class="inp" id="gf-x" type="number" min="0" max="65535" placeholder="座標X" style="width:72px"></label>
+      <label class="gh-field">Y <input class="inp" id="gf-y" type="number" min="0" max="65535" placeholder="座標Y" style="width:72px"></label>
       <button class="btn sm" id="btn-gf-copy-gh" type="button" title="直接複製上方「群體掛機」所選地圖與座標">⬇ 同掛機點</button>
       <button class="btn sm" id="btn-gf-pick-char" type="button" title="帶入第一個已勾選（或第一個顯示）角色的目前地圖與座標">📍 帶入角色位置</button>
-      <label class="gh-field" title="抵達目標座標後，以此座標為中心螺旋展開搜尋的半徑格數 (6~80)">搜尋半徑 <input class="inp" id="gf-radius" type="number" min="6" max="80" value="24" style="width:54px"></label>
+      <label class="gh-field" title="抵達目標座標後，全隊自動依人數分區扇形展開搜尋的半徑格數 (6~60)">半徑 <input class="inp" id="gf-radius" type="number" min="6" max="60" value="24" style="width:52px"></label>
+      <label class="gh-field" title="若仍未找到目標，自動結束尋人任務的逾時秒數 (30~600)">逾時 <input class="inp" id="gf-timeout" type="number" min="30" max="600" value="180" style="width:56px">秒</label>
       <select class="sel" id="gf-onfound" style="min-width:132px;max-width:160px" aria-label="找到目標後動作">
         <option value="notify-approach">📍 靠近並通報</option>
         <option value="pk">⚔ 發現即 PK 鎖定</option>
         <option value="follow">🧲 持續追蹤咬住</option>
         <option value="stop">🔔 原地通報停手</option>
       </select>
-      <label class="gh-field" style="cursor:pointer" title="該範圍搜索一輪未見目標時，使用瞬移捲／瞬移魔法隨機換點續找"><input type="checkbox" id="gf-randtp" style="width:15px;height:15px;accent-color:var(--orange)"> 隨機瞬移搜尋</label>
+      <label class="gh-field" style="cursor:pointer" title="該範圍搜索一輪未見目標時，使用瞬移捲／瞬移魔法隨機換點續找"><input type="checkbox" id="gf-randtp" style="width:15px;height:15px;accent-color:var(--orange)"> 隨機瞬移</label>
       <button class="btn gold" id="btn-gf-start" type="button">🔎 全隊出發尋人</button>
       <button class="btn danger" id="btn-gf-stop" type="button" title="停止目標帳號正在進行的尋人任務">⏹ 停止尋人</button>
     </div>
     <div class="gf-spotted" id="gf-spotted-bar">
       <span id="gf-spotted-txt">🎯 尚未發現目標</span>
       <div style="display:flex;gap:6px;align-items:center">
+        <button class="btn sm danger" id="btn-gf-pk-spotted" type="button" title="立即派發目前選定帳號直奔最新目擊座標並直接 PK 鎖定此目標">⚔ 一鍵集結 PK</button>
         <button class="btn sm gold" id="btn-gf-use-spotted" type="button" title="將最新尋獲座標帶入上方尋人座標欄">📍 帶入此座標</button>
         <button class="btn sm" id="btn-gf-hide-spotted" type="button" title="收合此通報條">✕</button>
       </div>
@@ -759,6 +766,30 @@
   let groupAutoPresets = [];
   let latestSpotted = null;
   let lastSpottedAtShown = 0;
+  let findSightingCount = 0;
+  let gfHistory = [];
+  try {
+    const savedHist = JSON.parse(localStorage.getItem('edison_webmon_gf_hist') || '[]');
+    if (Array.isArray(savedHist)) gfHistory = savedHist.filter(x => typeof x === 'string' && x.trim()).slice(0, 12);
+  } catch (_) {}
+  function renderGfHistory() {
+    const dl = $('gf-target-history');
+    if (!dl) return;
+    dl.replaceChildren();
+    for (const item of gfHistory) {
+      const o = document.createElement('option');
+      o.value = item;
+      dl.appendChild(o);
+    }
+  }
+  function pushGfHistory(q) {
+    const v = String(q || '').trim();
+    if (!v) return;
+    gfHistory = [v, ...gfHistory.filter(x => x !== v)].slice(0, 12);
+    try { localStorage.setItem('edison_webmon_gf_hist', JSON.stringify(gfHistory)); } catch (_) {}
+    renderGfHistory();
+  }
+  renderGfHistory();
   let naTemplateRaw = { charName: '', rawSkills: null, rawBuffs: null, rawLists: null };
   const NA_BUILTIN_PRESETS = [
     {
@@ -862,8 +893,7 @@
     const t = selectedGroup === 'all' ? 'all' : grp.map(c => c.tabId);
     return { ok: true, targets: t, chars: grp, isChecked: false, label: (selectedGroup === 'all' ? '全體 ' : '目前頻道 ') + grp.length + ' 隻' };
   }
-  function syncGroupHuntPresets() {
-    const sel = $('gh-preset');
+  function populateLocationPresetSelect(sel) {
     if (!sel) return;
     const bmSig = huntBookmarks.map(b => b.name + '@' + b.map + ',' + b.x + ',' + b.y).join('|');
     const tpSig = huntTeleports.map(t => t.id + ':' + t.map + ':' + (t.name || '')).join('|');
@@ -916,6 +946,10 @@
     }
     if ([...sel.options].some(o => o.value === prevVal)) sel.value = prevVal;
     else sel.value = 'manual';
+  }
+  function syncGroupHuntPresets() {
+    populateLocationPresetSelect($('gh-preset'));
+    populateLocationPresetSelect($('gf-preset'));
   }
   function fillGhFromChar(c) {
     if (!c || c.mapId == null) return showToast('⚠ 該角色目前尚無有效的地圖座標', 'warn');
@@ -1182,10 +1216,11 @@
     const bSkip = mkAct('path-hunt-skip-rest', '⏩ 跳休', 'gold'); bSkip.style.display = 'none';
     const bResetH = mkAct('path-hunt-reset-hits', '↺ 重置打飛', 'gold'); bResetH.style.display = 'none';
     const bPickPos = mkAct('pick-pos', '📍 取座標');
+    const bPickGf = mkAct('pick-gf-pos', '🔎 尋點');
     const bTown = mkAct('town-recall', '🏠 回城');
     const bDuty = mkAct('squad-duty', '🔧 執勤');
     const bReload = mkAct('reload', '🔄 F5');
-    acts.append(bGAuto, bEAuto, bPath, bSkip, bResetH, bPickPos, bTown, bDuty, bReload);
+    acts.append(bGAuto, bEAuto, bPath, bSkip, bResetH, bPickPos, bPickGf, bTown, bDuty, bReload);
 
     el.append(r1, bars, meta1, meta2, blockerEl, acts);
     return {
@@ -1475,13 +1510,17 @@
     const tName = String(s.targetName || s.rawName || s.targetQuery || '目標');
     const idSeg = num(s.targetId) > 0 ? (' (ID:' + num(s.targetId) + ')') : '';
     const clanSeg = s.clan ? (' [' + s.clan + ']') : '';
+    const hpSeg = s.hpPct != null ? (' · HP ' + num(s.hpPct) + '%') : '';
+    const distSeg = s.dist != null ? (' · 距' + num(s.dist) + '格') : '';
+    const secSeg = s.sectorLabel ? (' [' + s.sectorLabel + ']') : '';
     const posSeg = '地圖 ' + (s.mapId != null ? num(s.mapId) : '?') + (s.x != null && s.y != null ? (' (' + num(s.x) + ',' + num(s.y) + ')') : '');
     const flags = (s.safe ? ' [安全區]' : '') + (s.dead ? ' [死亡]' : '');
+    const cntSeg = findSightingCount > 1 ? (' · 共' + findSightingCount + '筆目擊') : '';
     const tmStr = num(s.at) > 0 ? new Date(num(s.at)).toTimeString().slice(0, 8) : new Date().toTimeString().slice(0, 8);
-    setText(txt, '🎯 尋獲「' + tName + '」' + idSeg + clanSeg + ' — 由「' + who + '」於 ' + posSeg + flags + ' · ' + tmStr);
+    setText(txt, '🎯 尋獲「' + tName + '」' + idSeg + clanSeg + hpSeg + ' — 由「' + who + '」' + secSeg + ' 於 ' + posSeg + distSeg + flags + ' · ' + tmStr + cntSeg);
     if (bar) bar.classList.add('show');
     if (isLive) {
-      showToast('🎯 [' + who + '] 於 ' + posSeg + ' 發現「' + tName + '」' + idSeg + '！其餘隊員自動集結中', 'warn', 6500);
+      showToast('🎯 [' + who + '] 於 ' + posSeg + ' 發現「' + tName + '」' + idSeg + hpSeg + '！全隊自動集結中', 'warn', 6500);
     }
   }
 
@@ -1493,6 +1532,7 @@
     if (Array.isArray(snap.huntTeleports)) huntTeleports = snap.huntTeleports.slice();
     if (Array.isArray(snap.groupAutoPresets)) groupAutoPresets = snap.groupAutoPresets.slice();
     if (Array.isArray(snap.findSightings) && snap.findSightings.length) {
+      findSightingCount = snap.findSightings.length;
       const top = snap.findSightings[0];
       const topAt = num(top?.at);
       if (topAt > lastSpottedAtShown && (Date.now() - topAt) < 1800000) {
@@ -1612,6 +1652,7 @@
         return;
       }
       if (d.type === 'find-spotted') {
+        findSightingCount = Math.min(99, findSightingCount + 1);
         lastSpottedAtShown = Math.max(lastSpottedAtShown, num(d.at, Date.now()));
         renderSpottedBanner(d, true);
         return;
@@ -1820,9 +1861,25 @@
   };
 
   // Group Find Player Controls
+  $('gf-preset').onchange = () => {
+    const v = $('gf-preset').value || 'manual';
+    if (v.startsWith('bm:')) {
+      const b = huntBookmarks[Number(v.slice(3))];
+      if (b) { $('gf-map').value = String(b.map); $('gf-x').value = String(b.x); $('gf-y').value = String(b.y); }
+    } else if (v.startsWith('tp:')) {
+      const id = Number(v.slice(3));
+      const t = huntTeleports.find(x => num(x.id) === id);
+      if (t) {
+        $('gf-map').value = String(t.map);
+        if (num(t.toiFloor) > 0) { $('gf-x').value = ''; $('gf-y').value = ''; }
+        else { $('gf-x').value = t.x != null ? String(t.x) : ''; $('gf-y').value = t.y != null ? String(t.y) : ''; }
+      }
+    }
+  };
   $('btn-gf-copy-gh').onclick = () => {
     const m = $('gh-map').value.trim();
     if (m === '') return showToast('⚠ 上方「群體掛機」尚未填寫地圖 ID', 'warn');
+    if ($('gf-preset') && $('gh-preset')) $('gf-preset').value = $('gh-preset').value || 'manual';
     $('gf-map').value = m;
     $('gf-x').value = $('gh-x').value.trim();
     $('gf-y').value = $('gh-y').value.trim();
@@ -1832,13 +1889,40 @@
     const checked = getCheckedLiveChars();
     const src = checked.find(c => c.mapId != null) || getFilteredChars().find(c => c.mapId != null);
     if (!src) return showToast('⚠ 目前沒有可讀取座標的在線角色', 'warn');
+    if ($('gf-preset')) $('gf-preset').value = 'manual';
     $('gf-map').value = String(num(src.mapId));
     $('gf-x').value = src.x != null ? String(num(src.x)) : '';
     $('gf-y').value = src.y != null ? String(num(src.y)) : '';
     showToast('📍 已帶入「' + cleanCharName(src.charName) + '」位置至尋人欄：地圖 ' + src.mapId + (src.x != null && src.y != null ? (' (' + src.x + ',' + src.y + ')') : ''));
   };
+  $('btn-gf-pk-spotted').onclick = async () => {
+    if (!latestSpotted || latestSpotted.mapId == null) return showToast('⚠ 尚未收到有效的尋獲目標座標', 'warn');
+    const tgt = resolveActionTargets();
+    if (!tgt.ok) return;
+    const q = latestSpotted.targetId > 0 ? String(latestSpotted.targetId) : String(latestSpotted.targetName || latestSpotted.targetQuery || '');
+    if (!q) return showToast('⚠ 尋獲紀錄缺少目標資訊', 'warn');
+    const mp = num(latestSpotted.mapId);
+    const sx = latestSpotted.x != null ? num(latestSpotted.x) : null;
+    const sy = latestSpotted.y != null ? num(latestSpotted.y) : null;
+    const payload = {
+      targetQuery: q,
+      exactMatch: true,
+      mapId: mp,
+      x: sx,
+      y: sy,
+      toiFloor: (mp >= 101 && mp <= 200) ? (mp - 100) : 0,
+      searchRadius: 20,
+      timeoutSecs: Math.max(30, Math.min(600, Math.round(Number($('gf-timeout')?.value) || 180))),
+      onFound: 'pk',
+      useRandomTp: false
+    };
+    const lbl = String(latestSpotted.targetName || q) + ' @ 圖' + mp + (sx != null && sy != null ? (' (' + sx + ',' + sy + ')') : '');
+    showToast('⚔ 正在派發【' + tgt.label + '】全速集結 PK「' + lbl + '」…', 'warn', 4500);
+    reportCtrlToast('一鍵集結 PK [' + tgt.label + ' → ' + lbl + ']', await sendControl('group-find', tgt.targets, payload, false, 250));
+  };
   $('btn-gf-use-spotted').onclick = () => {
     if (!latestSpotted) return;
+    if ($('gf-preset')) $('gf-preset').value = 'manual';
     if (latestSpotted.mapId != null) $('gf-map').value = String(num(latestSpotted.mapId));
     if (latestSpotted.x != null) $('gf-x').value = String(num(latestSpotted.x));
     if (latestSpotted.y != null) $('gf-y').value = String(num(latestSpotted.y));
@@ -1856,7 +1940,7 @@
     const targetQuery = ($('gf-target').value || '').trim();
     if (!targetQuery) {
       $('gf-target').focus();
-      return showToast('⚠ 請先輸入要尋找的「角色名稱或帳號數字 ID」', 'warn', 4200);
+      return showToast('⚠ 請先輸入要尋找的「角色名稱、數字 ID、逗號多目標或 clan:血盟」', 'warn', 4200);
     }
     const rawMap = $('gf-map').value.trim();
     const rawX = $('gf-x').value.trim();
@@ -1864,27 +1948,34 @@
     const mapId = rawMap !== '' && Number.isFinite(Number(rawMap)) ? Math.round(Number(rawMap)) : null;
     if (mapId == null) {
       $('gf-map').focus();
-      return showToast('⚠ 請先輸入要前往搜尋的「地圖 ID」（可按「⬇ 同掛機點」或「📍 帶入角色位置」）', 'warn', 4200);
+      return showToast('⚠ 請先選擇快選地點或輸入「地圖 ID」（可按「⬇ 同掛機點」或「📍 帶入角色位置」）', 'warn', 4200);
     }
     if ((rawX !== '' && rawY === '') || (rawX === '' && rawY !== '')) {
       return showToast('⚠ X 與 Y 座標需同時填寫（或同時留空代表傳送至該地圖預設點後展開搜尋）', 'warn', 4200);
     }
     const x = rawX !== '' && Number.isFinite(Number(rawX)) && Number(rawX) > 0 ? Math.round(Number(rawX)) : null;
     const y = rawY !== '' && Number.isFinite(Number(rawY)) && Number(rawY) > 0 ? Math.round(Number(rawY)) : null;
-    let teleportId = 0, toiFloor = 0;
-    const presetVal = $('gh-preset')?.value || 'manual';
-    if (presetVal.startsWith('tp:')) {
-      const tp = huntTeleports.find(item => num(item.id) === Number(presetVal.slice(3)));
-      if (tp && num(tp.map) === mapId) { teleportId = num(tp.id); toiFloor = num(tp.toiFloor); }
+    let teleportId = 0, toiFloor = 0, spotName = '';
+    const gfPresetVal = $('gf-preset')?.value || 'manual';
+    const srcPresetVal = gfPresetVal !== 'manual' ? gfPresetVal : ($('gh-preset')?.value || 'manual');
+    if (srcPresetVal.startsWith('bm:')) {
+      const b = huntBookmarks[Number(srcPresetVal.slice(3))];
+      if (b && num(b.map) === mapId) spotName = b.name || '';
+    } else if (srcPresetVal.startsWith('tp:')) {
+      const tp = huntTeleports.find(item => num(item.id) === Number(srcPresetVal.slice(3)));
+      if (tp && num(tp.map) === mapId) { teleportId = num(tp.id); toiFloor = num(tp.toiFloor); spotName = tp.name || ''; }
     }
     if (!toiFloor && mapId >= 101 && mapId <= 200) toiFloor = mapId - 100;
-    const searchRadius = Math.max(6, Math.min(80, Math.round(Number($('gf-radius').value) || 24)));
+    const searchRadius = Math.max(6, Math.min(60, Math.round(Number($('gf-radius').value) || 24)));
+    const timeoutSecs = Math.max(30, Math.min(600, Math.round(Number($('gf-timeout')?.value) || 180)));
+    const exactMatch = !!$('gf-exact')?.checked;
     const onFound = $('gf-onfound').value || 'notify-approach';
     const useRandomTp = !!$('gf-randtp').checked;
     const staggerMs = Math.max(0, Math.min(5000, Math.round(Number($('gh-stagger')?.value) || 450)));
-    const payload = { targetQuery, mapId, x, y, teleportId, toiFloor, searchRadius, onFound, useRandomTp };
-    const destDesc = '地圖 ' + mapId + (x != null && y != null ? (' (' + x + ',' + y + ')') : '');
-    showToast('🔎 正在派發【' + tgt.label + '】前往 ' + destDesc + ' 尋找「' + targetQuery + '」…');
+    pushGfHistory(targetQuery);
+    const payload = { targetQuery, exactMatch, mapId, x, y, teleportId, toiFloor, spotName, searchRadius, timeoutSecs, onFound, useRandomTp };
+    const destDesc = (spotName || ('地圖 ' + mapId)) + (x != null && y != null ? (' (' + x + ',' + y + ')') : '');
+    showToast('🔎 正在派發【' + tgt.label + '】分區前往 ' + destDesc + ' 尋找「' + targetQuery + '」…');
     reportCtrlToast('全隊尋人 [' + tgt.label + ' → ' + targetQuery + ' @ ' + destDesc + ']', await sendControl('group-find', tgt.targets, payload, false, staggerMs));
   };
   $('btn-gf-stop').onclick = async () => {
@@ -2241,6 +2332,17 @@
     if (act === 'pick-pos') {
       const ch = allChars.find(x => String(x.tabId) === String(tid));
       if (ch) fillGhFromChar(ch);
+      return;
+    }
+    if (act === 'pick-gf-pos') {
+      const ch = allChars.find(x => String(x.tabId) === String(tid));
+      if (ch && ch.mapId != null) {
+        if ($('gf-preset')) $('gf-preset').value = 'manual';
+        $('gf-map').value = String(num(ch.mapId));
+        $('gf-x').value = ch.x != null ? String(num(ch.x)) : '';
+        $('gf-y').value = ch.y != null ? String(num(ch.y)) : '';
+        showToast('🔎 已帶入「' + cleanCharName(ch.charName) + '」座標至尋人欄：地圖 ' + ch.mapId + (ch.x != null && ch.y != null ? (' (' + ch.x + ',' + ch.y + ')') : ''));
+      } else showToast('⚠ 該角色尚無有效座標', 'warn');
       return;
     }
     if (act === 'game-auto') reportCtrlToast('切換遊戲 AUTO', await sendControl('game-auto', [tid], { on: 'toggle' }));

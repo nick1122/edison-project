@@ -106,6 +106,9 @@ public sealed class FindSpottedEvent
     [JsonPropertyName("targetName")] public string TargetName { get; set; } = "";
     [JsonPropertyName("rawName")] public string RawName { get; set; } = "";
     [JsonPropertyName("clan")] public string Clan { get; set; } = "";
+    [JsonPropertyName("hpPct")] public int? HpPct { get; set; }
+    [JsonPropertyName("dist")] public int? Dist { get; set; }
+    [JsonPropertyName("sectorLabel")] public string SectorLabel { get; set; } = "";
     [JsonPropertyName("mapId")] public int? MapId { get; set; }
     [JsonPropertyName("x")] public int? X { get; set; }
     [JsonPropertyName("y")] public int? Y { get; set; }

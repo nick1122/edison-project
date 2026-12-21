@@ -961,6 +961,10 @@ function startServer(opts = {}) {
 
     let staggerIdx = 0;
     let cumDelayMs = 0;
+    const isGroupFind = action === 'group-find';
+    const sectorOffset = isGroupFind ? Math.max(0, Math.round(Number(reqBody?._sectorOffset) || 0)) : 0;
+    const sectorTotal = isGroupFind ? Math.max(eligibleTargets.length, Math.round(Number(reqBody?._sectorTotal) || eligibleTargets.length)) : 1;
+    let localSectorIdx = 0;
     for (const c of eligibleTargets) {
       let delayMs = 0;
       if (action === 'reload' && staggerMs > 0) {
@@ -982,20 +986,27 @@ function startServer(opts = {}) {
         delayMs = Math.min(capMs, cumDelayMs);
       }
       staggerIdx++;
+      const assignedSector = isGroupFind ? (sectorOffset + (localSectorIdx++)) : 0;
+      const cmdPayload = isGroupFind
+        ? { ...payload, sectorIndex: assignedSector, sectorTotal }
+        : payload;
       const cmd = {
         type: 'monitor-cmd',
         id: 'mc_' + (++monitorCmdSeq) + '_' + now,
         action,
         delayMs,
-        payload,
+        payload: cmdPayload,
         issuedAt: now
       };
       const wc = findSquadWsByTabId(c.tabId);
+      const dispRec = { tabId: c.tabId, charKey: c.charKey, charName: c.charName, via: wc ? 'ws' : 'http-queue', delayMs, cmdId: cmd.id };
+      if (isGroupFind) { dispRec.sectorIndex = assignedSector; dispRec.sectorTotal = sectorTotal; }
       if (wc && wsSendText(wc.socket, cmd)) {
-        dispatched.push({ tabId: c.tabId, charKey: c.charKey, charName: c.charName, via: 'ws', delayMs, cmdId: cmd.id });
+        dispatched.push(dispRec);
       } else {
+        dispRec.via = 'http-queue';
         enqueueMonitorCmd(c.tabId, cmd);
-        dispatched.push({ tabId: c.tabId, charKey: c.charKey, charName: c.charName, via: 'http-queue', delayMs, cmdId: cmd.id });
+        dispatched.push(dispRec);
       }
     }
 
@@ -1092,10 +1103,33 @@ function startServer(opts = {}) {
     const remoteErrors = [];
 
     if (isBulk) {
-      localRes = dispatchMonitorControlLocal(effBody, rawTargets);
+      let localBody = effBody;
+      const remoteSectors = new Map();
+      if (action === 'group-find' && !(Number(reqBody?._sectorTotal) > 0)) {
+        const localChars = (buildMonitorSnapshot(Date.now(), { localOnly: true }).characters || []);
+        const localEst = localChars.filter(c => !c.basicOnly && !!c.controlCapable && !c.stale).length;
+        let totalSectors = localEst;
+        const nodeEsts = [];
+        for (const ns of remoteNodeStates.values()) {
+          if (!ns.connected) continue;
+          const cnt = (ns.characters || []).filter(c => !c.basicOnly && !!c.controlCapable && !c.stale).length;
+          nodeEsts.push({ ns, cnt });
+          totalSectors += cnt;
+        }
+        totalSectors = Math.max(1, totalSectors);
+        localBody = { ...effBody, _sectorOffset: 0, _sectorTotal: totalSectors };
+        let off = localEst;
+        for (const item of nodeEsts) {
+          remoteSectors.set(item.ns.cfg.id, { _sectorOffset: off, _sectorTotal: totalSectors });
+          off += item.cnt;
+        }
+      }
+      localRes = dispatchMonitorControlLocal(localBody, rawTargets);
       for (const ns of remoteNodeStates.values()) {
-        if (ns.connected) remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, effBody, rawTargets) });
-        else remoteErrors.push({ nodeId: ns.cfg.id, label: ns.cfg.label, error: 'REMOTE_OFFLINE' });
+        if (ns.connected) {
+          const sec = remoteSectors.get(ns.cfg.id);
+          remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, sec ? { ...effBody, ...sec } : effBody, rawTargets) });
+        } else remoteErrors.push({ nodeId: ns.cfg.id, label: ns.cfg.label, error: 'REMOTE_OFFLINE' });
       }
     } else if (Array.isArray(rawTargets)) {
       const localList = [];
@@ -1113,13 +1147,41 @@ function startServer(opts = {}) {
         }
       }
       hasLocalTargets = localList.length > 0;
+      let localBody = effBody;
+      const remoteSectors = new Map();
+      if (action === 'group-find' && !(Number(reqBody?._sectorTotal) > 0)) {
+        const localSet = new Set(localList);
+        const localChars = (buildMonitorSnapshot(Date.now(), { localOnly: true }).characters || []);
+        const localEst = localList.length
+          ? localChars.filter(c => (localSet.has(c.tabId) || localSet.has(c.charKey)) && !c.basicOnly && !!c.controlCapable && !c.stale).length
+          : 0;
+        let totalSectors = localEst;
+        const nodeEsts = [];
+        for (const [nid, tList] of byNode) {
+          const ns = remoteNodeStates.get(nid);
+          if (!ns || !ns.connected) continue;
+          const pfx = 'remote:' + nid + ':';
+          const want = new Set(tList.map(x => pfx + x));
+          const cnt = (ns.characters || []).filter(c => (want.has(c.tabId) || want.has(c.charKey)) && !c.basicOnly && !!c.controlCapable && !c.stale).length || tList.length;
+          nodeEsts.push({ nid, cnt });
+          totalSectors += cnt;
+        }
+        totalSectors = Math.max(1, totalSectors);
+        localBody = { ...effBody, _sectorOffset: 0, _sectorTotal: totalSectors };
+        let off = localEst;
+        for (const item of nodeEsts) {
+          remoteSectors.set(item.nid, { _sectorOffset: off, _sectorTotal: totalSectors });
+          off += item.cnt;
+        }
+      }
       localRes = localList.length
-        ? dispatchMonitorControlLocal(effBody, localList)
+        ? dispatchMonitorControlLocal(localBody, localList)
         : { ok: true, action, totalMatched: 0, dispatchedCount: 0, skippedPkCount: 0, fallbackCount: 0, dispatched: [], skippedPk: [], needsOsFallback: [] };
       for (const [nid, tList] of byNode) {
         const ns = remoteNodeStates.get(nid);
         if (ns && ns.connected) {
-          remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, effBody, tList) });
+          const sec = remoteSectors.get(nid);
+          remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, sec ? { ...effBody, ...sec } : effBody, tList) });
         } else {
           remoteErrors.push({ nodeId: nid, label: ns?.cfg?.label || nid, error: ns ? 'REMOTE_OFFLINE' : 'REMOTE_UNKNOWN' });
         }
@@ -1203,6 +1265,9 @@ function startServer(opts = {}) {
       targetName,
       rawName: String(raw.rawName || '').trim().slice(0, 64),
       clan: String(raw.clan || '').trim().slice(0, 48),
+      hpPct: (raw.hpPct != null && Number.isFinite(Number(raw.hpPct))) ? Math.max(0, Math.min(100, Math.round(Number(raw.hpPct)))) : null,
+      dist: (raw.dist != null && Number.isFinite(Number(raw.dist))) ? Math.max(0, Math.round(Number(raw.dist))) : null,
+      sectorLabel: String(raw.sectorLabel || '').trim().slice(0, 32),
       mapId,
       x,
       y,
@@ -1218,8 +1283,7 @@ function startServer(opts = {}) {
       prevTop.finderTabId === sighting.finderTabId &&
       prevTop.targetId === sighting.targetId &&
       prevTop.mapId === sighting.mapId &&
-      prevTop.x === sighting.x &&
-      prevTop.y === sighting.y &&
+      Math.max(Math.abs((prevTop.x ?? 0) - (sighting.x ?? 0)), Math.abs((prevTop.y ?? 0) - (sighting.y ?? 0))) < 2 &&
       Math.abs(now - (prevTop.at || 0)) < 1200;
 
     if (!isDup) {
@@ -1236,28 +1300,37 @@ function startServer(opts = {}) {
     let convergedCount = 0;
     if (missionId && mapId !== null && x !== null && y !== null) {
       const m = monitorFindMissions.get(missionId);
-      if (m && (now - (m.lastConvergeAt || 0)) >= 2500) {
-        const others = [...m.targets].filter(tid => tid && tid !== fullFinderTabId);
-        if (others.length) {
-          m.lastConvergeAt = now;
-          m.lastSpotted = sighting;
-          convergedCount = others.length;
-          Promise.resolve(dispatchMonitorControl({
-            action: 'group-find-converge',
-            targets: others,
-            skipPk: false,
-            staggerMs: 0,
-            humanStagger: false,
-            payload: {
-              missionId,
-              mapId,
-              x,
-              y,
-              targetId,
-              targetName,
-              finderName
-            }
-          })).catch(() => {});
+      if (m) {
+        const prevSpot = m.lastSpotted;
+        const movedDist = (prevSpot && prevSpot.mapId === mapId && prevSpot.x != null && prevSpot.y != null)
+          ? Math.max(Math.abs(x - prevSpot.x), Math.abs(y - prevSpot.y))
+          : 999;
+        const mapChanged = !prevSpot || prevSpot.mapId !== mapId;
+        const gapMs = now - (m.lastConvergeAt || 0);
+        const shouldConverge = !m.lastConvergeAt || mapChanged || (movedDist >= 6 && gapMs >= 1600) || gapMs >= 3500;
+        if (shouldConverge) {
+          const others = [...m.targets].filter(tid => tid && tid !== fullFinderTabId);
+          if (others.length) {
+            m.lastConvergeAt = now;
+            m.lastSpotted = sighting;
+            convergedCount = others.length;
+            Promise.resolve(dispatchMonitorControl({
+              action: 'group-find-converge',
+              targets: others,
+              skipPk: false,
+              staggerMs: 0,
+              humanStagger: false,
+              payload: {
+                missionId,
+                mapId,
+                x,
+                y,
+                targetId,
+                targetName,
+                finderName
+              }
+            })).catch(() => {});
+          }
         }
       }
     }
