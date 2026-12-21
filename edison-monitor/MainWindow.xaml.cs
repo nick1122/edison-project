@@ -2088,67 +2088,74 @@ public partial class MainWindow : Window
 
     private void OpenGroupAutoSettingsBtn_Click(object sender, RoutedEventArgs e)
     {
-        var checkedChars = GetCheckedLiveChars();
-        var targetList = checkedChars.Count > 0
-            ? checkedChars
-            : (OnlyCheckedToggle.IsChecked == true ? new List<CharacterTelemetry>() : _latestChars.ToList());
-        var scopeTxt = checkedChars.Count > 0
-            ? $"🎯 將套用至：已勾選 {checkedChars.Count} / {_latestChars.Count} 隻帳號"
-            : (OnlyCheckedToggle.IsChecked == true
-                ? $"🔒 僅勾選模式：尚未勾選帳號 (0 / {_latestChars.Count})"
-                : $"🌐 將套用至：全部 {_latestChars.Count} 隻帳號");
+        try
+        {
+            var checkedChars = GetCheckedLiveChars();
+            var targetList = checkedChars.Count > 0
+                ? checkedChars
+                : (OnlyCheckedToggle.IsChecked == true ? new List<CharacterTelemetry>() : _latestChars.ToList());
+            var scopeTxt = checkedChars.Count > 0
+                ? $"🎯 將套用至：已勾選 {checkedChars.Count} / {_latestChars.Count} 隻帳號"
+                : (OnlyCheckedToggle.IsChecked == true
+                    ? $"🔒 僅勾選模式：尚未勾選帳號 (0 / {_latestChars.Count})"
+                    : $"🌐 將套用至：全部 {_latestChars.Count} 隻帳號");
 
-        var dlg = new GroupAutoSettingsWindow(
-            scopeTxt,
-            _latestChars.ToList(),
-            _groupAutoPresets,
-            _savedGroupNativeAutoPatch,
-            async (patch, staggerMs, alsoStartGameAuto) =>
+            var dlg = new GroupAutoSettingsWindow(
+                scopeTxt,
+                _latestChars.ToList(),
+                _groupAutoPresets,
+                _savedGroupNativeAutoPatch,
+                async (patch, staggerMs, alsoStartGameAuto) =>
+                {
+                    _savedGroupNativeAutoPatch = patch;
+                    UpdateGhApplyNaUi();
+                    if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel))
+                        return "⚠ 已啟用「僅對勾選做動」，請先勾選至少 1 個帳號！";
+                    if (patch.TryGetValue("sections", out var secsObj) && secsObj is List<string> sList && sList.Count == 0)
+                        return "⚠ 請至少勾選 1 個要套用的設定分區！";
+
+                    var sendPayload = new Dictionary<string, object?>(patch) { ["startGameAuto"] = alsoStartGameAuto };
+                    var res = await SendServerControlAsync("native-auto-settings", targets, skipPk: false, staggerMs: staggerMs, payload: sendPayload);
+                    var rErr = FormatRemoteErrorsSuffix(res);
+                    if (res == null || !res.Ok)
+                    {
+                        var errMsg = $"⚠ [{scopeLabel}] 同步內建 AUTO 失敗：{res?.Error ?? "本機服務未連線"}{rErr}";
+                        ShowToast(errMsg, 5);
+                        return errMsg;
+                    }
+                    if (res.DispatchedCount <= 0)
+                    {
+                        var zMsg = $"⚠ [{scopeLabel}] 沒有已升級的可遙控分頁{rErr}";
+                        ShowToast(zMsg, 5);
+                        return zMsg;
+                    }
+                    var okMsg = $"⚙ [{scopeLabel}] 已派發完整內建 AUTO 設置" + (alsoStartGameAuto ? "並開啟遊戲 AUTO" : "") + $"（{res.DispatchedCount} 隻）" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版）" : "") + rErr;
+                    ShowToast(okMsg, 5.5);
+                    AddAlertEvent("info", "內建AUTO設置", scopeLabel, $"批次套用內建 AUTO{(alsoStartGameAuto ? "並開掛" : "")}（{res.DispatchedCount} 隻）");
+                    return okMsg;
+                },
+                SaveOrDeleteAutoPresetAsync,
+                targetList)
             {
-                _savedGroupNativeAutoPatch = patch;
+                Owner = this
+            };
+
+            if (dlg.ShowDialog() == true)
+            {
+                _savedGroupNativeAutoPatch = dlg.CurrentPatch;
                 UpdateGhApplyNaUi();
-                if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel))
-                    return "⚠ 已啟用「僅對勾選做動」，請先勾選至少 1 個帳號！";
-                if (patch.TryGetValue("sections", out var secsObj) && secsObj is List<string> sList && sList.Count == 0)
-                    return "⚠ 請至少勾選 1 個要套用的設定分區！";
-
-                var sendPayload = new Dictionary<string, object?>(patch) { ["startGameAuto"] = alsoStartGameAuto };
-                var res = await SendServerControlAsync("native-auto-settings", targets, skipPk: false, staggerMs: staggerMs, payload: sendPayload);
-                var rErr = FormatRemoteErrorsSuffix(res);
-                if (res == null || !res.Ok)
-                {
-                    var errMsg = $"⚠ [{scopeLabel}] 同步內建 AUTO 失敗：{res?.Error ?? "本機服務未連線"}{rErr}";
-                    ShowToast(errMsg, 5);
-                    return errMsg;
-                }
-                if (res.DispatchedCount <= 0)
-                {
-                    var zMsg = $"⚠ [{scopeLabel}] 沒有已升級的可遙控分頁{rErr}";
-                    ShowToast(zMsg, 5);
-                    return zMsg;
-                }
-                var okMsg = $"⚙ [{scopeLabel}] 已派發完整內建 AUTO 設置" + (alsoStartGameAuto ? "並開啟遊戲 AUTO" : "") + $"（{res.DispatchedCount} 隻）" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版）" : "") + rErr;
-                ShowToast(okMsg, 5.5);
-                AddAlertEvent("info", "內建AUTO設置", scopeLabel, $"批次套用內建 AUTO{(alsoStartGameAuto ? "並開掛" : "")}（{res.DispatchedCount} 隻）");
-                return okMsg;
-            },
-            SaveOrDeleteAutoPresetAsync,
-            targetList)
-        {
-            Owner = this
-        };
-
-        if (dlg.ShowDialog() == true)
-        {
-            _savedGroupNativeAutoPatch = dlg.CurrentPatch;
-            UpdateGhApplyNaUi();
-            _ = SaveOrDeleteAutoPresetAsync("set-active", "", _savedGroupNativeAutoPatch);
-            ShowToast("✓ 已儲存群體內建 AUTO 配置（桌面／網頁共享，勾選「出發同步內建AUTO」即可於出發時一併套用）", 4.5);
+                _ = SaveOrDeleteAutoPresetAsync("set-active", "", _savedGroupNativeAutoPatch);
+                ShowToast("✓ 已儲存群體內建 AUTO 配置（桌面／網頁共享，勾選「出發同步內建AUTO」即可於出發時一併套用）", 4.5);
+            }
+            else
+            {
+                _savedGroupNativeAutoPatch = dlg.CurrentPatch;
+                UpdateGhApplyNaUi();
+            }
         }
-        else
+        catch (Exception ex)
         {
-            _savedGroupNativeAutoPatch = dlg.CurrentPatch;
-            UpdateGhApplyNaUi();
+            ShowToast($"⚠ 開啟內建 AUTO 設置視窗失敗：{ex.Message}", 6);
         }
     }
 

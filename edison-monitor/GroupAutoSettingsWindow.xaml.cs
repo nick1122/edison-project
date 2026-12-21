@@ -40,6 +40,7 @@ public partial class GroupAutoSettingsWindow : Window
     private JsonElement? _rawLists;
     private bool _syncingMutex;
     private bool _isBusy;
+    private bool _uiReady;
 
     public Dictionary<string, object?> CurrentPatch { get; private set; }
 
@@ -53,6 +54,7 @@ public partial class GroupAutoSettingsWindow : Window
         List<CharacterTelemetry>? targetChars = null)
     {
         InitializeComponent();
+        _uiReady = true;
         ScopeText.Text = scopeText;
         _chars = chars;
         _targetChars = targetChars ?? chars;
@@ -164,29 +166,31 @@ public partial class GroupAutoSettingsWindow : Window
 
     private void UpdateSectionCardVisuals()
     {
-        if (CardHunt == null) return;
-        CardHunt.Opacity = SecHunt.IsChecked == true ? 1.0 : 0.45;
-        CardEscape.Opacity = SecEscape.IsChecked == true ? 1.0 : 0.45;
-        CardSupply.Opacity = SecSupply.IsChecked == true ? 1.0 : 0.45;
-        CardScroll.Opacity = SecScroll.IsChecked == true ? 1.0 : 0.45;
-        CardMagic.Opacity = SecMagic.IsChecked == true ? 1.0 : 0.45;
-        CardSummon.Opacity = SecSummon.IsChecked == true ? 1.0 : 0.45;
+        if (!_uiReady) return;
+        if (CardHunt != null && SecHunt != null) CardHunt.Opacity = SecHunt.IsChecked == true ? 1.0 : 0.45;
+        if (CardEscape != null && SecEscape != null) CardEscape.Opacity = SecEscape.IsChecked == true ? 1.0 : 0.45;
+        if (CardSupply != null && SecSupply != null) CardSupply.Opacity = SecSupply.IsChecked == true ? 1.0 : 0.45;
+        if (CardScroll != null && SecScroll != null) CardScroll.Opacity = SecScroll.IsChecked == true ? 1.0 : 0.45;
+        if (CardMagic != null && SecMagic != null) CardMagic.Opacity = SecMagic.IsChecked == true ? 1.0 : 0.45;
+        if (CardSummon != null && SecSummon != null) CardSummon.Opacity = SecSummon.IsChecked == true ? 1.0 : 0.45;
     }
 
     private void SecToggle_Changed(object sender, RoutedEventArgs e)
     {
+        if (!_uiReady) return;
         UpdateSectionCardVisuals();
         if (IsLoaded) UpdateValidationBanner();
     }
 
     private void AnyField_Changed(object sender, RoutedEventArgs e)
     {
+        if (!_uiReady) return;
         if (IsLoaded) UpdateValidationBanner();
     }
 
     private void PresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!IsLoaded) return;
+        if (!_uiReady || !IsLoaded) return;
         if (PresetCombo.SelectedItem is PresetChoiceItem p && !p.IsBuiltin && PresetNameBox != null)
             PresetNameBox.Text = p.Name;
     }
@@ -231,7 +235,7 @@ public partial class GroupAutoSettingsWindow : Window
     {
         var errs = new List<string>();
         var warns = new List<string>();
-        if (SecHunt == null || ValidationBorder == null) return (true, errs, warns);
+        if (!_uiReady || SecHunt == null || ValidationBorder == null || ValidationText == null) return (true, errs, warns);
         var sec = new HashSet<string>();
         if (SecHunt.IsChecked == true) sec.Add("hunt");
         if (SecEscape.IsChecked == true) sec.Add("escape");
