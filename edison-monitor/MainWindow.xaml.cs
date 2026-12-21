@@ -56,7 +56,9 @@ public partial class MainWindow : Window
     private readonly SemaphoreSlim _wsSendLock = new(1, 1);
     private readonly SemaphoreSlim _osActionLock = new(1, 1);
 
+    private List<CharacterTelemetry> _rawLatestChars = new();
     private List<CharacterTelemetry> _latestChars = new();
+    private AccountFilterConfig _accountFilter = new();
     private MonitorSnapshot? _latestSnapshot;
     private DateTime _lastJsonErrLogAt = DateTime.MinValue;
 
@@ -366,12 +368,58 @@ public partial class MainWindow : Window
     // Snapshot & Multi-Tab State Synchronization
     // =========================================================================
 
+    private List<CharacterTelemetry> FilterVisibleChars(List<CharacterTelemetry> list)
+    {
+        if (!_accountFilter.Enabled) return list;
+        var allow = new HashSet<string>(_accountFilter.Keys ?? new List<string>(), StringComparer.Ordinal);
+        return list.Where(c => allow.Contains(KeyOf(c))).ToList();
+    }
+
+    private void UpdateAccountSettingsBtnUi()
+    {
+        if (AccountSettingsBtn == null) return;
+        if (_accountFilter.Enabled)
+        {
+            AccountSettingsBtn.Content = $"👤 帳號設定 ({_latestChars.Count}/{_rawLatestChars.Count})";
+            AccountSettingsBtn.BorderBrush = Fmt.BrushOf("#3EE0CF");
+        }
+        else
+        {
+            AccountSettingsBtn.Content = _rawLatestChars.Count > 0 ? $"👤 帳號設定 ({_rawLatestChars.Count})" : "👤 帳號設定";
+            AccountSettingsBtn.BorderBrush = Fmt.BrushOf("#D6A432");
+        }
+    }
+
     private void ApplySnapshot(MonitorSnapshot snap)
     {
         _latestSnapshot = snap;
-        _latestChars = snap.Characters ?? new List<CharacterTelemetry>();
+        _rawLatestChars = snap.Characters ?? new List<CharacterTelemetry>();
+        if (snap.AccountFilter != null) _accountFilter = snap.AccountFilter;
+        _latestChars = FilterVisibleChars(_rawLatestChars);
+        UpdateAccountSettingsBtnUi();
 
-        var s = snap.Summary ?? new MonitorSummary();
+        var s = _accountFilter.Enabled
+            ? new MonitorSummary
+            {
+                TotalCount = _latestChars.Count,
+                OnlineCount = _latestChars.Count(c => c.Online),
+                InWorldCount = _latestChars.Count(c => c.InWorld),
+                AutoEdisonCount = _latestChars.Count(c => c.EdisonAutoOn),
+                AutoGameCount = _latestChars.Count(c => c.GameAutoOn),
+                AutoTotalCount = _latestChars.Count(c => c.EdisonAutoOn || c.GameAutoOn),
+                PkCount = _latestChars.Count(c => c.PkEnabled),
+                DeadCount = _latestChars.Count(c => c.Dead),
+                AlertCount = _latestChars.Count(c =>
+                    c.Dead || c.Reconnecting || c.Stale ||
+                    (c.HpPct.HasValue && c.HpPct.Value < 35) ||
+                    c.WeightWarn == "over" || c.WeightWarn == "no-attack"),
+                TotalGold = _latestChars.Sum(c => c.Gold ?? 0),
+                TotalGold10m = _latestChars.Sum(c => c.Gold10m),
+                TotalGoldPerHour = _latestChars.Sum(c => c.GoldPerHour),
+                TotalExp10m = _latestChars.Sum(c => c.Exp10m),
+                TotalKills10m = _latestChars.Sum(c => c.Kills10m)
+            }
+            : (snap.Summary ?? new MonitorSummary());
         var ver = string.IsNullOrWhiteSpace(snap.ServerVersion) ? "—" : snap.ServerVersion;
         var wsInfo = snap.ServerStats != null ? $" · WS {snap.ServerStats.WsSquadTotal}頁" : "";
         MetaText.Text = $"腳本 {ver}{wsInfo} · 更新 {DateTime.Now:HH:mm:ss}";
@@ -906,6 +954,23 @@ public partial class MainWindow : Window
             isCheckedScope = true;
             scopeLabel = "未勾選";
             return false;
+        }
+        if (_accountFilter.Enabled)
+        {
+            if (_latestChars.Count == 0)
+            {
+                ShowToast("⚠ 目前沒有已勾選顯示的帳號，請先點擊右上角「👤 帳號設定」勾選要顯示的帳號！", 4.5);
+                targets = Array.Empty<string>();
+                matchedChars = new List<CharacterTelemetry>();
+                isCheckedScope = true;
+                scopeLabel = "未顯示任何帳號";
+                return false;
+            }
+            targets = _latestChars.Select(c => c.TabId).ToArray();
+            matchedChars = _latestChars.ToList();
+            isCheckedScope = true;
+            scopeLabel = $"已顯示 {_latestChars.Count} 隻";
+            return true;
         }
         targets = "all";
         matchedChars = _latestChars.ToList();
@@ -1632,9 +1697,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Exempt ALL healthy/already-dispatched local tabs so OS fallback ONLY touches outdated local fallback tabs!
+        // Exempt ALL healthy/already-dispatched OR hidden local tabs so OS fallback ONLY touches visible outdated local fallback tabs!
         var localFbIds = new HashSet<string>(localFallbacks.Select(x => x.TabId), StringComparer.Ordinal);
-        var exemptNames = _latestChars
+        var exemptNames = _rawLatestChars
             .Where(c => string.IsNullOrWhiteSpace(c.RemoteNodeId) && !(c.TabId ?? "").StartsWith("remote:", StringComparison.OrdinalIgnoreCase) && !localFbIds.Contains(c.TabId ?? "") && !string.IsNullOrWhiteSpace(c.CharName))
             .Select(c => c.CharName)
             .ToList();
@@ -1958,6 +2023,47 @@ public partial class MainWindow : Window
 
     private async void GfStopBtn_Click(object sender, RoutedEventArgs e) =>
         await SafeUiAsync(() => RunBulkActionAsync("group-find-stop", "停止全隊尋人任務", new { }), "停止全隊尋人");
+
+    private void AccountSettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new AccountVisibilityWindow(_rawLatestChars.ToList(), _accountFilter, SaveAccountVisibilityAsync)
+        {
+            Owner = this
+        };
+        if (dlg.ShowDialog() == true && dlg.ResultFilter != null)
+        {
+            _accountFilter = dlg.ResultFilter;
+            if (_latestSnapshot != null)
+            {
+                _latestSnapshot.AccountFilter = _accountFilter;
+                ApplySnapshot(_latestSnapshot);
+            }
+            ShowToast(_accountFilter.Enabled
+                ? $"👤 已套用帳號設定：主控台僅顯示已勾選的 {_latestChars.Count} 隻（共勾選 {_accountFilter.Keys?.Count ?? 0} 筆）"
+                : $"🌐 已關閉帳號過濾：主控台恢復顯示全部 {_latestChars.Count} 隻帳號", 4.5);
+        }
+    }
+
+    private async Task<AccountFilterConfig?> SaveAccountVisibilityAsync(bool enabled, List<string> keys, string? action)
+    {
+        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+        if (string.IsNullOrEmpty(_token)) return null;
+        try
+        {
+            var url = $"http://127.0.0.1:{_port}/api/monitor/visible-accounts?tk={Uri.EscapeDataString(_token)}";
+            var json = JsonSerializer.Serialize(new { enabled, keys, action });
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
+            req.Headers.Add("X-Edison-Token", _token);
+            using var resp = await _http.SendAsync(req, _cts.Token);
+            var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
+            using var doc = JsonDocument.Parse(txt);
+            if (!doc.RootElement.TryGetProperty("ok", out var okEl) || !okEl.GetBoolean()) return null;
+            if (!doc.RootElement.TryGetProperty("accountFilter", out var afEl)) return null;
+            return JsonSerializer.Deserialize<AccountFilterConfig>(afEl.GetRawText(), JsonOpts);
+        }
+        catch { return null; }
+    }
 
     private void OpenGroupAutoSettingsBtn_Click(object sender, RoutedEventArgs e)
     {

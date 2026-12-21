@@ -7,7 +7,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>EdisonMonitor</AssemblyName>
     <RootNamespace>EdisonMonitor</RootNamespace>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <Product>Edison 連線角色即時監控中心</Product>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>false</SelfContained>

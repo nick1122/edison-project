@@ -333,6 +333,9 @@
                     <Button x:Name="StartServerBtn" Content="▶ 啟動服務" Style="{StaticResource DarkBtn}"
                             Background="#1B4332" BorderBrush="#34D399" Foreground="#A7F3D0"
                             Margin="0,0,6,0" Visibility="Collapsed" Click="StartServerBtn_Click"/>
+                    <Button x:Name="AccountSettingsBtn" Content="👤 帳號設定" Style="{StaticResource GoldBtn}"
+                            ToolTip="獨立勾選要顯示在主控台內的帳號（只有勾選的帳號才會出現並參與所有操作）"
+                            Margin="0,0,6,0" Click="AccountSettingsBtn_Click"/>
                     <Button x:Name="ReloadAllBtn" Content="🔄 全部 F5" Style="{StaticResource PrimaryBtn}"
                             ToolTip="優先背景 WebSocket 錯峰重整所有分頁；若有舊版／逾時分頁則自動銜接 Chromium CDP/UIA 補刷"
                             Margin="0,0,6,0" Click="ReloadAllBtn_Click"/>
@@ -1176,7 +1179,7 @@
             <DockPanel LastChildFill="False">
                 <TextBlock x:Name="ToastText" DockPanel.Dock="Left" Text="✅ 就緒 · 雙擊任一角色列可切換至對應 Chrome / Chromium 分頁，右鍵可執行單人遠端控制。"
                            FontSize="11.5" FontWeight="SemiBold" Foreground="#3EE0CF"/>
-                <TextBlock x:Name="FooterRightText" DockPanel.Dock="Right" Text="Edison Tactical Command Console v2.5"
+                <TextBlock x:Name="FooterRightText" DockPanel.Dock="Right" Text="Edison Tactical Command Console v2.6"
                            FontSize="11" Foreground="#60789B"/>
             </DockPanel>
         </Border>

@@ -118,6 +118,26 @@ public sealed class FindSpottedEvent
     [JsonPropertyName("at")] public long At { get; set; }
 }
 
+public sealed class KnownAccountItem
+{
+    [JsonPropertyName("charKey")] public string CharKey { get; set; } = "";
+    [JsonPropertyName("charName")] public string CharName { get; set; } = "";
+    [JsonPropertyName("server")] public string Server { get; set; } = "s2";
+    [JsonPropertyName("remoteNodeId")] public string RemoteNodeId { get; set; } = "";
+    [JsonPropertyName("remoteNodeLabel")] public string RemoteNodeLabel { get; set; } = "";
+    [JsonPropertyName("className")] public string ClassName { get; set; } = "";
+    [JsonPropertyName("level")] public int Level { get; set; }
+    [JsonPropertyName("lastSeenAt")] public long LastSeenAt { get; set; }
+}
+
+public sealed class AccountFilterConfig
+{
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; }
+    [JsonPropertyName("keys")] public List<string>? Keys { get; set; }
+    [JsonPropertyName("known")] public List<KnownAccountItem>? Known { get; set; }
+    [JsonPropertyName("updatedAt")] public long UpdatedAt { get; set; }
+}
+
 public sealed class MonitorSnapshot
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
@@ -132,6 +152,7 @@ public sealed class MonitorSnapshot
     [JsonPropertyName("huntTeleports")] public List<HuntTeleportItem>? HuntTeleports { get; set; }
     [JsonPropertyName("groupAutoPresets")] public List<GroupAutoPresetItem>? GroupAutoPresets { get; set; }
     [JsonPropertyName("findSightings")] public List<FindSpottedEvent>? FindSightings { get; set; }
+    [JsonPropertyName("accountFilter")] public AccountFilterConfig? AccountFilter { get; set; }
 }
 
 public sealed class MonitorSummary

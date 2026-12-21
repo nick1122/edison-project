@@ -331,6 +331,26 @@
     display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;
   }
   .na-clone-info{font-size:11px;color:#8dfcf0;background:#0b1a2e;border:1px solid #22446a;border-radius:6px;padding:4px 8px}
+
+  /* Account Visibility Settings Modal */
+  .acct-dlg{width:min(880px,95vw)}
+  .acct-hosts{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:7px 16px;background:#0b1528;border-bottom:1px solid var(--border)}
+  .acct-list{padding:12px 16px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(258px,1fr));gap:8px;max-height:56vh}
+  .acct-item{
+    display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:9px;cursor:pointer;
+    background:#111d33;border:1px solid var(--border);transition:border-color .14s,background .14s;
+  }
+  .acct-item:hover{border-color:#3a5f94;background:#162642}
+  .acct-item.picked{border-color:rgba(62,224,207,.82);background:linear-gradient(165deg,#12293e,#0f1d32);box-shadow:inset 3px 0 0 var(--teal)}
+  .acct-item.offline{opacity:.72}
+  .acct-item input[type="checkbox"]{width:17px;height:17px;accent-color:var(--teal);cursor:pointer;flex-shrink:0}
+  .acct-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+  .acct-top{display:flex;align-items:center;gap:5px;min-width:0}
+  .acct-nm{font-weight:850;font-size:13px;color:#eef6ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .acct-sub{font-size:11px;color:#93aac8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .acct-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+  .acct-dot.on{background:var(--green);box-shadow:0 0 6px var(--green)}
+  .acct-dot.off{background:#64748b}
 </style>
 </head>
 <body>
@@ -347,6 +367,7 @@
     <div class="top-right">
       <span id="conn-badge" class="badge warn"><i class="pulse"></i><span id="conn-txt">連線中…</span></span>
       <span id="meta-txt" class="meta-txt">載入中…</span>
+      <button class="btn sm gold" id="btn-acct-cfg" type="button" title="獨立設定要顯示在主控台內的帳號（只有勾選的帳號才會出現並參與操作）">👤 帳號設定</button>
       <button class="btn sm" id="btn-refresh" title="強制刷新快照">↻ 刷新</button>
       <button class="btn sm" id="btn-prune" title="移除逾時離線分頁">🧹 清離線</button>
     </div>
@@ -752,6 +773,37 @@
   </div>
 </div>
 
+<!-- Standalone Account Visibility Settings Modal -->
+<div class="na-modal" id="acct-modal" role="dialog" aria-modal="true" aria-labelledby="acct-dlg-title">
+  <div class="na-dlg acct-dlg">
+    <div class="na-hd">
+      <h2 id="acct-dlg-title">👤 帳號顯示設定（只有勾選的帳號才會出現在主控台）</h2>
+      <span class="scope-pill targeted" id="acct-sel-pill">已勾選 0 / 0</span>
+      <button class="btn sm" id="btn-acct-close-x" type="button">✕ 關閉</button>
+    </div>
+    <div class="na-subbar">
+      <input class="inp" id="acct-search" type="text" placeholder="🔍 搜尋角色名 / 伺服器 / 主機節點..." style="width:220px" autocomplete="off">
+      <button class="btn sm" id="btn-acct-all" type="button">☑ 全選</button>
+      <button class="btn sm" id="btn-acct-none" type="button">☐ 全不選</button>
+      <button class="btn sm" id="btn-acct-online" type="button">⚡ 僅選在線</button>
+      <button class="btn sm" id="btn-acct-invert" type="button">🔄 反選</button>
+      <button class="btn sm" id="btn-acct-prune-off" type="button" title="從名單中移除未勾選的離線舊帳號">🧹 清未選離線</button>
+    </div>
+    <div class="acct-hosts" id="acct-host-pills"></div>
+    <div class="acct-list" id="acct-list"><div class="empty">尚無偵測到任何帳號</div></div>
+    <div class="na-ft">
+      <div class="na-row" style="font-size:11.5px;color:var(--muted)">
+        未勾選的帳號會完全隱藏，且不會被群控、群體掛機、尋人或 F5 指令操作（設定同步儲存於中樞，桌面與網頁主控台共用）。
+      </div>
+      <div class="na-row">
+        <button class="btn" id="btn-acct-show-all" type="button" title="停用帳號過濾，恢復顯示所有連線中的帳號">🌐 顯示全部（關閉過濾）</button>
+        <button class="btn pri" id="btn-acct-save" type="button">💾 儲存套用（僅顯示已勾選）</button>
+        <button class="btn" id="btn-acct-cancel" type="button">取消</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function(){
   'use strict';
@@ -759,7 +811,11 @@
   const $ = (id) => document.getElementById(id);
 
   let latestSnap = null;
+  let rawAllChars = [];
   let allChars = [];
+  let accountFilter = { enabled: false, keys: [], known: [], updatedAt: 0 };
+  let acctDraftSet = new Set();
+  let acctSearch = '';
   let traces = [];
   let huntBookmarks = [];
   let huntTeleports = [];
@@ -844,6 +900,23 @@
   } catch (_) {}
 
   const charSelKey = (c) => String(c?.charKey || c?.tabId || '');
+  function filterVisibleChars(list) {
+    const arr = Array.isArray(list) ? list : [];
+    if (!accountFilter || !accountFilter.enabled) return arr.slice();
+    const allow = new Set(Array.isArray(accountFilter.keys) ? accountFilter.keys : []);
+    return arr.filter(c => allow.has(charSelKey(c)));
+  }
+  function updateAccountCfgBtn() {
+    const btn = $('btn-acct-cfg');
+    if (!btn) return;
+    if (accountFilter && accountFilter.enabled) {
+      btn.classList.add('on');
+      setText(btn, '👤 帳號設定 (' + allChars.length + '/' + rawAllChars.length + ')');
+    } else {
+      btn.classList.remove('on');
+      setText(btn, '👤 帳號設定 (' + rawAllChars.length + ')');
+    }
+  }
   function persistSelection() {
     try {
       localStorage.setItem('edison_webmon_sel_keys', JSON.stringify([...selectedKeys]));
@@ -890,6 +963,13 @@
       return { ok: false, targets: [], chars: [], isChecked: true, label: '' };
     }
     const grp = getGroupChars();
+    if (accountFilter && accountFilter.enabled) {
+      if (!grp.length) {
+        showToast('⚠ 目前沒有勾選顯示的帳號可操作，請先點右上角「👤 帳號設定」勾選！', 'warn', 4200);
+        return { ok: false, targets: [], chars: [], isChecked: false, label: '' };
+      }
+      return { ok: true, targets: grp.map(c => c.tabId), chars: grp, isChecked: false, label: '已顯示 ' + grp.length + ' 隻' };
+    }
     const t = selectedGroup === 'all' ? 'all' : grp.map(c => c.tabId);
     return { ok: true, targets: t, chars: grp, isChecked: false, label: (selectedGroup === 'all' ? '全體 ' : '目前頻道 ') + grp.length + ' 隻' };
   }
@@ -1364,13 +1444,16 @@
     const wrap = $('chars');
     if (!list.length) {
       cardMap.clear();
+      const emptyMsg = (accountFilter && accountFilter.enabled && rawAllChars.length > 0 && !allChars.length)
+        ? ('👤 已隱藏全部 ' + rawAllChars.length + ' 隻帳號 — 請點擊右上角「👤 帳號設定」勾選要顯示的帳號')
+        : (allChars.length ? '沒有符合篩選條件的角色' : '目前沒有連線中的角色');
       if (!wrap.firstElementChild || !wrap.firstElementChild.classList.contains('empty')) {
         const emp = document.createElement('div');
         emp.className = 'empty';
-        emp.textContent = allChars.length ? '沒有符合篩選條件的角色' : '目前沒有連線中的角色';
+        emp.textContent = emptyMsg;
         wrap.replaceChildren(emp);
       } else {
-        setText(wrap.firstElementChild, allChars.length ? '沒有符合篩選條件的角色' : '目前沒有連線中的角色');
+        setText(wrap.firstElementChild, emptyMsg);
       }
       return;
     }
@@ -1526,7 +1609,18 @@
 
   function applySnapshot(snap) {
     latestSnap = snap;
-    allChars = Array.isArray(snap.characters) ? snap.characters : [];
+    rawAllChars = Array.isArray(snap.characters) ? snap.characters : [];
+    if (snap.accountFilter && typeof snap.accountFilter === 'object') {
+      accountFilter = {
+        enabled: !!snap.accountFilter.enabled,
+        keys: Array.isArray(snap.accountFilter.keys) ? snap.accountFilter.keys.slice() : [],
+        known: Array.isArray(snap.accountFilter.known) ? snap.accountFilter.known.slice() : [],
+        updatedAt: num(snap.accountFilter.updatedAt)
+      };
+    }
+    allChars = filterVisibleChars(rawAllChars);
+    updateAccountCfgBtn();
+    if ($('acct-modal')?.classList.contains('open')) renderAcctModalList();
     if (Array.isArray(snap.squadTraces)) traces = snap.squadTraces.slice();
     if (Array.isArray(snap.huntBookmarks)) huntBookmarks = snap.huntBookmarks.slice();
     if (Array.isArray(snap.huntTeleports)) huntTeleports = snap.huntTeleports.slice();
@@ -1542,7 +1636,25 @@
     }
     syncGroupHuntPresets();
     syncNativeAutoSelectors();
-    const s = snap.summary || {};
+    const s = accountFilter.enabled ? (() => {
+      let onlineCount = 0, inWorldCount = 0, autoEdisonCount = 0, autoGameCount = 0, pkCount = 0, deadCount = 0, alertCount = 0;
+      let totalGold = 0, totalGold10m = 0, totalGoldPerHour = 0, totalExp10m = 0, totalKills10m = 0;
+      for (const c of allChars) {
+        if (c.online) onlineCount++;
+        if (c.inWorld) inWorldCount++;
+        if (c.edisonAutoOn) autoEdisonCount++;
+        if (c.gameAutoOn) autoGameCount++;
+        if (c.pkEnabled) pkCount++;
+        if (c.dead) deadCount++;
+        if (isCharAlert(c)) alertCount++;
+        if (c.gold != null && Number.isFinite(Number(c.gold))) totalGold += Number(c.gold);
+        totalGold10m += num(c.gold10m);
+        totalGoldPerHour += num(c.goldPerHour);
+        totalExp10m += num(c.exp10m);
+        totalKills10m += num(c.kills10m);
+      }
+      return { totalCount: allChars.length, onlineCount, inWorldCount, autoEdisonCount, autoGameCount, autoTotalCount: autoEdisonCount + autoGameCount, pkCount, deadCount, alertCount, totalGold, totalGold10m, totalGoldPerHour, totalExp10m, totalKills10m };
+    })() : (snap.summary || {});
     const pathCnt = allChars.filter(isCharPath).length;
     const blockedCnt = allChars.filter(c => String(c.squadBlocker || '').startsWith('⛔')).length;
 
@@ -1736,6 +1848,198 @@
     if (wsOk && ws && ws.readyState === 1) { try { ws.send('{"type":"prune-offline"}'); showToast('🧹 已清理離線角色'); return; } catch (_) {} }
     showToast('⚠ WS 尚未連線', 'warn');
   };
+
+  // Standalone Account Visibility Settings Modal Logic
+  function buildAcctRoster() {
+    const map = new Map();
+    for (const k of (accountFilter.known || [])) {
+      const ck = String(k?.charKey || '').trim();
+      if (!ck) continue;
+      map.set(ck, {
+        charKey: ck,
+        charName: cleanCharName(k.charName || ck),
+        server: String(k.server || 's2').toUpperCase(),
+        hostId: String(k.remoteNodeId || 'local'),
+        hostLabel: k.remoteNodeLabel ? ('☁ ' + k.remoteNodeLabel) : '🖥 本機',
+        className: String(k.className || ''),
+        level: num(k.level),
+        online: false,
+        mapName: '',
+        lastSeenAt: num(k.lastSeenAt)
+      });
+    }
+    for (const c of rawAllChars) {
+      const ck = charSelKey(c);
+      if (!ck) continue;
+      map.set(ck, {
+        charKey: ck,
+        charName: cleanCharName(c.charName || ck),
+        server: String(c.server || 's2').toUpperCase(),
+        hostId: String(c.remoteNodeId || 'local'),
+        hostLabel: c.remoteNodeLabel ? ('☁ ' + c.remoteNodeLabel) : '🖥 本機',
+        className: String(c.className || ''),
+        level: num(c.level),
+        online: !!c.online && !c.stale,
+        mapName: String(c.mapName || (c.mapId != null ? ('圖' + c.mapId) : '')),
+        lastSeenAt: num(c.updatedAt, Date.now())
+      });
+    }
+    return [...map.values()].sort((a, b) =>
+      (b.online ? 1 : 0) - (a.online ? 1 : 0) ||
+      a.hostLabel.localeCompare(b.hostLabel, 'zh-Hant') ||
+      a.server.localeCompare(b.server) ||
+      a.charName.localeCompare(b.charName, 'zh-Hant')
+    );
+  }
+  function renderAcctModalList() {
+    const roster = buildAcctRoster();
+    const q = acctSearch.trim().toLowerCase();
+    const filtered = q ? roster.filter(r => [r.charName, r.server, r.hostLabel, r.className, r.mapName].join(' ').toLowerCase().includes(q)) : roster;
+    const pickedTotal = roster.filter(r => acctDraftSet.has(r.charKey)).length;
+    setText($('acct-sel-pill'), '已勾選 ' + pickedTotal + ' / ' + roster.length + ' 隻' + (accountFilter.enabled ? '（過濾中）' : '（目前顯示全部）'));
+
+    // Host quick-toggle pills
+    const hostWrap = $('acct-host-pills');
+    if (hostWrap) {
+      hostWrap.replaceChildren();
+      const lbl = document.createElement('span');
+      lbl.style.cssText = 'font-size:11.5px;font-weight:800;color:var(--muted)';
+      lbl.textContent = '依主機快選：';
+      hostWrap.appendChild(lbl);
+      const byHost = new Map();
+      for (const r of roster) {
+        if (!byHost.has(r.hostId)) byHost.set(r.hostId, { id: r.hostId, label: r.hostLabel, items: [] });
+        byHost.get(r.hostId).items.push(r);
+      }
+      for (const h of byHost.values()) {
+        const pickedInHost = h.items.filter(x => acctDraftSet.has(x.charKey)).length;
+        const allPicked = pickedInHost === h.items.length && h.items.length > 0;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn sm' + (allPicked ? ' on' : '');
+        b.textContent = h.label + ' (' + pickedInHost + '/' + h.items.length + ')';
+        b.title = allPicked ? '點擊取消勾選此主機全部帳號' : '點擊勾選此主機全部帳號';
+        b.onclick = () => {
+          for (const it of h.items) {
+            if (allPicked) acctDraftSet.delete(it.charKey);
+            else acctDraftSet.add(it.charKey);
+          }
+          renderAcctModalList();
+        };
+        hostWrap.appendChild(b);
+      }
+    }
+
+    const listEl = $('acct-list');
+    if (!listEl) return;
+    listEl.replaceChildren();
+    if (!filtered.length) {
+      const emp = document.createElement('div');
+      emp.className = 'empty';
+      emp.textContent = roster.length ? '沒有符合搜尋關鍵字的帳號' : '尚未偵測到任何已連線帳號';
+      listEl.appendChild(emp);
+      return;
+    }
+    for (const r of filtered) {
+      const picked = acctDraftSet.has(r.charKey);
+      const card = document.createElement('label');
+      card.className = 'acct-item' + (picked ? ' picked' : '') + (r.online ? '' : ' offline');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = picked;
+      cb.onchange = () => {
+        if (cb.checked) acctDraftSet.add(r.charKey);
+        else acctDraftSet.delete(r.charKey);
+        renderAcctModalList();
+      };
+      const info = document.createElement('div');
+      info.className = 'acct-info';
+      const top = document.createElement('div');
+      top.className = 'acct-top';
+      const dot = document.createElement('i');
+      dot.className = 'acct-dot ' + (r.online ? 'on' : 'off');
+      const srv = document.createElement('span');
+      srv.className = 'tag srv' + (r.server === 'S3' ? ' s3' : '');
+      srv.textContent = r.server;
+      const nm = document.createElement('span');
+      nm.className = 'acct-nm';
+      nm.textContent = r.charName;
+      top.append(dot, srv, nm);
+      const sub = document.createElement('div');
+      sub.className = 'acct-sub';
+      const lvSeg = (r.className ? (r.className + ' ') : '') + (r.level > 0 ? ('Lv.' + r.level + ' · ') : '');
+      sub.textContent = r.hostLabel + ' · ' + lvSeg + (r.online ? (r.mapName || '在線中') : '⚪ 離線');
+      info.append(top, sub);
+      card.append(cb, info);
+      listEl.appendChild(card);
+    }
+  }
+  function openAcctModal() {
+    acctSearch = '';
+    if ($('acct-search')) $('acct-search').value = '';
+    acctDraftSet = new Set(accountFilter.enabled ? (accountFilter.keys || []) : buildAcctRoster().map(r => r.charKey));
+    renderAcctModalList();
+    $('acct-modal').classList.add('open');
+  }
+  function closeAcctModal() {
+    $('acct-modal').classList.remove('open');
+  }
+  async function saveAccountFilter(enabled, keys, extra = {}) {
+    try {
+      const r = await fetch('/api/monitor/visible-accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
+        body: JSON.stringify({ enabled: !!enabled, keys: [...keys], ...extra })
+      });
+      const j = await r.json();
+      if (!r.ok || !j?.ok) return showToast('⚠ 儲存帳號設定失敗：' + (j?.error || r.status), 'err');
+      if (j.accountFilter) accountFilter = j.accountFilter;
+      if (latestSnap) applySnapshot({ ...latestSnap, accountFilter });
+      if (extra.action === 'prune-offline') {
+        renderAcctModalList();
+        showToast('🧹 已清理名單中未勾選的離線帳號');
+        return;
+      }
+      closeAcctModal();
+      showToast(enabled
+        ? ('👤 已套用帳號設定：主控台僅顯示已勾選的 ' + allChars.length + ' 隻（已設定 ' + keys.length + ' 筆）')
+        : ('🌐 已關閉帳號過濾：主控台恢復顯示全部 ' + allChars.length + ' 隻帳號'));
+    } catch (e) {
+      showToast('⚠ 儲存帳號設定異常：' + e.message, 'err');
+    }
+  }
+  $('btn-acct-cfg').onclick = openAcctModal;
+  $('btn-acct-close-x').onclick = closeAcctModal;
+  $('btn-acct-cancel').onclick = closeAcctModal;
+  $('acct-modal').addEventListener('click', (e) => { if (e.target === $('acct-modal')) closeAcctModal(); });
+  $('acct-search').addEventListener('input', (e) => { acctSearch = e.target.value || ''; renderAcctModalList(); });
+  $('btn-acct-all').onclick = () => {
+    const q = acctSearch.trim().toLowerCase();
+    const list = buildAcctRoster().filter(r => !q || [r.charName, r.server, r.hostLabel, r.className, r.mapName].join(' ').toLowerCase().includes(q));
+    list.forEach(r => acctDraftSet.add(r.charKey));
+    renderAcctModalList();
+  };
+  $('btn-acct-none').onclick = () => {
+    const q = acctSearch.trim().toLowerCase();
+    if (!q) acctDraftSet.clear();
+    else buildAcctRoster().filter(r => [r.charName, r.server, r.hostLabel, r.className, r.mapName].join(' ').toLowerCase().includes(q)).forEach(r => acctDraftSet.delete(r.charKey));
+    renderAcctModalList();
+  };
+  $('btn-acct-online').onclick = () => {
+    acctDraftSet.clear();
+    buildAcctRoster().filter(r => r.online).forEach(r => acctDraftSet.add(r.charKey));
+    renderAcctModalList();
+  };
+  $('btn-acct-invert').onclick = () => {
+    const q = acctSearch.trim().toLowerCase();
+    buildAcctRoster().filter(r => !q || [r.charName, r.server, r.hostLabel, r.className, r.mapName].join(' ').toLowerCase().includes(q)).forEach(r => {
+      if (acctDraftSet.has(r.charKey)) acctDraftSet.delete(r.charKey); else acctDraftSet.add(r.charKey);
+    });
+    renderAcctModalList();
+  };
+  $('btn-acct-prune-off').onclick = () => saveAccountFilter(accountFilter.enabled, [...acctDraftSet], { action: 'prune-offline' });
+  $('btn-acct-show-all').onclick = () => saveAccountFilter(false, [...acctDraftSet]);
+  $('btn-acct-save').onclick = () => saveAccountFilter(true, [...acctDraftSet]);
 
   // Leader Command Buttons
   document.querySelectorAll('[data-cmd]').forEach(btn => {
@@ -2297,7 +2601,7 @@
     const t = resolveActionTargets();
     if (!t.ok) return;
     const sv = latestSnap?.serverVersion || '';
-    const targets = (!t.isChecked && selectedGroup === 'all')
+    const targets = (!t.isChecked && selectedGroup === 'all' && !(accountFilter && accountFilter.enabled))
       ? 'outdated'
       : t.chars.filter(c => c.basicOnly || !c.controlCapable || (sv && c.ver !== sv)).map(c => c.tabId);
     if (Array.isArray(targets) && !targets.length) return showToast('✅ 選定範圍 [' + t.label + '] 內所有角色皆已是最新版！');

@@ -690,6 +690,80 @@ function startServer(opts = {}) {
       return true;
     } catch (_) { return false; }
   };
+  const monitorVisibleAccountsFile = path.join(paths.dataDir, 'monitor-visible-accounts.json');
+  const sanitizeKnownAccount = (k) => {
+    if (!k || typeof k !== 'object') return null;
+    const charKey = String(k.charKey || '').trim().slice(0, 128);
+    if (!charKey) return null;
+    return {
+      charKey,
+      charName: String(k.charName || '').trim().slice(0, 64) || charKey,
+      server: String(k.server || 's2').trim().slice(0, 16),
+      remoteNodeId: String(k.remoteNodeId || '').trim().slice(0, 48),
+      remoteNodeLabel: String(k.remoteNodeLabel || '').trim().slice(0, 48),
+      className: String(k.className || '').trim().slice(0, 20),
+      level: Math.max(0, Math.round(Number(k.level) || 0)),
+      lastSeenAt: Number.isFinite(Number(k.lastSeenAt)) ? Math.round(Number(k.lastSeenAt)) : 0
+    };
+  };
+  const loadMonitorAccountFilter = () => {
+    try {
+      if (!fs.existsSync(monitorVisibleAccountsFile)) return { enabled: false, keys: [], known: [], updatedAt: 0 };
+      const raw = JSON.parse(fs.readFileSync(monitorVisibleAccountsFile, 'utf8'));
+      const enabled = !!raw?.enabled;
+      const keys = Array.isArray(raw?.keys) ? [...new Set(raw.keys.map(x => String(x || '').trim().slice(0, 128)).filter(Boolean))].slice(0, 200) : [];
+      const known = Array.isArray(raw?.known) ? raw.known.map(sanitizeKnownAccount).filter(Boolean).slice(0, 150) : [];
+      const updatedAt = Number.isFinite(Number(raw?.updatedAt)) ? Math.round(Number(raw.updatedAt)) : 0;
+      return { enabled, keys, known, updatedAt };
+    } catch (_) { return { enabled: false, keys: [], known: [], updatedAt: 0 }; }
+  };
+  let monitorAccountFilter = loadMonitorAccountFilter();
+  const saveMonitorAccountFilter = () => {
+    try {
+      ensureDirs(paths);
+      atomicWriteFile(monitorVisibleAccountsFile, JSON.stringify({
+        version: 1,
+        enabled: !!monitorAccountFilter.enabled,
+        keys: monitorAccountFilter.keys,
+        known: monitorAccountFilter.known,
+        updatedAt: monitorAccountFilter.updatedAt || Date.now()
+      }, null, 2) + '\n');
+      return true;
+    } catch (_) { return false; }
+  };
+  const buildMonitorAccountFilterView = (liveChars = []) => {
+    const byKey = new Map();
+    for (const k of (monitorAccountFilter.known || [])) {
+      const clean = sanitizeKnownAccount(k);
+      if (clean) byKey.set(clean.charKey, clean);
+    }
+    const nowT = Date.now();
+    for (const c of (Array.isArray(liveChars) ? liveChars : [])) {
+      const ck = String(c?.charKey || c?.tabId || '').trim().slice(0, 128);
+      if (!ck) continue;
+      byKey.set(ck, {
+        charKey: ck,
+        charName: String(c.charName || '').trim().slice(0, 64) || ck,
+        server: String(c.server || 's2').trim().slice(0, 16),
+        remoteNodeId: String(c.remoteNodeId || '').trim().slice(0, 48),
+        remoteNodeLabel: String(c.remoteNodeLabel || '').trim().slice(0, 48),
+        className: String(c.className || '').trim().slice(0, 20),
+        level: Math.max(0, Math.round(Number(c.level) || 0)),
+        lastSeenAt: Number.isFinite(Number(c.updatedAt)) ? Math.round(Number(c.updatedAt)) : nowT
+      });
+    }
+    const knownList = [...byKey.values()].sort((a, b) =>
+      String(a.remoteNodeLabel || '').localeCompare(String(b.remoteNodeLabel || ''), 'zh-Hant') ||
+      String(a.server || '').localeCompare(String(b.server || '')) ||
+      String(a.charName || '').localeCompare(String(b.charName || ''), 'zh-Hant')
+    ).slice(0, 150);
+    return {
+      enabled: !!monitorAccountFilter.enabled,
+      keys: [...(monitorAccountFilter.keys || [])],
+      known: knownList,
+      updatedAt: monitorAccountFilter.updatedAt || 0
+    };
+  };
   let monitorPushTimer = null;
   let monitorLastPushAt = 0;
 
@@ -1713,7 +1787,8 @@ function startServer(opts = {}) {
       huntBookmarks,
       huntTeleports: mergedTeleports,
       groupAutoPresets,
-      findSightings: monitorFindSightings.slice(0, 20)
+      findSightings: monitorFindSightings.slice(0, 20),
+      accountFilter: buildMonitorAccountFilterView(characters)
     };
   };
 
@@ -2929,7 +3004,7 @@ function startServer(opts = {}) {
       });
     }
 
-    const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle' || urlPath === '/api/monitor/auto-presets';
+    const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle' || urlPath === '/api/monitor/auto-presets' || urlPath === '/api/monitor/visible-accounts';
     const isSquadQueryAuthPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || isMonitorUiPath || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/find-spotted';
     if (isMonitorUiPath && originHdr) {
       const originOk = isExtOrEmptyOrigin || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(originHdr) || /^https:\/\/([a-z0-9-]+\.)?webl1\.com$/i.test(originHdr);
@@ -3020,6 +3095,49 @@ function startServer(opts = {}) {
       }
       const r = await dispatchMonitorControl(body);
       return sendJson(res, r.ok ? 200 : 400, r);
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/monitor/visible-accounts') {
+      const liveChars = buildMonitorSnapshot(Date.now()).characters || [];
+      return sendJson(res, 200, { ok: true, accountFilter: buildMonitorAccountFilterView(liveChars) });
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/monitor/visible-accounts') {
+      let body;
+      try {
+        body = await readJsonBody(req, 65536);
+      } catch (err) {
+        return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message });
+      }
+      const liveChars = buildMonitorSnapshot(Date.now()).characters || [];
+      const enabled = !!body?.enabled;
+      const keys = Array.isArray(body?.keys)
+        ? [...new Set(body.keys.map(x => String(x || '').trim().slice(0, 128)).filter(Boolean))].slice(0, 200)
+        : [];
+      const pruneOffline = body?.action === 'prune-offline';
+      const baseView = buildMonitorAccountFilterView(liveChars);
+      const liveKeySet = new Set(liveChars.map(c => String(c?.charKey || c?.tabId || '').trim()).filter(Boolean));
+      const keepKeySet = new Set(keys);
+      const knownMap = new Map();
+      for (const k of baseView.known) {
+        if (pruneOffline && !liveKeySet.has(k.charKey) && !keepKeySet.has(k.charKey)) continue;
+        knownMap.set(k.charKey, k);
+      }
+      if (Array.isArray(body?.known)) {
+        for (const rawK of body.known) {
+          const clean = sanitizeKnownAccount(rawK);
+          if (clean && !knownMap.has(clean.charKey)) knownMap.set(clean.charKey, clean);
+        }
+      }
+      monitorAccountFilter = {
+        enabled,
+        keys,
+        known: [...knownMap.values()].slice(0, 150),
+        updatedAt: Date.now()
+      };
+      saveMonitorAccountFilter();
+      scheduleMonitorBroadcast(true);
+      return sendJson(res, 200, { ok: true, accountFilter: buildMonitorAccountFilterView(liveChars) });
     }
 
     if (req.method === 'GET' && urlPath === '/api/monitor/auto-presets') {
