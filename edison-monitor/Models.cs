@@ -138,6 +138,13 @@ public sealed class AccountFilterConfig
     [JsonPropertyName("updatedAt")] public long UpdatedAt { get; set; }
 }
 
+public sealed class MonitorHumanProfileState
+{
+    [JsonPropertyName("profile")] public string Profile { get; set; } = "natural";
+    [JsonPropertyName("label")] public string Label { get; set; } = "🧑 標準擬人";
+    [JsonPropertyName("updatedAt")] public long UpdatedAt { get; set; }
+}
+
 public sealed class MonitorSnapshot
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
@@ -154,6 +161,7 @@ public sealed class MonitorSnapshot
     [JsonPropertyName("groupAutoActive")] public JsonElement? GroupAutoActive { get; set; }
     [JsonPropertyName("findSightings")] public List<FindSpottedEvent>? FindSightings { get; set; }
     [JsonPropertyName("accountFilter")] public AccountFilterConfig? AccountFilter { get; set; }
+    [JsonPropertyName("humanProfile")] public MonitorHumanProfileState? HumanProfile { get; set; }
 }
 
 public sealed class MonitorSummary
@@ -321,6 +329,7 @@ public sealed class CharacterTelemetry
     [JsonPropertyName("groupFindStage")] public string GroupFindStage { get; set; } = "";
     [JsonPropertyName("groupFindTarget")] public string GroupFindTarget { get; set; } = "";
     [JsonPropertyName("nativeAuto")] public JsonElement? NativeAuto { get; set; }
+    [JsonPropertyName("squadHumanProfile")] public string SquadHumanProfile { get; set; } = "";
     [JsonPropertyName("remoteNodeId")] public string RemoteNodeId { get; set; } = "";
     [JsonPropertyName("remoteNodeLabel")] public string RemoteNodeLabel { get; set; } = "";
     [JsonPropertyName("stateSummary")] public string StateSummary { get; set; } = "";
@@ -357,6 +366,10 @@ public sealed class MonitorControlResult
     [JsonPropertyName("type")] public string? Type { get; set; }
     [JsonPropertyName("reqId")] public string? ReqId { get; set; }
     [JsonPropertyName("action")] public string Action { get; set; } = "";
+    [JsonPropertyName("humanProfile")] public string HumanProfile { get; set; } = "";
+    [JsonPropertyName("staggerSpanMs")] public int StaggerSpanMs { get; set; }
+    [JsonPropertyName("minDelayMs")] public int MinDelayMs { get; set; }
+    [JsonPropertyName("maxDelayMs")] public int MaxDelayMs { get; set; }
     [JsonPropertyName("totalMatched")] public int TotalMatched { get; set; }
     [JsonPropertyName("dispatchedCount")] public int DispatchedCount { get; set; }
     [JsonPropertyName("skippedPkCount")] public int SkippedPkCount { get; set; }

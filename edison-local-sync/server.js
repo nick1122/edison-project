@@ -672,7 +672,125 @@ function startServer(opts = {}) {
   const MONITOR_STALE_MS = 18000;
   const MONITOR_EXPIRE_MS = 180000; // keep frozen/stale tabs visible 3m for 60s auto-rescue; closed tabs vanish instantly via telemetry-bye
   const MONITOR_CMD_TTL_MS = 25000;
-  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'native-auto-settings']);
+  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'native-auto-settings']);
+  const MONITOR_HUMAN_PROFILES = {
+    fast: { id: 'fast', label: '⚡ 緊急快速', mult: 0.55, lo: 95, hi: 250, emergLo: 55, emergHi: 150, pauseProb: 0.06, capMs: 6500 },
+    natural: { id: 'natural', label: '🧑 標準擬人', mult: 1.00, lo: 200, hi: 540, emergLo: 95, emergHi: 245, pauseProb: 0.18, capMs: 14000 },
+    stealth: { id: 'stealth', label: '🥷 深度防偵測', mult: 1.75, lo: 390, hi: 1080, emergLo: 150, emergHi: 380, pauseProb: 0.28, capMs: 26000 },
+    off: { id: 'off', label: '🔓 關閉錯峰', mult: 0, lo: 0, hi: 0, emergLo: 0, emergHi: 0, pauseProb: 0, capMs: 0 }
+  };
+  const monitorHumanProfileFile = path.join(paths.dataDir, 'monitor-human-profile.json');
+  const loadMonitorHumanProfile = () => {
+    try {
+      if (!fs.existsSync(monitorHumanProfileFile)) return { profile: 'natural', updatedAt: 0 };
+      const raw = JSON.parse(fs.readFileSync(monitorHumanProfileFile, 'utf8'));
+      const p = String(raw?.profile || 'natural').trim();
+      return { profile: MONITOR_HUMAN_PROFILES[p] ? p : 'natural', updatedAt: Number(raw?.updatedAt) || 0 };
+    } catch (_) { return { profile: 'natural', updatedAt: 0 }; }
+  };
+  let monitorHumanProfileState = loadMonitorHumanProfile();
+  const saveMonitorHumanProfile = () => {
+    try {
+      ensureDirs(paths);
+      atomicWriteFile(monitorHumanProfileFile, JSON.stringify({ version: 1, profile: monitorHumanProfileState.profile, updatedAt: monitorHumanProfileState.updatedAt || Date.now() }, null, 2) + '\n');
+      return true;
+    } catch (_) { return false; }
+  };
+  const monitorTabPersonas = new Map();
+  const monitorTabBusyUntil = new Map();
+  const getMonitorTabPersona = (tabId, now) => {
+    const k = String(tabId || '');
+    if (!k) return 1;
+    let rec = monitorTabPersonas.get(k);
+    if (!rec || now >= rec.nextAt) {
+      const target = 0.84 + Math.random() * 0.42;
+      const mult = rec ? Math.max(0.82, Math.min(1.30, rec.mult * 0.45 + target * 0.55)) : target;
+      rec = { mult: Math.round(mult * 100) / 100, nextAt: now + 90000 + Math.floor(Math.random() * 90000) };
+      monitorTabPersonas.set(k, rec);
+      if (monitorTabPersonas.size > 240) {
+        const firstKey = monitorTabPersonas.keys().next().value;
+        if (firstKey) monitorTabPersonas.delete(firstKey);
+      }
+    }
+    return rec.mult;
+  };
+  const sampleHumanStep = (lo, hi, pauseProb) => {
+    const u1 = Math.max(1e-6, Math.random());
+    const u2 = Math.random();
+    const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    const logN = Math.max(0, Math.min(1, (Math.exp(z * 0.42) - 0.52) / 1.45));
+    const skew = 0.58 * logN + 0.42 * Math.pow(Math.random(), 1.38);
+    let step = Math.round(lo + skew * Math.max(40, hi - lo));
+    if (Math.random() < pauseProb) step += Math.round(Math.max(40, hi - lo) * (0.30 + Math.random() * 0.46));
+    return Math.max(lo, step);
+  };
+  const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'native-auto-settings']);
+  const EMERG_STAGGER_ACTS = new Set(['town-recall', 'squad-stop-all', 'group-find-converge']);
+  const resolveHumanProfileCfg = (reqBody) => {
+    const reqP = String(reqBody?._humanProfile || reqBody?.humanProfile || '').trim();
+    const id = MONITOR_HUMAN_PROFILES[reqP] ? reqP : (MONITOR_HUMAN_PROFILES[monitorHumanProfileState.profile] ? monitorHumanProfileState.profile : 'natural');
+    return MONITOR_HUMAN_PROFILES[id];
+  };
+  const generateStaggerTimeline = (count, action, staggerMs, profileCfg, humanStaggerOn) => {
+    if (count <= 1 || !humanStaggerOn || profileCfg.id === 'off') {
+      if (action === 'reload' && staggerMs > 0 && count > 1) {
+        return Array.from({ length: count }, (_, i) => Math.min(18000, i * staggerMs));
+      }
+      return Array(count).fill(0);
+    }
+    const isEmerg = EMERG_STAGGER_ACTS.has(action);
+    const isReload = action === 'reload';
+    const slots = [];
+    let cum = 0;
+    if (isReload) {
+      const base = staggerMs > 0 ? staggerMs : Math.round(380 * profileCfg.mult);
+      const lo = Math.max(100, Math.round(base * 0.78));
+      const hi = Math.max(lo + 70, Math.round(base * 1.38));
+      for (let i = 0; i < count; i++) {
+        if (i === 0) cum = Math.round(40 + Math.random() * 110);
+        else cum += sampleHumanStep(lo, hi, profileCfg.pauseProb * 0.7);
+        slots.push(Math.min(20000, cum));
+      }
+      return slots;
+    }
+    const baseLo = isEmerg
+      ? profileCfg.emergLo
+      : (staggerMs > 0 ? Math.max(75, Math.round(staggerMs * 0.68 * profileCfg.mult)) : profileCfg.lo);
+    const baseHi = isEmerg
+      ? profileCfg.emergHi
+      : (staggerMs > 0 ? Math.max(baseLo + 80, Math.round(staggerMs * 1.38 * profileCfg.mult)) : profileCfg.hi);
+    const capMs = isEmerg ? Math.min(6000, Math.max(3200, Math.round(profileCfg.capMs * 0.35))) : profileCfg.capMs;
+    const pProb = isEmerg ? Math.min(0.10, profileCfg.pauseProb * 0.45) : profileCfg.pauseProb;
+    for (let i = 0; i < count; i++) {
+      if (i === 0) {
+        cum = isEmerg ? Math.round(35 + Math.random() * 75) : Math.round((55 + Math.random() * 145) * Math.max(0.65, Math.min(1.4, profileCfg.mult)));
+      } else {
+        cum += sampleHumanStep(baseLo, baseHi, pProb);
+      }
+      slots.push(Math.min(capMs, cum));
+    }
+    return slots;
+  };
+  const allocateCrossHostStaggerSlots = (hostCounts, action, staggerMs, profileCfg, humanStaggerOn) => {
+    const owners = [];
+    for (const item of hostCounts) {
+      const n = Math.max(0, Math.round(Number(item.n) || 0));
+      for (let i = 0; i < n; i++) owners.push(item.key);
+    }
+    const out = new Map();
+    if (owners.length <= 1) return out;
+    const timeline = generateStaggerTimeline(owners.length, action, staggerMs, profileCfg, humanStaggerOn);
+    for (let i = owners.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = owners[i]; owners[i] = owners[j]; owners[j] = tmp;
+    }
+    for (let i = 0; i < owners.length; i++) {
+      const k = owners[i];
+      if (!out.has(k)) out.set(k, []);
+      out.get(k).push(timeline[i]);
+    }
+    return out;
+  };
   const groupAutoPresetsFile = path.join(paths.dataDir, 'group-auto-presets.json');
   const loadGroupAutoStore = () => {
     try {
@@ -957,7 +1075,7 @@ function startServer(opts = {}) {
         if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
       }
     }
-    if (msg.action === 'game-auto' || msg.action === 'edison-auto' || msg.action === 'town-recall' || msg.action === 'group-hunt' || msg.action === 'group-hunt-stop' || msg.action === 'group-find' || msg.action === 'group-find-stop' || msg.action === 'group-find-converge' || msg.action === 'native-auto-settings') {
+    if (msg.action === 'game-auto' || msg.action === 'edison-auto' || msg.action === 'town-recall' || msg.action === 'group-hunt' || msg.action === 'group-hunt-stop' || msg.action === 'group-find' || msg.action === 'group-find-stop' || msg.action === 'group-find-converge' || msg.action === 'native-auto-settings' || msg.action === 'squad-human-profile') {
       scheduleMonitorBroadcast(true);
     }
   };
@@ -992,9 +1110,9 @@ function startServer(opts = {}) {
     const dispatched = [];
     const skippedPk = [];
     const needsOsFallback = [];
-    const humanStaggerOn = reqBody?.humanStagger !== false;
-    const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'native-auto-settings']);
-    const EMERG_STAGGER_ACTS = new Set(['town-recall', 'squad-stop-all']);
+    const profileCfg = resolveHumanProfileCfg(reqBody);
+    const humanStaggerOn = reqBody?.humanStagger !== false && profileCfg.id !== 'off';
+    const preSlots = Array.isArray(reqBody?._staggerSlots) ? reqBody._staggerSlots.map(x => Math.max(0, Math.round(Number(x) || 0))) : null;
 
     // Partition eligible Tier-1 targets first so we can shuffle multi-target dispatches naturally
     const eligibleTargets = [];
@@ -1020,8 +1138,9 @@ function startServer(opts = {}) {
       eligibleTargets.push(c);
     }
 
-    const useHumanGameStagger = humanStaggerOn && eligibleTargets.length > 1 && STAGGER_GAME_ACTS.has(action);
-    if (useHumanGameStagger) {
+    const useHumanGameStagger = humanStaggerOn && (eligibleTargets.length > 1 || (preSlots && preSlots.length > 0)) && STAGGER_GAME_ACTS.has(action);
+    const useReloadStagger = action === 'reload' && (staggerMs > 0 || (preSlots && preSlots.length > 0)) && (eligibleTargets.length > 1 || (preSlots && preSlots.length > 0));
+    if (useHumanGameStagger || (useReloadStagger && humanStaggerOn)) {
       for (let i = eligibleTargets.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         const tmp = eligibleTargets[i];
@@ -1030,40 +1149,52 @@ function startServer(opts = {}) {
       }
     }
 
-    const sampleSkewStep = (lo, hi, pauseProb) => {
-      const skew = 0.55 * Math.pow(Math.random(), 1.35) + 0.45 * ((Math.random() + Math.random()) * 0.5);
-      let step = Math.round(lo + skew * Math.max(40, hi - lo));
-      if (Math.random() < pauseProb) step += Math.round((hi - lo) * (0.25 + Math.random() * 0.38));
-      return Math.max(lo, step);
-    };
-
-    let staggerIdx = 0;
-    let cumDelayMs = 0;
+    const localTimeline = (useHumanGameStagger || useReloadStagger)
+      ? generateStaggerTimeline(eligibleTargets.length, action, staggerMs, profileCfg, humanStaggerOn)
+      : Array(eligibleTargets.length).fill(0);
+    const isEmerg = EMERG_STAGGER_ACTS.has(action);
     const isGroupFind = action === 'group-find';
     const sectorOffset = isGroupFind ? Math.max(0, Math.round(Number(reqBody?._sectorOffset) || 0)) : 0;
     const sectorTotal = isGroupFind ? Math.max(eligibleTargets.length, Math.round(Number(reqBody?._sectorTotal) || eligibleTargets.length)) : 1;
     let localSectorIdx = 0;
+    let slotIdx = 0;
+    let lastAssignedMs = 0;
+    const capMs = isEmerg ? Math.min(6000, Math.max(3200, Math.round((profileCfg.capMs || 12000) * 0.4))) : Math.max(12000, profileCfg.capMs || 14000);
+    const minSepFloor = isEmerg ? (profileCfg.emergLo || 95) : (staggerMs > 0 ? Math.max(75, Math.round(staggerMs * 0.68 * profileCfg.mult)) : (profileCfg.lo || 185));
     for (const c of eligibleTargets) {
       let delayMs = 0;
-      if (action === 'reload' && staggerMs > 0) {
-        if (staggerIdx > 0) {
-          const jStep = humanStaggerOn ? Math.max(100, Math.round(staggerMs * (0.88 + Math.random() * 0.24))) : staggerMs;
-          cumDelayMs += jStep;
-        }
-        delayMs = Math.min(12000, cumDelayMs);
-      } else if (useHumanGameStagger) {
-        const isEmerg = EMERG_STAGGER_ACTS.has(action);
-        const baseLo = isEmerg ? 95 : (staggerMs > 0 ? Math.max(95, Math.round(staggerMs * 0.72)) : 185);
-        const baseHi = isEmerg ? 245 : (staggerMs > 0 ? Math.max(baseLo + 80, Math.round(staggerMs * 1.35)) : 490);
-        const capMs = isEmerg ? 4500 : 12000;
-        if (staggerIdx === 0) {
-          cumDelayMs = isEmerg ? Math.round(35 + Math.random() * 75) : Math.round(55 + Math.random() * 135);
-        } else {
-          cumDelayMs += sampleSkewStep(baseLo, baseHi, isEmerg ? 0.08 : 0.18);
-        }
-        delayMs = Math.min(capMs, cumDelayMs);
+      if (preSlots && slotIdx < preSlots.length) {
+        const persona = getMonitorTabPersona(c.tabId, now);
+        const microJitter = humanStaggerOn ? Math.round((Math.random() - 0.5) * 24 * persona) : 0;
+        delayMs = Math.max(0, Math.min(capMs, preSlots[slotIdx] + microJitter));
+      } else if (preSlots && preSlots.length > 0) {
+        const extraStep = sampleHumanStep(Math.max(95, profileCfg.lo || 180), Math.max(220, profileCfg.hi || 450), profileCfg.pauseProb || 0.15);
+        delayMs = Math.min(capMs, Math.max(lastAssignedMs, preSlots[preSlots.length - 1]) + extraStep);
+      } else if (useHumanGameStagger || useReloadStagger) {
+        const baseSlot = localTimeline[slotIdx] || 0;
+        const persona = humanStaggerOn ? getMonitorTabPersona(c.tabId, now) : 1;
+        const microJitter = (humanStaggerOn && slotIdx > 0) ? Math.round((persona - 1) * 55) : 0;
+        delayMs = Math.max(slotIdx > 0 ? (lastAssignedMs + minSepFloor) : 0, Math.min(capMs, baseSlot + microJitter));
+        delayMs = Math.min(capMs, delayMs);
       }
-      staggerIdx++;
+      // Inter-command cooldown awareness: never slam the same tab with two rapid console commands 20ms apart
+      if (humanStaggerOn && STAGGER_GAME_ACTS.has(action) && !isEmerg) {
+        const prevBusy = monitorTabBusyUntil.get(c.tabId) || 0;
+        if (prevBusy > now + delayMs - 140) {
+          const pad = Math.round(180 + Math.random() * 280);
+          delayMs = Math.min(capMs, Math.max(delayMs, (prevBusy - now) + pad));
+        }
+      }
+      if (STAGGER_GAME_ACTS.has(action)) {
+        monitorTabBusyUntil.set(c.tabId, now + delayMs);
+        if (monitorTabBusyUntil.size > 300) {
+          for (const [tk, exp] of monitorTabBusyUntil) {
+            if (exp < now - 15000) monitorTabBusyUntil.delete(tk);
+          }
+        }
+      }
+      lastAssignedMs = delayMs;
+      slotIdx++;
       const assignedSector = isGroupFind ? (sectorOffset + (localSectorIdx++)) : 0;
       const cmdPayload = isGroupFind
         ? { ...payload, sectorIndex: assignedSector, sectorTotal }
@@ -1088,9 +1219,16 @@ function startServer(opts = {}) {
       }
     }
 
+    const delays = dispatched.map(d => Number(d.delayMs) || 0).sort((a, b) => a - b);
+    const minDelayMs = delays.length ? delays[0] : 0;
+    const maxDelayMs = delays.length ? delays[delays.length - 1] : 0;
     return {
       ok: true,
       action,
+      humanProfile: profileCfg.id,
+      staggerSpanMs: delays.length > 1 ? Math.max(0, maxDelayMs - minDelayMs) : maxDelayMs,
+      minDelayMs,
+      maxDelayMs,
       totalMatched: targets.length,
       dispatchedCount: dispatched.length,
       skippedPkCount: skippedPk.length,
@@ -1179,34 +1317,49 @@ function startServer(opts = {}) {
     let hasLocalTargets = isBulk;
     const remoteCalls = [];
     const remoteErrors = [];
+    const profileCfg = resolveHumanProfileCfg(reqBody);
+    const humanStaggerOn = reqBody?.humanStagger !== false && profileCfg.id !== 'off';
+    const reqStaggerMs = Math.max(0, Math.min(5000, Math.round(Number(reqBody?.staggerMs) || 0)));
+    const needGlobalStagger = !Array.isArray(reqBody?._staggerSlots) && humanStaggerOn && (STAGGER_GAME_ACTS.has(action) || (action === 'reload' && reqStaggerMs > 0));
 
     if (isBulk) {
       let localBody = effBody;
       const remoteSectors = new Map();
+      const localChars = (buildMonitorSnapshot(Date.now(), { localOnly: true }).characters || []);
+      const localEst = localChars.filter(c => !c.basicOnly && !!c.controlCapable && !c.stale).length;
+      const nodeEsts = [];
+      for (const ns of remoteNodeStates.values()) {
+        if (!ns.connected) continue;
+        const cnt = (ns.characters || []).filter(c => !c.basicOnly && !!c.controlCapable && !c.stale).length;
+        nodeEsts.push({ ns, cnt });
+      }
       if (action === 'group-find' && !(Number(reqBody?._sectorTotal) > 0)) {
-        const localChars = (buildMonitorSnapshot(Date.now(), { localOnly: true }).characters || []);
-        const localEst = localChars.filter(c => !c.basicOnly && !!c.controlCapable && !c.stale).length;
-        let totalSectors = localEst;
-        const nodeEsts = [];
-        for (const ns of remoteNodeStates.values()) {
-          if (!ns.connected) continue;
-          const cnt = (ns.characters || []).filter(c => !c.basicOnly && !!c.controlCapable && !c.stale).length;
-          nodeEsts.push({ ns, cnt });
-          totalSectors += cnt;
-        }
+        let totalSectors = localEst + nodeEsts.reduce((acc, x) => acc + x.cnt, 0);
         totalSectors = Math.max(1, totalSectors);
-        localBody = { ...effBody, _sectorOffset: 0, _sectorTotal: totalSectors };
+        localBody = { ...localBody, _sectorOffset: 0, _sectorTotal: totalSectors };
         let off = localEst;
         for (const item of nodeEsts) {
           remoteSectors.set(item.ns.cfg.id, { _sectorOffset: off, _sectorTotal: totalSectors });
           off += item.cnt;
         }
       }
+      // Cross-host interleaved stagger slots when targets exist across multiple hosts
+      const activeHostCounts = [];
+      if (localEst > 0) activeHostCounts.push({ key: 'local', n: localEst });
+      for (const item of nodeEsts) if (item.cnt > 0) activeHostCounts.push({ key: item.ns.cfg.id, n: item.cnt });
+      const crossSlots = (needGlobalStagger && activeHostCounts.length > 1)
+        ? allocateCrossHostStaggerSlots(activeHostCounts, action, reqStaggerMs, profileCfg, humanStaggerOn)
+        : new Map();
+      if (crossSlots.has('local')) {
+        localBody = { ...localBody, _staggerSlots: crossSlots.get('local'), _humanProfile: profileCfg.id };
+      }
       localRes = dispatchMonitorControlLocal(localBody, rawTargets);
       for (const ns of remoteNodeStates.values()) {
         if (ns.connected) {
           const sec = remoteSectors.get(ns.cfg.id);
-          remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, sec ? { ...effBody, ...sec } : effBody, rawTargets) });
+          const slots = crossSlots.get(ns.cfg.id);
+          const rBody = { ...effBody, _humanProfile: profileCfg.id, ...(sec || {}), ...(slots ? { _staggerSlots: slots } : {}) };
+          remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, rBody, rawTargets) });
         } else remoteErrors.push({ nodeId: ns.cfg.id, label: ns.cfg.label, error: 'REMOTE_OFFLINE' });
       }
     } else if (Array.isArray(rawTargets)) {
@@ -1227,39 +1380,49 @@ function startServer(opts = {}) {
       hasLocalTargets = localList.length > 0;
       let localBody = effBody;
       const remoteSectors = new Map();
+      const localSet = new Set(localList);
+      const localChars = (buildMonitorSnapshot(Date.now(), { localOnly: true }).characters || []);
+      const localEst = localList.length
+        ? localChars.filter(c => (localSet.has(c.tabId) || localSet.has(c.charKey)) && !c.basicOnly && !!c.controlCapable && !c.stale).length
+        : 0;
+      const nodeEsts = [];
+      for (const [nid, tList] of byNode) {
+        const ns = remoteNodeStates.get(nid);
+        if (!ns || !ns.connected) continue;
+        const pfx = 'remote:' + nid + ':';
+        const want = new Set(tList.map(x => pfx + x));
+        const cnt = (ns.characters || []).filter(c => (want.has(c.tabId) || want.has(c.charKey)) && !c.basicOnly && !!c.controlCapable && !c.stale).length || tList.length;
+        nodeEsts.push({ nid, cnt });
+      }
       if (action === 'group-find' && !(Number(reqBody?._sectorTotal) > 0)) {
-        const localSet = new Set(localList);
-        const localChars = (buildMonitorSnapshot(Date.now(), { localOnly: true }).characters || []);
-        const localEst = localList.length
-          ? localChars.filter(c => (localSet.has(c.tabId) || localSet.has(c.charKey)) && !c.basicOnly && !!c.controlCapable && !c.stale).length
-          : 0;
-        let totalSectors = localEst;
-        const nodeEsts = [];
-        for (const [nid, tList] of byNode) {
-          const ns = remoteNodeStates.get(nid);
-          if (!ns || !ns.connected) continue;
-          const pfx = 'remote:' + nid + ':';
-          const want = new Set(tList.map(x => pfx + x));
-          const cnt = (ns.characters || []).filter(c => (want.has(c.tabId) || want.has(c.charKey)) && !c.basicOnly && !!c.controlCapable && !c.stale).length || tList.length;
-          nodeEsts.push({ nid, cnt });
-          totalSectors += cnt;
-        }
+        let totalSectors = localEst + nodeEsts.reduce((acc, x) => acc + x.cnt, 0);
         totalSectors = Math.max(1, totalSectors);
-        localBody = { ...effBody, _sectorOffset: 0, _sectorTotal: totalSectors };
+        localBody = { ...localBody, _sectorOffset: 0, _sectorTotal: totalSectors };
         let off = localEst;
         for (const item of nodeEsts) {
           remoteSectors.set(item.nid, { _sectorOffset: off, _sectorTotal: totalSectors });
           off += item.cnt;
         }
       }
+      const activeHostCounts = [];
+      if (localEst > 0) activeHostCounts.push({ key: 'local', n: localEst });
+      for (const item of nodeEsts) if (item.cnt > 0) activeHostCounts.push({ key: item.nid, n: item.cnt });
+      const crossSlots = (needGlobalStagger && activeHostCounts.length > 1)
+        ? allocateCrossHostStaggerSlots(activeHostCounts, action, reqStaggerMs, profileCfg, humanStaggerOn)
+        : new Map();
+      if (crossSlots.has('local')) {
+        localBody = { ...localBody, _staggerSlots: crossSlots.get('local'), _humanProfile: profileCfg.id };
+      }
       localRes = localList.length
         ? dispatchMonitorControlLocal(localBody, localList)
-        : { ok: true, action, totalMatched: 0, dispatchedCount: 0, skippedPkCount: 0, fallbackCount: 0, dispatched: [], skippedPk: [], needsOsFallback: [] };
+        : { ok: true, action, humanProfile: profileCfg.id, staggerSpanMs: 0, minDelayMs: 0, maxDelayMs: 0, totalMatched: 0, dispatchedCount: 0, skippedPkCount: 0, fallbackCount: 0, dispatched: [], skippedPk: [], needsOsFallback: [] };
       for (const [nid, tList] of byNode) {
         const ns = remoteNodeStates.get(nid);
         if (ns && ns.connected) {
           const sec = remoteSectors.get(nid);
-          remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, sec ? { ...effBody, ...sec } : effBody, tList) });
+          const slots = crossSlots.get(nid);
+          const rBody = { ...effBody, _humanProfile: profileCfg.id, ...(sec || {}), ...(slots ? { _staggerSlots: slots } : {}) };
+          remoteCalls.push({ ns, promise: forwardMonitorControlToNode(ns, rBody, tList) });
         } else {
           remoteErrors.push({ nodeId: nid, label: ns?.cfg?.label || nid, error: ns ? 'REMOTE_OFFLINE' : 'REMOTE_UNKNOWN' });
         }
@@ -1278,6 +1441,10 @@ function startServer(opts = {}) {
     const merged = {
       ok: true,
       action,
+      humanProfile: profileCfg.id,
+      staggerSpanMs: 0,
+      minDelayMs: 0,
+      maxDelayMs: 0,
       totalMatched: localRes.totalMatched || 0,
       dispatchedCount: localRes.dispatchedCount || 0,
       skippedPkCount: localRes.skippedPkCount || 0,
@@ -1304,6 +1471,12 @@ function startServer(opts = {}) {
       for (const d of (rr.dispatched || [])) merged.dispatched.push({ ...d, tabId: pfx + d.tabId, charKey: pfx + d.charKey, charName: tag + (d.charName || '') });
       for (const s of (rr.skippedPk || [])) merged.skippedPk.push({ ...s, tabId: pfx + s.tabId, charKey: pfx + s.charKey, charName: tag + (s.charName || '') });
       for (const f of (rr.needsOsFallback || [])) merged.needsOsFallback.push({ ...f, tabId: pfx + f.tabId, charKey: pfx + f.charKey, charName: tag + (f.charName || '') });
+    }
+    const allDelays = merged.dispatched.map(d => Number(d.delayMs) || 0).sort((a, b) => a - b);
+    if (allDelays.length) {
+      merged.minDelayMs = allDelays[0];
+      merged.maxDelayMs = allDelays[allDelays.length - 1];
+      merged.staggerSpanMs = allDelays.length > 1 ? Math.max(0, merged.maxDelayMs - merged.minDelayMs) : merged.maxDelayMs;
     }
     if (remoteErrors.length) merged.remoteErrors = remoteErrors;
     if (!hasLocalTargets && remoteOkCount === 0 && remoteErrors.length) {
@@ -1397,7 +1570,7 @@ function startServer(opts = {}) {
               targets: others,
               skipPk: false,
               staggerMs: 0,
-              humanStagger: false,
+              humanStagger: true,
               payload: {
                 missionId,
                 mapId,
@@ -1567,6 +1740,7 @@ function startServer(opts = {}) {
           squadActive: m.active !== false,
           squadChannel: m.ch || ch.ch,
           squadFollowMode: '',
+          squadHumanProfile: '',
           squadFollowAllActive: !!m.followAllActive,
           squadFollowAllPhase: m.followAllPhase || 'idle',
           squadSupportOnly: !!m.supportOnly,
@@ -1793,7 +1967,12 @@ function startServer(opts = {}) {
       groupAutoPresets,
       groupAutoActive,
       findSightings: monitorFindSightings.slice(0, 20),
-      accountFilter: buildMonitorAccountFilterView(characters)
+      accountFilter: buildMonitorAccountFilterView(characters),
+      humanProfile: {
+        profile: monitorHumanProfileState.profile,
+        label: (MONITOR_HUMAN_PROFILES[monitorHumanProfileState.profile] || MONITOR_HUMAN_PROFILES.natural).label,
+        updatedAt: monitorHumanProfileState.updatedAt || 0
+      }
     };
   };
 
@@ -1964,6 +2143,7 @@ function startServer(opts = {}) {
       squadActive: !!raw.squadActive,
       squadChannel: Math.max(1, Math.min(9, Math.round(Number(raw.squadChannel) || 1))),
       squadFollowMode: String(raw.squadFollowMode || '').slice(0, 20),
+      squadHumanProfile: String(raw.squadHumanProfile || prev?.squadHumanProfile || '').slice(0, 16),
       squadFollowAllActive: !!raw.squadFollowAllActive,
       squadFollowAllPhase: String(raw.squadFollowAllPhase || 'idle').slice(0, 20),
       squadSupportOnly: !!raw.squadSupportOnly,
@@ -3009,7 +3189,7 @@ function startServer(opts = {}) {
       });
     }
 
-    const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle' || urlPath === '/api/monitor/auto-presets' || urlPath === '/api/monitor/visible-accounts';
+    const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle' || urlPath === '/api/monitor/auto-presets' || urlPath === '/api/monitor/visible-accounts' || urlPath === '/api/monitor/human-profile';
     const isSquadQueryAuthPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || isMonitorUiPath || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/find-spotted';
     if (isMonitorUiPath && originHdr) {
       const originOk = isExtOrEmptyOrigin || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(originHdr) || /^https:\/\/([a-z0-9-]+\.)?webl1\.com$/i.test(originHdr);
@@ -3153,6 +3333,27 @@ function startServer(opts = {}) {
       saveMonitorAccountFilter();
       scheduleMonitorBroadcast(true);
       return sendJson(res, 200, { ok: true, accountFilter: buildMonitorAccountFilterView(liveChars) });
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/monitor/human-profile') {
+      const cfg = MONITOR_HUMAN_PROFILES[monitorHumanProfileState.profile] || MONITOR_HUMAN_PROFILES.natural;
+      return sendJson(res, 200, { ok: true, humanProfile: { profile: cfg.id, label: cfg.label, updatedAt: monitorHumanProfileState.updatedAt || 0 } });
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/monitor/human-profile') {
+      let body;
+      try {
+        body = await readJsonBody(req, 16384);
+      } catch (err) {
+        return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message });
+      }
+      const p = String(body?.profile || '').trim();
+      if (!MONITOR_HUMAN_PROFILES[p]) return sendJson(res, 400, { ok: false, error: 'INVALID_HUMAN_PROFILE' });
+      monitorHumanProfileState = { profile: p, updatedAt: Date.now() };
+      saveMonitorHumanProfile();
+      scheduleMonitorBroadcast(true);
+      const cfg = MONITOR_HUMAN_PROFILES[p];
+      return sendJson(res, 200, { ok: true, humanProfile: { profile: cfg.id, label: cfg.label, updatedAt: monitorHumanProfileState.updatedAt } });
     }
 
     if (req.method === 'GET' && urlPath === '/api/monitor/auto-presets') {

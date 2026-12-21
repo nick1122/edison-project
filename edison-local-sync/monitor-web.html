@@ -377,6 +377,13 @@
     <div class="top-right">
       <span id="conn-badge" class="badge warn"><i class="pulse"></i><span id="conn-txt">連線中…</span></span>
       <span id="meta-txt" class="meta-txt">載入中…</span>
+      <select class="sel" id="human-profile-sel" style="min-width:128px;max-width:150px" title="全域擬人錯峰節奏：同時套用於本機＋所有遠端主機的跨機交錯派發引擎">
+        <option value="natural">🧑 標準擬人</option>
+        <option value="stealth">🥷 深度防偵測</option>
+        <option value="fast">⚡ 緊急快速</option>
+        <option value="off">🔓 關閉錯峰</option>
+      </select>
+      <button class="btn sm pri" id="btn-sync-squad-human" type="button" title="將目前選擇的擬人節奏一鍵同步寫入目標帳號的「組隊擬人設定」">🧠 同步組隊擬人</button>
       <button class="btn sm gold" id="btn-acct-cfg" type="button" title="獨立設定要顯示在主控台內的帳號（只有勾選的帳號才會出現並參與操作）">👤 帳號設定</button>
       <button class="btn sm" id="btn-refresh" title="強制刷新快照">↻ 刷新</button>
       <button class="btn sm" id="btn-prune" title="移除逾時離線分頁">🧹 清離線</button>
@@ -837,6 +844,7 @@
   let huntTeleports = [];
   let groupAutoPresets = [];
   let groupAutoActive = null;
+  let humanProfile = 'natural';
   let naActiveHydrated = false;
   let naBusy = false;
   let latestSpotted = null;
@@ -1644,6 +1652,11 @@
     if (Array.isArray(snap.huntBookmarks)) huntBookmarks = snap.huntBookmarks.slice();
     if (Array.isArray(snap.huntTeleports)) huntTeleports = snap.huntTeleports.slice();
     if (Array.isArray(snap.groupAutoPresets)) groupAutoPresets = snap.groupAutoPresets.slice();
+    if (snap.humanProfile && typeof snap.humanProfile === 'object' && snap.humanProfile.profile) {
+      humanProfile = String(snap.humanProfile.profile);
+      const hpSel = $('human-profile-sel');
+      if (hpSel && document.activeElement !== hpSel && hpSel.value !== humanProfile) hpSel.value = humanProfile;
+    }
     if (snap.groupAutoActive && typeof snap.groupAutoActive === 'object') {
       groupAutoActive = snap.groupAutoActive;
       if (!naActiveHydrated && !$('na-modal')?.classList.contains('open')) {
@@ -1722,14 +1735,25 @@
     }
   }
 
+  const HUMAN_PROFILE_LABELS = { fast: '⚡緊急快速', natural: '🧑標準擬人', stealth: '🥷深度防偵測', off: '🔓關閉錯峰' };
+  function formatHumanSpan(res) {
+    const sp = num(res?.staggerSpanMs);
+    const hp = String(res?.humanProfile || '');
+    if (sp > 0 && hp && hp !== 'off') {
+      return ' · ' + (HUMAN_PROFILE_LABELS[hp] || hp) + ' 跨距 ' + (sp >= 1000 ? ((sp / 1000).toFixed(1) + 's') : (sp + 'ms'));
+    }
+    return '';
+  }
+
   function reportCtrlToast(label, res, fallbackZeroMsg) {
     const rErrs = Array.isArray(res?.remoteErrors) ? res.remoteErrors : [];
     const rErrMsg = rErrs.length ? ('（遠端異常：' + rErrs.map(e => (e.label || e.nodeId) + '=' + (e.error || '離線')).join(', ') + '）') : '';
     if (!res || !res.ok) return showToast('⚠ ' + label + '失敗：' + (res?.error || '中樞未回應') + rErrMsg, 'err', 4800);
     const sent = num(res.dispatchedCount);
     const fb = num(res.fallbackCount);
+    const spanTxt = formatHumanSpan(res);
     if (sent > 0) {
-      showToast('⚡ ' + label + '：已送出 ' + sent + ' 隻' + (fb > 0 ? ('（另有 ' + fb + ' 隻舊版需升級）') : '') + rErrMsg, rErrs.length ? 'warn' : 'ok', rErrs.length ? 4600 : 3200);
+      showToast('⚡ ' + label + '：已送出 ' + sent + ' 隻' + spanTxt + (fb > 0 ? ('（另有 ' + fb + ' 隻舊版需升級）') : '') + rErrMsg, rErrs.length ? 'warn' : 'ok', rErrs.length ? 4600 : 3500);
     } else {
       showToast(fallbackZeroMsg || ('⚠ ' + label + '：沒有可遙控目標' + (fb > 0 ? ('（' + fb + ' 隻舊版需 F5 升級）') : '') + rErrMsg), 'warn', 4500);
     }
@@ -2039,6 +2063,31 @@
     }
   }
   $('btn-acct-cfg').onclick = openAcctModal;
+  if ($('human-profile-sel')) {
+    $('human-profile-sel').onchange = async () => {
+      const p = $('human-profile-sel').value || 'natural';
+      try {
+        const r = await fetch('/api/monitor/human-profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
+          body: JSON.stringify({ profile: p })
+        });
+        const j = await r.json();
+        if (j?.ok) {
+          humanProfile = j.humanProfile?.profile || p;
+          showToast('🧠 全域跨機擬人節奏已切換為：' + (j.humanProfile?.label || HUMAN_PROFILE_LABELS[humanProfile] || humanProfile) + '（桌面／網頁共享）');
+        } else showToast('⚠ 切換擬人節奏失敗：' + (j?.error || r.status), 'err');
+      } catch (e) { showToast('⚠ 切換擬人節奏失敗：' + e.message, 'err'); }
+    };
+  }
+  if ($('btn-sync-squad-human')) {
+    $('btn-sync-squad-human').onclick = async () => {
+      const tgt = resolveActionTargets();
+      if (!tgt.ok) return;
+      const p = $('human-profile-sel')?.value || humanProfile || 'natural';
+      reportCtrlToast('同步組隊擬人節奏 [' + (HUMAN_PROFILE_LABELS[p] || p) + ' → ' + tgt.label + ']', await sendControl('squad-human-profile', tgt.targets, { profile: p }));
+    };
+  }
   $('btn-acct-close-x').onclick = closeAcctModal;
   $('btn-acct-cancel').onclick = closeAcctModal;
   $('acct-modal').addEventListener('click', (e) => { if (e.target === $('acct-modal')) closeAcctModal(); });

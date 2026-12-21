@@ -41,6 +41,8 @@ public partial class MainWindow : Window
     private List<HuntTeleportItem> _huntTeleports = new();
     private List<GroupAutoPresetItem> _groupAutoPresets = new();
     private Dictionary<string, object?>? _savedGroupNativeAutoPatch;
+    private string _humanProfile = "natural";
+    private bool _syncingHumanCombo;
     private FindSpottedEvent? _latestFindSpotted;
     private long _lastFindSpottedAtShown;
     private int _findSightingCount;
@@ -468,6 +470,11 @@ public partial class MainWindow : Window
         _huntBookmarks = snap.HuntBookmarks ?? new List<HuntBookmarkItem>();
         _huntTeleports = snap.HuntTeleports ?? new List<HuntTeleportItem>();
         _groupAutoPresets = snap.GroupAutoPresets ?? new List<GroupAutoPresetItem>();
+        if (snap.HumanProfile != null && !string.IsNullOrWhiteSpace(snap.HumanProfile.Profile))
+        {
+            _humanProfile = snap.HumanProfile.Profile;
+            SyncHumanProfileComboUi(_humanProfile);
+        }
         if (_savedGroupNativeAutoPatch == null && snap.GroupAutoActive.HasValue && snap.GroupAutoActive.Value.ValueKind == JsonValueKind.Object)
         {
             try
@@ -1796,7 +1803,8 @@ public partial class MainWindow : Window
         {
             var pkSkipTxt = res.SkippedPkCount > 0 ? $" · 跳過PK {res.SkippedPkCount} 隻" : "";
             var fbTxt = res.FallbackCount > 0 ? $" · 舊版未援 {res.FallbackCount} 隻" : "";
-            var summary = $"🧭 群體掛機 [{scopeLabel} → {destDesc}]：已派發 {res.DispatchedCount} 隻{pkSkipTxt}{fbTxt}{rErr}";
+            var spanTxt = FormatHumanSpanSuffix(res);
+            var summary = $"🧭 群體掛機 [{scopeLabel} → {destDesc}]：已派發 {res.DispatchedCount} 隻{spanTxt}{pkSkipTxt}{fbTxt}{rErr}";
             ShowToast(summary, 5.5);
             AddAlertEvent("info", "群體掛機", scopeLabel, $"前往 {destDesc}（派發 {res.DispatchedCount} 隻）");
         }
@@ -2183,15 +2191,80 @@ public partial class MainWindow : Window
         catch { return null; }
     }
 
+    private static string FormatHumanSpanSuffix(MonitorControlResult? res)
+    {
+        if (res == null || res.StaggerSpanMs <= 0 || string.IsNullOrEmpty(res.HumanProfile) || res.HumanProfile == "off") return "";
+        var lbl = res.HumanProfile switch
+        {
+            "fast" => "⚡緊急快速",
+            "stealth" => "🥷深度防偵測",
+            "natural" => "🧑標準擬人",
+            _ => res.HumanProfile
+        };
+        var span = res.StaggerSpanMs >= 1000 ? $"{res.StaggerSpanMs / 1000.0:0.0}s" : $"{res.StaggerSpanMs}ms";
+        return $" · {lbl} 跨距 {span}";
+    }
+
+    private void SyncHumanProfileComboUi(string profile)
+    {
+        if (HumanProfileCombo == null) return;
+        _syncingHumanCombo = true;
+        try
+        {
+            foreach (var item in HumanProfileCombo.Items)
+            {
+                if (item is ComboBoxItem cbi && string.Equals(cbi.Tag?.ToString(), profile, StringComparison.Ordinal))
+                {
+                    if (HumanProfileCombo.SelectedItem != cbi) HumanProfileCombo.SelectedItem = cbi;
+                    break;
+                }
+            }
+        }
+        finally { _syncingHumanCombo = false; }
+    }
+
     private async Task RunBulkActionAsync(string action, string label, object payload)
     {
         if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel)) return;
         var res = await SendServerControlAsync(action, targets, false, 0, payload);
         var rErr = FormatRemoteErrorsSuffix(res);
+        var spanTxt = FormatHumanSpanSuffix(res);
         if (res == null || !res.Ok) ShowToast($"⚠ [{scopeLabel}] {label}失敗：{res?.Error ?? "本機服務未連線"}{rErr}", 5);
-        else if (res.DispatchedCount > 0) ShowToast($"⚡ [{scopeLabel}] {label}：已送出 {res.DispatchedCount} 隻" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版需升級）" : "") + rErr, 5);
+        else if (res.DispatchedCount > 0) ShowToast($"⚡ [{scopeLabel}] {label}：已送出 {res.DispatchedCount} 隻{spanTxt}" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版需升級）" : "") + rErr, 5);
         else ShowToast($"⚠ [{scopeLabel}] 目前沒有已升級 7.0.165 的可遙控分頁（請先按「🖥 強刷 Chromium」升級）{rErr}", 5);
     }
+
+    private async void HumanProfileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingHumanCombo || !IsLoaded) return;
+        var p = (HumanProfileCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "natural";
+        if (string.Equals(p, _humanProfile, StringComparison.Ordinal)) return;
+        await SafeUiAsync(async () =>
+        {
+            if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+            if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return; }
+            var url = $"http://127.0.0.1:{_port}/api/monitor/human-profile?tk={Uri.EscapeDataString(_token)}";
+            var json = JsonSerializer.Serialize(new { profile = p });
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var resp = await _http.PostAsync(url, content, _cts.Token);
+            var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
+            using var doc = JsonDocument.Parse(txt);
+            if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+            {
+                _humanProfile = p;
+                var lbl = p switch { "fast" => "⚡ 緊急快速", "stealth" => "🥷 深度防偵測", "off" => "🔓 關閉錯峰", _ => "🧑 標準擬人" };
+                ShowToast($"🧠 全域跨機擬人節奏已切換為：{lbl}（桌面／網頁主控台共享）", 4.5);
+            }
+            else ShowToast("⚠ 切換全域擬人節奏失敗", 4.5);
+        }, "切換擬人節奏");
+    }
+
+    private async void SyncSquadHumanBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        var p = (HumanProfileCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? _humanProfile;
+        var lbl = p switch { "fast" => "⚡緊急快速", "stealth" => "🥷深度防偵測", "off" => "🔓關閉錯峰", _ => "🧑標準擬人" };
+        await RunBulkActionAsync("squad-human-profile", $"同步組隊擬人節奏 [{lbl}]", new { profile = p });
+    }, "同步組隊擬人");
 
     private async Task<string?> FetchDebugBundleJsonAsync()
     {
