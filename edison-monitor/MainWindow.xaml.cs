@@ -468,6 +468,15 @@ public partial class MainWindow : Window
         _huntBookmarks = snap.HuntBookmarks ?? new List<HuntBookmarkItem>();
         _huntTeleports = snap.HuntTeleports ?? new List<HuntTeleportItem>();
         _groupAutoPresets = snap.GroupAutoPresets ?? new List<GroupAutoPresetItem>();
+        if (_savedGroupNativeAutoPatch == null && snap.GroupAutoActive.HasValue && snap.GroupAutoActive.Value.ValueKind == JsonValueKind.Object)
+        {
+            try
+            {
+                _savedGroupNativeAutoPatch = JsonSerializer.Deserialize<Dictionary<string, object?>>(snap.GroupAutoActive.Value.GetRawText(), JsonOpts);
+                UpdateGhApplyNaUi();
+            }
+            catch { }
+        }
         RefreshGroupHuntPresets();
         RefreshGridView();
         UpdateSelectionScopeUi();
@@ -1762,6 +1771,10 @@ public partial class MainWindow : Window
 
         var destDesc = (string.IsNullOrWhiteSpace(spotName) ? $"地圖 {mapId}" : spotName) + (x.HasValue && y.HasValue ? $" ({x.Value},{y.Value})" : "");
         var includeNa = GhApplyNativeAutoCheck?.IsChecked == true && _savedGroupNativeAutoPatch != null;
+        if (GhApplyNativeAutoCheck?.IsChecked == true && _savedGroupNativeAutoPatch == null)
+        {
+            ShowToast("⚠ 已勾選「出發同步內建AUTO」，但尚未設定配置（請先按「⚙ 內建AUTO設置」）", 4.5);
+        }
         ShowToast($"🧭 正在派發【{scopeLabel}】前往 {destDesc}{(includeNa ? "（同步套用內建AUTO）" : "")}...");
         var payload = new Dictionary<string, object?>
         {
@@ -2065,9 +2078,20 @@ public partial class MainWindow : Window
         catch { return null; }
     }
 
+    private void UpdateGhApplyNaUi()
+    {
+        if (GhApplyNativeAutoCheck == null) return;
+        GhApplyNativeAutoCheck.ToolTip = _savedGroupNativeAutoPatch != null
+            ? "已載入群體內建 AUTO 配置（出發移動時將一併同步給目標帳號）"
+            : "尚未設定群體內建 AUTO 配置（請先點擊「⚙ 內建AUTO設置」儲存配置）";
+    }
+
     private void OpenGroupAutoSettingsBtn_Click(object sender, RoutedEventArgs e)
     {
         var checkedChars = GetCheckedLiveChars();
+        var targetList = checkedChars.Count > 0
+            ? checkedChars
+            : (OnlyCheckedToggle.IsChecked == true ? new List<CharacterTelemetry>() : _latestChars.ToList());
         var scopeTxt = checkedChars.Count > 0
             ? $"🎯 將套用至：已勾選 {checkedChars.Count} / {_latestChars.Count} 隻帳號"
             : (OnlyCheckedToggle.IsChecked == true
@@ -2082,12 +2106,14 @@ public partial class MainWindow : Window
             async (patch, staggerMs, alsoStartGameAuto) =>
             {
                 _savedGroupNativeAutoPatch = patch;
+                UpdateGhApplyNaUi();
                 if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel))
                     return "⚠ 已啟用「僅對勾選做動」，請先勾選至少 1 個帳號！";
                 if (patch.TryGetValue("sections", out var secsObj) && secsObj is List<string> sList && sList.Count == 0)
                     return "⚠ 請至少勾選 1 個要套用的設定分區！";
 
-                var res = await SendServerControlAsync("native-auto-settings", targets, skipPk: false, staggerMs: staggerMs, payload: patch);
+                var sendPayload = new Dictionary<string, object?>(patch) { ["startGameAuto"] = alsoStartGameAuto };
+                var res = await SendServerControlAsync("native-auto-settings", targets, skipPk: false, staggerMs: staggerMs, payload: sendPayload);
                 var rErr = FormatRemoteErrorsSuffix(res);
                 if (res == null || !res.Ok)
                 {
@@ -2101,22 +2127,13 @@ public partial class MainWindow : Window
                     ShowToast(zMsg, 5);
                     return zMsg;
                 }
-                var okMsg = $"⚙ [{scopeLabel}] 已派發完整內建 AUTO 設置給 {res.DispatchedCount} 隻" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版）" : "") + rErr;
+                var okMsg = $"⚙ [{scopeLabel}] 已派發完整內建 AUTO 設置" + (alsoStartGameAuto ? "並開啟遊戲 AUTO" : "") + $"（{res.DispatchedCount} 隻）" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版）" : "") + rErr;
                 ShowToast(okMsg, 5.5);
-                AddAlertEvent("info", "內建AUTO設置", scopeLabel, $"批次套用內建 AUTO（{res.DispatchedCount} 隻）");
-                if (alsoStartGameAuto)
-                {
-                    await SafeDelay(650, _cts.Token);
-                    var gRes = await SendServerControlAsync("game-auto", targets, skipPk: false, staggerMs: Math.Max(250, staggerMs), payload: new { on = true });
-                    if (gRes != null && gRes.Ok && gRes.DispatchedCount > 0)
-                    {
-                        okMsg += $" · 已開啟遊戲 AUTO ({gRes.DispatchedCount} 隻)";
-                        ShowToast(okMsg, 5.5);
-                    }
-                }
+                AddAlertEvent("info", "內建AUTO設置", scopeLabel, $"批次套用內建 AUTO{(alsoStartGameAuto ? "並開掛" : "")}（{res.DispatchedCount} 隻）");
                 return okMsg;
             },
-            SaveOrDeleteAutoPresetAsync)
+            SaveOrDeleteAutoPresetAsync,
+            targetList)
         {
             Owner = this
         };
@@ -2124,11 +2141,14 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog() == true)
         {
             _savedGroupNativeAutoPatch = dlg.CurrentPatch;
-            ShowToast("✓ 已儲存群體內建 AUTO 配置（勾選「出發同步內建AUTO」即可於出發時一併套用）", 4.5);
+            UpdateGhApplyNaUi();
+            _ = SaveOrDeleteAutoPresetAsync("set-active", "", _savedGroupNativeAutoPatch);
+            ShowToast("✓ 已儲存群體內建 AUTO 配置（桌面／網頁共享，勾選「出發同步內建AUTO」即可於出發時一併套用）", 4.5);
         }
         else
         {
             _savedGroupNativeAutoPatch = dlg.CurrentPatch;
+            UpdateGhApplyNaUi();
         }
     }
 

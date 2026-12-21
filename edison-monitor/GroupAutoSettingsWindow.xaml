@@ -7,7 +7,8 @@
         WindowStartupLocation="CenterOwner"
         Background="#09101E"
         Foreground="#EEF5FF"
-        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif">
+        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
+        Loaded="Window_Loaded">
     <Window.Resources>
         <Style x:Key="NaCard" TargetType="Border">
             <Setter Property="Background" Value="#111C30"/>
@@ -157,6 +158,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -178,23 +180,35 @@
         <Border Grid.Row="1" Background="#0E182B" BorderBrush="#23385A" BorderThickness="1" CornerRadius="9" Padding="10,7" Margin="0,0,0,8">
             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock Text="📥 從角色讀取：" Foreground="#BDD3F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                <ComboBox x:Name="SrcCharCombo" Style="{StaticResource NaCmb}" Width="185"/>
-                <Button Content="讀取設定" Style="{StaticResource NaPriBtn}" Padding="9,4" Margin="0,0,10,0" Click="LoadCharBtn_Click"/>
+                <ComboBox x:Name="SrcCharCombo" Style="{StaticResource NaCmb}" Width="175"/>
+                <Button Content="讀取設定" Style="{StaticResource NaPriBtn}" Padding="9,4" Margin="0,0,6,0" Click="LoadCharBtn_Click"/>
+                <CheckBox x:Name="ChkLoadKeepPersonal" Content="保留原藥水/變身" Style="{StaticResource NaChk}" IsChecked="True"
+                          ToolTip="讀取單一角色時，將主藥水／第二藥水／變身維持「保留各角原設」，避免批次派發時誤覆蓋其他職業的藥水或變身"/>
 
                 <TextBlock Text="💾 群體範本：" Foreground="#BDD3F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                <ComboBox x:Name="PresetCombo" Style="{StaticResource NaCmb}" Width="185"/>
+                <ComboBox x:Name="PresetCombo" Style="{StaticResource NaCmb}" Width="175" SelectionChanged="PresetCombo_SelectionChanged"/>
                 <Button Content="套用範本" Style="{StaticResource NaBtn}" Padding="8,4" Margin="0,0,6,0" Click="LoadPresetBtn_Click"/>
                 <TextBox x:Name="PresetNameBox" Style="{StaticResource NaInp}" Width="118" HorizontalContentAlignment="Left" ToolTip="輸入新範本名稱（例如：打幣標準、傲慢高壓）"/>
-                <Button Content="💾 存為範本" Style="{StaticResource NaGoldBtn}" Padding="9,4" Margin="0,0,4,0" Click="SavePresetBtn_Click"/>
-                <Button Content="🗑 刪除" Style="{StaticResource NaDangerBtn}" Padding="8,4" Margin="0,0,10,0" Click="DeletePresetBtn_Click"/>
+                <Button x:Name="BtnSavePreset" Content="💾 存為範本" Style="{StaticResource NaGoldBtn}" Padding="9,4" Margin="0,0,4,0" Click="SavePresetBtn_Click"/>
+                <Button x:Name="BtnDeletePreset" Content="🗑 刪除" Style="{StaticResource NaDangerBtn}" Padding="8,4" Margin="0,0,10,0" Click="DeletePresetBtn_Click"/>
 
                 <Button Content="☑ 全選分區" Style="{StaticResource NaBtn}" Padding="8,4" Margin="0,0,4,0" Click="SecAllBtn_Click"/>
                 <Button Content="☐ 全取消" Style="{StaticResource NaBtn}" Padding="8,4" Click="SecNoneBtn_Click"/>
             </WrapPanel>
         </Border>
 
+        <!-- Live Target Summary & Inline Validation Strip -->
+        <StackPanel Grid.Row="2" Margin="0,0,0,6">
+            <Border Background="#0C172B" BorderBrush="#213758" BorderThickness="1" CornerRadius="8" Padding="10,5">
+                <TextBlock x:Name="TargetSummaryText" Text="📊 正在讀取目標帳號現況…" Foreground="#BCD3EF" FontSize="11.5" TextWrapping="Wrap"/>
+            </Border>
+            <Border x:Name="ValidationBorder" Background="#2B1E0E" BorderBrush="#B4691E" BorderThickness="1" CornerRadius="8" Padding="10,5" Margin="0,5,0,0" Visibility="Collapsed">
+                <TextBlock x:Name="ValidationText" Foreground="#FFD599" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            </Border>
+        </StackPanel>
+
         <!-- Scrollable 6-Section Editor -->
-        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
             <UniformGrid Columns="2">
                 <!-- 1. 狩獵與巡邏 -->
                 <Border x:Name="CardHunt" Style="{StaticResource NaCard}">
@@ -499,15 +513,19 @@
                             </ComboBox>
                             <TextBlock Text="寵物補魔" Foreground="#C6DAFA" VerticalAlignment="Center"/>
                             <TextBox x:Name="TxtPetMpPct" Style="{StaticResource NaInp}" Width="44" Text="30"/>
-                            <TextBlock Text="%" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBlock Text="%" Foreground="#C6DAFA" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <CheckBox x:Name="ChkPetDeathPauseOn" Content="寵物連死3次停10分復活" Style="{StaticResource NaChk}"
+                                      ToolTip="WebL1 v12：寵物連續死亡 3 次，停 10 分鐘再復活"/>
                         </WrapPanel>
                         <Border BorderBrush="#243B60" BorderThickness="0,1,0,0" Padding="0,8,0,0" Margin="0,0,0,6">
                             <StackPanel>
                                 <TextBlock Text="進階同職克隆（先於上方「從角色讀取」載入範本後可勾選）：" Foreground="#9AB4D6" FontSize="11.5" Margin="0,0,0,6"/>
                                 <WrapPanel Margin="0,0,0,6">
-                                    <CheckBox x:Name="ChkCloneSkills" Content="複製範本技能ID／娃娃／戒指" Style="{StaticResource NaChk}"/>
-                                    <CheckBox x:Name="ChkCloneBuffs" Content="複製範本輔助魔法 (Buffs)" Style="{StaticResource NaChk}"/>
-                                    <CheckBox x:Name="ChkCloneLists" Content="複製範本賣物與怪物名單" Style="{StaticResource NaChk}"/>
+                                    <CheckBox x:Name="ChkCloneSkills" Content="複製範本技能ID／娃娃／戒指" Style="{StaticResource NaChk}" Checked="AnyField_Changed" Unchecked="AnyField_Changed"/>
+                                    <CheckBox x:Name="ChkCloneBuffs" Content="複製範本輔助魔法 (Buffs)" Style="{StaticResource NaChk}" Checked="AnyField_Changed" Unchecked="AnyField_Changed"/>
+                                    <CheckBox x:Name="ChkCloneLists" Content="複製範本賣物與怪物名單" Style="{StaticResource NaChk}" Checked="AnyField_Changed" Unchecked="AnyField_Changed"/>
+                                    <CheckBox x:Name="ChkCloneSameClassOnly" Content="僅同職複製技能/Buffs" Style="{StaticResource NaChk}" IsChecked="True"
+                                              ToolTip="安全防護：只把範本技能與 Buffs 複製給相同職業的角色（賣物／怪物名單仍跨職生效）"/>
                                 </WrapPanel>
                                 <Border Background="#0B192E" BorderBrush="#214369" BorderThickness="1" CornerRadius="6" Padding="8,5">
                                     <TextBlock x:Name="TxtCloneInfo" Text="尚未讀取角色範本（按上方「讀取設定」可完整讀入技能、Buffs 與怪物／賣物名單）"
@@ -521,7 +539,7 @@
         </ScrollViewer>
 
         <!-- Footer -->
-        <Border Grid.Row="3" Background="#0D1729" BorderBrush="#243A5E" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,8,0,0">
+        <Border Grid.Row="4" Background="#0D1729" BorderBrush="#243A5E" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,8,0,0">
             <DockPanel LastChildFill="False">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="擬人錯峰：" Foreground="#BDD3F0" FontSize="12" VerticalAlignment="Center"/>
@@ -530,9 +548,9 @@
                     <TextBlock x:Name="StatusText" Text="僅勾選之分區會套用至目標帳號，未勾選分區保持原樣。" Foreground="#7FF7EA" FontSize="11.5" VerticalAlignment="Center"/>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="💾 僅套用到目標帳號" Style="{StaticResource NaPriBtn}" Margin="0,0,6,0" Click="ApplyBtn_Click"/>
-                    <Button Content="⚡ 套用並開啟遊戲 AUTO" Style="{StaticResource NaGoldBtn}" Margin="0,0,6,0" Click="ApplyStartBtn_Click"/>
-                    <Button Content="✓ 儲存配置並關閉" Style="{StaticResource NaBtn}" Click="SaveCloseBtn_Click"/>
+                    <Button x:Name="BtnApply" Content="💾 僅套用到目標帳號" Style="{StaticResource NaPriBtn}" Margin="0,0,6,0" Click="ApplyBtn_Click"/>
+                    <Button x:Name="BtnApplyStart" Content="⚡ 套用並開啟遊戲 AUTO" Style="{StaticResource NaGoldBtn}" Margin="0,0,6,0" Click="ApplyStartBtn_Click"/>
+                    <Button x:Name="BtnSaveClose" Content="✓ 儲存配置並關閉" Style="{StaticResource NaBtn}" Click="SaveCloseBtn_Click"/>
                 </StackPanel>
             </DockPanel>
         </Border>

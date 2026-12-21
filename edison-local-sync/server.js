@@ -674,19 +674,23 @@ function startServer(opts = {}) {
   const MONITOR_CMD_TTL_MS = 25000;
   const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'native-auto-settings']);
   const groupAutoPresetsFile = path.join(paths.dataDir, 'group-auto-presets.json');
-  const loadGroupAutoPresets = () => {
+  const loadGroupAutoStore = () => {
     try {
-      if (!fs.existsSync(groupAutoPresetsFile)) return [];
+      if (!fs.existsSync(groupAutoPresetsFile)) return { presets: [], activeConfig: null };
       const raw = JSON.parse(fs.readFileSync(groupAutoPresetsFile, 'utf8'));
       const arr = Array.isArray(raw?.presets) ? raw.presets : (Array.isArray(raw) ? raw : []);
-      return arr.filter(p => p && typeof p.name === 'string' && p.name.trim() && p.settings && typeof p.settings === 'object').slice(0, 30);
-    } catch (_) { return []; }
+      const presets = arr.filter(p => p && typeof p.name === 'string' && p.name.trim() && p.settings && typeof p.settings === 'object').slice(0, 30);
+      const activeConfig = (raw && !Array.isArray(raw) && raw.activeConfig && typeof raw.activeConfig === 'object' && !Array.isArray(raw.activeConfig)) ? raw.activeConfig : null;
+      return { presets, activeConfig };
+    } catch (_) { return { presets: [], activeConfig: null }; }
   };
-  let groupAutoPresets = loadGroupAutoPresets();
+  const _groupAutoInit = loadGroupAutoStore();
+  let groupAutoPresets = _groupAutoInit.presets;
+  let groupAutoActive = _groupAutoInit.activeConfig;
   const saveGroupAutoPresets = () => {
     try {
       ensureDirs(paths);
-      atomicWriteFile(groupAutoPresetsFile, JSON.stringify({ version: 1, updatedAt: Date.now(), presets: groupAutoPresets }, null, 2) + '\n');
+      atomicWriteFile(groupAutoPresetsFile, JSON.stringify({ version: 2, updatedAt: Date.now(), presets: groupAutoPresets, activeConfig: groupAutoActive }, null, 2) + '\n');
       return true;
     } catch (_) { return false; }
   };
@@ -1787,6 +1791,7 @@ function startServer(opts = {}) {
       huntBookmarks,
       huntTeleports: mergedTeleports,
       groupAutoPresets,
+      groupAutoActive,
       findSightings: monitorFindSightings.slice(0, 20),
       accountFilter: buildMonitorAccountFilterView(characters)
     };
@@ -3089,11 +3094,21 @@ function startServer(opts = {}) {
       try { req.socket?.setNoDelay?.(true); } catch (_) {}
       let body;
       try {
-        body = await readJsonBody(req, 65536);
+        body = await readJsonBody(req, 131072);
       } catch (err) {
         return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message });
       }
+      if (body?.action === 'native-auto-settings' && Array.isArray(body?.payload?.sections) && body.payload.sections.length === 0) {
+        return sendJson(res, 400, { ok: false, error: 'EMPTY_SECTIONS' });
+      }
       const r = await dispatchMonitorControl(body);
+      if (r.ok && body?.action === 'native-auto-settings' && body?.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)) {
+        const cleanCfg = { ...body.payload };
+        delete cleanCfg.startGameAuto;
+        groupAutoActive = cleanCfg;
+        saveGroupAutoPresets();
+        scheduleMonitorBroadcast(true);
+      }
       return sendJson(res, r.ok ? 200 : 400, r);
     }
 
@@ -3141,17 +3156,28 @@ function startServer(opts = {}) {
     }
 
     if (req.method === 'GET' && urlPath === '/api/monitor/auto-presets') {
-      return sendJson(res, 200, { ok: true, presets: groupAutoPresets });
+      return sendJson(res, 200, { ok: true, presets: groupAutoPresets, activeConfig: groupAutoActive });
     }
 
     if (req.method === 'POST' && urlPath === '/api/monitor/auto-presets') {
       let body;
       try {
-        body = await readJsonBody(req, 65536);
+        body = await readJsonBody(req, 131072);
       } catch (err) {
         return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message });
       }
       const action = String(body?.action || 'save').trim();
+      if (action === 'set-active') {
+        if (!body?.settings || typeof body.settings !== 'object' || Array.isArray(body.settings)) {
+          return sendJson(res, 400, { ok: false, error: 'INVALID_SETTINGS' });
+        }
+        const cleanCfg = { ...body.settings };
+        delete cleanCfg.startGameAuto;
+        groupAutoActive = cleanCfg;
+        saveGroupAutoPresets();
+        scheduleMonitorBroadcast(true);
+        return sendJson(res, 200, { ok: true, presets: groupAutoPresets, activeConfig: groupAutoActive });
+      }
       const name = String(body?.name || '').trim().slice(0, 40);
       if (!name) return sendJson(res, 400, { ok: false, error: 'MISSING_NAME' });
       if (action === 'delete') {
@@ -3161,19 +3187,35 @@ function startServer(opts = {}) {
           saveGroupAutoPresets();
           scheduleMonitorBroadcast(true);
         }
-        return sendJson(res, 200, { ok: true, presets: groupAutoPresets });
+        return sendJson(res, 200, { ok: true, presets: groupAutoPresets, activeConfig: groupAutoActive });
+      }
+      if (action === 'rename') {
+        const newName = String(body?.newName || '').trim().slice(0, 40);
+        if (!newName) return sendJson(res, 400, { ok: false, error: 'MISSING_NEW_NAME' });
+        const idx = groupAutoPresets.findIndex(p => p.name === name);
+        if (idx < 0) return sendJson(res, 404, { ok: false, error: 'PRESET_NOT_FOUND' });
+        if (newName !== name) {
+          groupAutoPresets = groupAutoPresets.filter((p, i) => i === idx || p.name !== newName);
+          const curIdx = groupAutoPresets.findIndex(p => p.name === name);
+          if (curIdx >= 0) groupAutoPresets[curIdx] = { ...groupAutoPresets[curIdx], name: newName, updatedAt: Date.now() };
+          saveGroupAutoPresets();
+          scheduleMonitorBroadcast(true);
+        }
+        return sendJson(res, 200, { ok: true, presets: groupAutoPresets, activeConfig: groupAutoActive });
       }
       if (!body?.settings || typeof body.settings !== 'object' || Array.isArray(body.settings)) {
         return sendJson(res, 400, { ok: false, error: 'INVALID_SETTINGS' });
       }
-      const entry = { name, updatedAt: Date.now(), settings: body.settings };
+      const cleanSettings = { ...body.settings };
+      delete cleanSettings.startGameAuto;
+      const entry = { name, updatedAt: Date.now(), settings: cleanSettings };
       const idx = groupAutoPresets.findIndex(p => p.name === name);
       if (idx >= 0) groupAutoPresets[idx] = entry;
       else groupAutoPresets.unshift(entry);
       if (groupAutoPresets.length > 30) groupAutoPresets = groupAutoPresets.slice(0, 30);
       saveGroupAutoPresets();
       scheduleMonitorBroadcast(true);
-      return sendJson(res, 200, { ok: true, presets: groupAutoPresets });
+      return sendJson(res, 200, { ok: true, presets: groupAutoPresets, activeConfig: groupAutoActive });
     }
 
     if (req.method === 'POST' && urlPath === '/api/monitor/ack') {

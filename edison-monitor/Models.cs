@@ -151,6 +151,7 @@ public sealed class MonitorSnapshot
     [JsonPropertyName("huntBookmarks")] public List<HuntBookmarkItem>? HuntBookmarks { get; set; }
     [JsonPropertyName("huntTeleports")] public List<HuntTeleportItem>? HuntTeleports { get; set; }
     [JsonPropertyName("groupAutoPresets")] public List<GroupAutoPresetItem>? GroupAutoPresets { get; set; }
+    [JsonPropertyName("groupAutoActive")] public JsonElement? GroupAutoActive { get; set; }
     [JsonPropertyName("findSightings")] public List<FindSpottedEvent>? FindSightings { get; set; }
     [JsonPropertyName("accountFilter")] public AccountFilterConfig? AccountFilter { get; set; }
 }

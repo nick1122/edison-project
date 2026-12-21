@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 
 namespace EdisonMonitor;
 
@@ -11,6 +12,7 @@ public partial class GroupAutoSettingsWindow : Window
         public string TabId { get; init; } = "";
         public string Display { get; init; } = "";
         public string CharName { get; init; } = "";
+        public int ClassType { get; init; } = -1;
         public JsonElement NativeAuto { get; init; }
         public override string ToString() => Display;
     }
@@ -28,13 +30,16 @@ public partial class GroupAutoSettingsWindow : Window
     private readonly Func<Dictionary<string, object?>, int, bool, Task<string>> _applyCallback;
     private readonly Func<string, string, Dictionary<string, object?>?, Task<List<GroupAutoPresetItem>?>> _presetCallback;
     private readonly List<CharacterTelemetry> _chars;
+    private readonly List<CharacterTelemetry> _targetChars;
     private List<GroupAutoPresetItem> _userPresets;
 
     private string _rawSrcName = "";
+    private int _rawClassType = -1;
     private JsonElement? _rawSkills;
     private JsonElement? _rawBuffs;
     private JsonElement? _rawLists;
     private bool _syncingMutex;
+    private bool _isBusy;
 
     public Dictionary<string, object?> CurrentPatch { get; private set; }
 
@@ -44,11 +49,13 @@ public partial class GroupAutoSettingsWindow : Window
         List<GroupAutoPresetItem> userPresets,
         Dictionary<string, object?>? initialPatch,
         Func<Dictionary<string, object?>, int, bool, Task<string>> applyCallback,
-        Func<string, string, Dictionary<string, object?>?, Task<List<GroupAutoPresetItem>?>> presetCallback)
+        Func<string, string, Dictionary<string, object?>?, Task<List<GroupAutoPresetItem>?>> presetCallback,
+        List<CharacterTelemetry>? targetChars = null)
     {
         InitializeComponent();
         ScopeText.Text = scopeText;
         _chars = chars;
+        _targetChars = targetChars ?? chars;
         _userPresets = userPresets.ToList();
         _applyCallback = applyCallback;
         _presetCallback = presetCallback;
@@ -61,7 +68,21 @@ public partial class GroupAutoSettingsWindow : Window
             using var doc = JsonDocument.Parse(json);
             WriteFromJson(doc.RootElement, "目前配置");
         }
+        RenderTargetSummary();
+        UpdateSectionCardVisuals();
+        UpdateValidationBanner();
         CurrentPatch = ReadPatchDictionary();
+    }
+
+    private void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        UpdateSectionCardVisuals();
+        RenderTargetSummary();
+        UpdateValidationBanner();
+        // Hook live validation on textboxes/checkboxes inside cards
+        AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) => { if (IsLoaded) UpdateValidationBanner(); }));
+        AddHandler(CheckBox.CheckedEvent, new RoutedEventHandler((_, _) => { if (IsLoaded) UpdateValidationBanner(); }));
+        AddHandler(CheckBox.UncheckedEvent, new RoutedEventHandler((_, _) => { if (IsLoaded) UpdateValidationBanner(); }));
     }
 
     private static List<PresetChoiceItem> BuildBuiltinPresets()
@@ -76,7 +97,7 @@ public partial class GroupAutoSettingsWindow : Window
                 potOn = true, potionId = -1, hpPct = 75, potFallbackOther = true, pot2On = true, pot2Id = 40012, pot2Pct = 50, greenPotOn = true, greenPot = 40013, bravePotOn = true, bluePotOn = false, bluePot = 40015, wisdomPotOn = false, breathPotOn = false, breathPot = 40032, expPotOn = false, expPot = 0, blessPotOn = false, blessPot = 49904, cureOn = true, cureBy = 1,
                 polyOn = true, poly = "__keep__", mummyCureOn = true, cmScrollUseOn = false, cmScrollBuyOn = false, repairOn = true, repairAt = 5, silverArrowBuyOn = true, knifeOn = false, knifeType = 1, darkStone = false, elfStone = true, matNoBuy = false, deathPause = true,
                 openMode = "keep", openMpPct = 50, aoeMode = "keep", aoeCount = 3, aoeMpPct = 50, atkMode = "keep", atkMpPct = 50, atkGap = 0, drainHpPct = 0, restMpOn = false, restMpPct = 30, restMpUp = 60, det13 = false, det72 = false, healMode = "keep", healHpPct = 70, hpSkillMode = "keep", hpSkillPct = 60, hpSkillMp = 90, convGap = 0, immuneOn = false, immuneN = 3, magicHelmOn = false,
-                summonMode = "keep", dollMode = "keep", petMpPct = 30
+                summonMode = "keep", dollMode = "keep", petMpPct = 30, petDeathPauseOn = true
             }),
             ("__builtin:toi_high", "🧗 內建範本：傲慢高壓保命", new
             {
@@ -86,7 +107,7 @@ public partial class GroupAutoSettingsWindow : Window
                 potOn = true, potionId = -1, hpPct = 82, potFallbackOther = true, pot2On = true, pot2Id = 40012, pot2Pct = 62, greenPotOn = true, greenPot = 40018, bravePotOn = true, bluePotOn = true, bluePot = 40015, wisdomPotOn = true, breathPotOn = false, breathPot = 40032, expPotOn = false, expPot = 0, blessPotOn = false, blessPot = 49904, cureOn = true, cureBy = 1,
                 polyOn = true, poly = "__keep__", mummyCureOn = true, cmScrollUseOn = true, cmScrollBuyOn = true, repairOn = true, repairAt = 4, silverArrowBuyOn = true, knifeOn = false, knifeType = 2, darkStone = true, elfStone = true, matNoBuy = false, deathPause = true,
                 openMode = "keep", openMpPct = 50, aoeMode = "keep", aoeCount = 3, aoeMpPct = 50, atkMode = "keep", atkMpPct = 45, atkGap = 0, drainHpPct = 50, restMpOn = false, restMpPct = 25, restMpUp = 65, det13 = false, det72 = false, healMode = "keep", healHpPct = 75, hpSkillMode = "keep", hpSkillPct = 70, hpSkillMp = 85, convGap = 0, immuneOn = true, immuneN = 2, magicHelmOn = false,
-                summonMode = "keep", dollMode = "keep", petMpPct = 30
+                summonMode = "keep", dollMode = "keep", petMpPct = 30, petDeathPauseOn = true
             }),
             ("__builtin:stand_focus", "📍 內建範本：原地定點不追怪", new
             {
@@ -113,6 +134,7 @@ public partial class GroupAutoSettingsWindow : Window
             {
                 TabId = c.TabId,
                 CharName = c.CharName,
+                ClassType = c.ClassType,
                 NativeAuto = c.NativeAuto!.Value.Clone(),
                 Display = $"{c.CharName} ({(string.IsNullOrWhiteSpace(c.ClassName) ? $"Lv.{c.Level}" : c.ClassName)})"
             })
@@ -140,15 +162,139 @@ public partial class GroupAutoSettingsWindow : Window
         PresetCombo.SelectedItem = match ?? opts.FirstOrDefault();
     }
 
-    private void SecToggle_Changed(object sender, RoutedEventArgs e)
+    private void UpdateSectionCardVisuals()
     {
-        if (!IsLoaded) return;
+        if (CardHunt == null) return;
         CardHunt.Opacity = SecHunt.IsChecked == true ? 1.0 : 0.45;
         CardEscape.Opacity = SecEscape.IsChecked == true ? 1.0 : 0.45;
         CardSupply.Opacity = SecSupply.IsChecked == true ? 1.0 : 0.45;
         CardScroll.Opacity = SecScroll.IsChecked == true ? 1.0 : 0.45;
         CardMagic.Opacity = SecMagic.IsChecked == true ? 1.0 : 0.45;
         CardSummon.Opacity = SecSummon.IsChecked == true ? 1.0 : 0.45;
+    }
+
+    private void SecToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        UpdateSectionCardVisuals();
+        if (IsLoaded) UpdateValidationBanner();
+    }
+
+    private void AnyField_Changed(object sender, RoutedEventArgs e)
+    {
+        if (IsLoaded) UpdateValidationBanner();
+    }
+
+    private void PresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        if (PresetCombo.SelectedItem is PresetChoiceItem p && !p.IsBuiltin && PresetNameBox != null)
+            PresetNameBox.Text = p.Name;
+    }
+
+    private void RenderTargetSummary()
+    {
+        if (TargetSummaryText == null) return;
+        if (_targetChars.Count == 0)
+        {
+            TargetSummaryText.Text = "⚠ 目前沒有符合條件的目標帳號（請檢查勾選狀態或帳號顯示設定）";
+            return;
+        }
+        var clsGroups = _targetChars
+            .GroupBy(c => string.IsNullOrWhiteSpace(c.ClassName) ? "未知" : c.ClassName)
+            .Select(g => $"{g.Key}×{g.Count()}");
+        var clsTxt = string.Join(" · ", clsGroups);
+        var withNa = _targetChars.Where(c => c.NativeAuto.HasValue && c.NativeAuto.Value.ValueKind == JsonValueKind.Object).ToList();
+        if (withNa.Count == 0)
+        {
+            TargetSummaryText.Text = $"📊 目標 {_targetChars.Count} 隻（{clsTxt}）｜ ⚠ 尚未收到任何角色回報內建 AUTO（請確認已進遊戲並升級至最新版）";
+            return;
+        }
+        var hpVals = new SortedSet<int>();
+        var homeVals = new SortedSet<int>();
+        int roamCnt = 0, tpCnt = 0;
+        foreach (var c in withNa)
+        {
+            var na = c.NativeAuto!.Value;
+            hpVals.Add(TryInt(na, "hpPct", out var hp) ? hp : 70);
+            var hOn = TryBool(na, "homeOn", out var hb) && hb;
+            homeVals.Add(hOn ? (TryInt(na, "homeHpPct", out var hh) ? hh : 30) : 0);
+            if (TryBool(na, "roamOn", out var rb) && rb) roamCnt++;
+            if (TryBool(na, "noMobTpOn", out var tb) && tb) tpCnt++;
+        }
+        var hpSpan = hpVals.Count == 1 ? $"{hpVals.Min}%" : $"{hpVals.Min}~{hpVals.Max}%";
+        var homeSpan = homeVals.Count == 1 ? (homeVals.Min > 0 ? $"{homeVals.Min}%" : "關") : $"{homeVals.Min}~{homeVals.Max}%";
+        var missTxt = withNa.Count < _targetChars.Count ? $" · ⚠ {_targetChars.Count - withNa.Count} 隻未回報" : "";
+        TargetSummaryText.Text = $"📊 目標 {_targetChars.Count} 隻（{clsTxt}）｜ 現況回報 {withNa.Count} 隻：喝水 {hpSpan} · 回村 {homeSpan} · 巡邏 {roamCnt}隻 · 沒怪瞬移 {tpCnt}隻{missTxt}";
+    }
+
+    private (bool ok, List<string> errs, List<string> warns) UpdateValidationBanner()
+    {
+        var errs = new List<string>();
+        var warns = new List<string>();
+        if (SecHunt == null || ValidationBorder == null) return (true, errs, warns);
+        var sec = new HashSet<string>();
+        if (SecHunt.IsChecked == true) sec.Add("hunt");
+        if (SecEscape.IsChecked == true) sec.Add("escape");
+        if (SecSupply.IsChecked == true) sec.Add("supply");
+        if (SecScroll.IsChecked == true) sec.Add("scroll");
+        if (SecMagic.IsChecked == true) sec.Add("magic");
+        if (SecSummon.IsChecked == true) sec.Add("summon");
+        var hasClone = ChkCloneSkills.IsChecked == true || ChkCloneBuffs.IsChecked == true || ChkCloneLists.IsChecked == true;
+        if (hasClone) sec.Add("clone");
+
+        if (sec.Count == 0) errs.Add("請至少勾選 1 個要套用的設定分區");
+
+        var hpPct = ParseInt(TxtHpPct, 1, 95, 70);
+        var pot2Pct = ParseInt(TxtPot2Pct, 1, 95, 50);
+        var homeHpPct = ParseInt(TxtHomeHpPct, 1, 90, 30);
+        var escPct = ParseInt(TxtEscPct, 10, 60, 60);
+        var restLo = ParseInt(TxtRestMpPct, 1, 95, 30);
+        var restHi = ParseInt(TxtRestMpUp, 2, 100, 60);
+        var polyStr = (TxtPoly.Text ?? "").Trim();
+
+        if (sec.Contains("escape") && sec.Contains("supply") && ChkHomeOn.IsChecked == true && ChkPotOn.IsChecked == true && homeHpPct >= hpPct)
+            warns.Add($"低血回村 ({homeHpPct}%) ≥ 主藥水 ({hpPct}%)，可能還沒喝水就先回村");
+        if (sec.Contains("escape") && ChkEscTpOn.IsChecked == true && ChkHomeOn.IsChecked == true && escPct <= homeHpPct)
+            warns.Add($"撐不住先瞬移 ({escPct}%) ≤ 低血回村 ({homeHpPct}%)，將直接觸發回村");
+        if (sec.Contains("supply") && ChkPotOn.IsChecked == true && ChkPot2On.IsChecked == true && pot2Pct >= hpPct)
+            warns.Add($"第二藥水 ({pot2Pct}%) ≥ 主藥水 ({hpPct}%)，將優先改喝第二藥水");
+        if (sec.Contains("magic") && ChkRestMpOn.IsChecked == true && restHi <= restLo)
+            warns.Add($"回魔目標 ({restHi}%) ≤ 休息門檻 ({restLo}%)，寫入時將自動修正為 {Math.Min(100, restLo + 1)}%");
+        if (sec.Contains("scroll") && ChkPolyOn.IsChecked == true && !string.IsNullOrEmpty(polyStr) && polyStr != "__keep__")
+            warns.Add($"已強制指定全隊變身為「{polyStr}」（保留各職原變身請填 __keep__）");
+        if (hasClone && !_rawSkills.HasValue && !_rawBuffs.HasValue && !_rawLists.HasValue)
+            warns.Add("已勾選範本複製項目，但尚未按上方「讀取設定」載入來源範本");
+
+        if (errs.Count > 0)
+        {
+            ValidationBorder.Background = new SolidColorBrush(Color.FromRgb(0x34, 0x12, 0x1D));
+            ValidationBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(0xD9, 0x48, 0x5B));
+            ValidationText.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xB3, 0xBC));
+            ValidationText.Text = "⛔ " + string.Join(" ｜ ", errs);
+            ValidationBorder.Visibility = Visibility.Visible;
+        }
+        else if (warns.Count > 0)
+        {
+            ValidationBorder.Background = new SolidColorBrush(Color.FromRgb(0x2B, 0x1E, 0x0E));
+            ValidationBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(0xB4, 0x69, 0x1E));
+            ValidationText.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xD5, 0x99));
+            ValidationText.Text = "⚠ 提醒：" + string.Join(" ｜ ", warns);
+            ValidationBorder.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ValidationBorder.Visibility = Visibility.Collapsed;
+        }
+        return (errs.Count == 0, errs, warns);
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _isBusy = busy;
+        if (BtnApply != null) BtnApply.IsEnabled = !busy;
+        if (BtnApplyStart != null) BtnApplyStart.IsEnabled = !busy;
+        if (BtnSavePreset != null) BtnSavePreset.IsEnabled = !busy;
+        if (BtnDeletePreset != null) BtnDeletePreset.IsEnabled = !busy;
     }
 
     private void SecAllBtn_Click(object sender, RoutedEventArgs e)
@@ -353,20 +499,30 @@ public partial class GroupAutoSettingsWindow : Window
             if (TryStr(d, "summonMode", out sv)) SelectComboTag(CmbSummonMode, sv);
             if (TryStr(d, "dollMode", out sv)) SelectComboTag(CmbDollMode, sv);
             if (TryInt(d, "petMpPct", out iv)) TxtPetMpPct.Text = iv.ToString();
+            if (TryBool(d, "petDeathPauseOn", out b)) ChkPetDeathPauseOn.IsChecked = b;
+            if (TryBool(d, "cloneSameClassOnly", out b)) ChkCloneSameClassOnly.IsChecked = b;
 
             var hasRaw = false;
             if (d.TryGetProperty("rawSkills", out var rs) && rs.ValueKind == JsonValueKind.Object) { _rawSkills = rs.Clone(); hasRaw = true; }
             if (d.TryGetProperty("rawBuffs", out var rb) && rb.ValueKind == JsonValueKind.Array) { _rawBuffs = rb.Clone(); hasRaw = true; }
             if (d.TryGetProperty("rawLists", out var rl) && rl.ValueKind == JsonValueKind.Object) { _rawLists = rl.Clone(); hasRaw = true; }
+            if (TryInt(d, "sourceClassType", out var sct)) _rawClassType = sct;
+            else if (TryInt(d, "classType", out var ct)) _rawClassType = ct;
             if (hasRaw)
             {
                 _rawSrcName = srcName;
+                var clsLabel = _rawClassType switch { 0 => "[王族] ", 1 => "[騎士] ", 2 => "[妖精] ", 3 => "[法師] ", 4 => "[黑妖] ", _ => "" };
                 var bCnt = _rawBuffs?.GetArrayLength() ?? 0;
                 var sCnt = (_rawLists.HasValue && _rawLists.Value.TryGetProperty("sell", out var sArr) && sArr.ValueKind == JsonValueKind.Array) ? sArr.GetArrayLength() : 0;
-                TxtCloneInfo.Text = $"已載入範本「{_rawSrcName}」：輔助魔法 {bCnt} 個 · 賣物 {sCnt} 項（勾選上方項目即一併複製）";
+                TxtCloneInfo.Text = $"已載入範本 {clsLabel}「{_rawSrcName}」：輔助魔法 {bCnt} 個 · 賣物 {sCnt} 項（勾選上方項目即一併複製）";
             }
         }
-        finally { _syncingMutex = false; }
+        finally
+        {
+            _syncingMutex = false;
+            UpdateSectionCardVisuals();
+            UpdateValidationBanner();
+        }
     }
 
     public Dictionary<string, object?> ReadPatchDictionary()
@@ -475,10 +631,13 @@ public partial class GroupAutoSettingsWindow : Window
             ["summonMode"] = GetComboTag(CmbSummonMode, "keep"),
             ["dollMode"] = GetComboTag(CmbDollMode, "keep"),
             ["petMpPct"] = ParseInt(TxtPetMpPct, 0, 100, 30),
+            ["petDeathPauseOn"] = ChkPetDeathPauseOn.IsChecked == true,
 
             ["cloneSkills"] = cloneSkills,
             ["cloneBuffs"] = cloneBuffs,
-            ["cloneLists"] = cloneLists
+            ["cloneLists"] = cloneLists,
+            ["cloneSameClassOnly"] = ChkCloneSameClassOnly.IsChecked != false,
+            ["sourceClassType"] = _rawClassType
         };
         if (cloneSkills && _rawSkills.HasValue) dict["rawSkills"] = _rawSkills.Value;
         if (cloneBuffs && _rawBuffs.HasValue) dict["rawBuffs"] = _rawBuffs.Value;
@@ -493,14 +652,24 @@ public partial class GroupAutoSettingsWindow : Window
             StatusText.Text = "⚠ 目前尚無角色回報內建 AUTO 資料（請確認分頁已進遊戲並升級最新版）";
             return;
         }
+        var keepPersonal = ChkLoadKeepPersonal?.IsChecked == true;
+        _rawClassType = item.ClassType;
         WriteFromJson(item.NativeAuto, item.CharName);
+        if (keepPersonal)
+        {
+            SelectComboTag(CmbPotionId, "-1");
+            SelectComboTag(CmbPot2Id, "-1");
+            TxtPoly.Text = "__keep__";
+            UpdateValidationBanner();
+        }
         CurrentPatch = ReadPatchDictionary();
-        StatusText.Text = $"📥 已讀取「{item.CharName}」完整內建 AUTO 設置！";
+        StatusText.Text = $"📥 已讀取「{item.CharName}」內建 AUTO 設置" + (keepPersonal ? "（已保留各角原藥水／原變身）" : "（含指定藥水／變身）");
     }
 
     private void LoadPresetBtn_Click(object sender, RoutedEventArgs e)
     {
         if (PresetCombo.SelectedItem is not PresetChoiceItem p) return;
+        if (!p.IsBuiltin && PresetNameBox != null) PresetNameBox.Text = p.Name;
         WriteFromJson(p.Settings, p.Name);
         CurrentPatch = ReadPatchDictionary();
         StatusText.Text = $"✓ 已載入範本：{p.Name}";
@@ -508,54 +677,79 @@ public partial class GroupAutoSettingsWindow : Window
 
     private async void SavePresetBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy) return;
         var nm = (PresetNameBox.Text ?? "").Trim();
+        if (string.IsNullOrEmpty(nm) && PresetCombo.SelectedItem is PresetChoiceItem selP && !selP.IsBuiltin)
+            nm = selP.Name;
         if (string.IsNullOrEmpty(nm))
         {
             StatusText.Text = "⚠ 請先在右側輸入要儲存的範本名稱";
+            PresetNameBox.Focus();
             return;
         }
         CurrentPatch = ReadPatchDictionary();
-        var updated = await _presetCallback("save", nm, CurrentPatch);
-        if (updated != null)
+        SetBusy(true);
+        try
         {
-            _userPresets = updated;
-            PopulatePresets("user:" + nm);
-            StatusText.Text = $"💾 已儲存範本「{nm}」（桌面／網頁主控台共享）";
+            var updated = await _presetCallback("save", nm, CurrentPatch);
+            if (updated != null)
+            {
+                _userPresets = updated;
+                PopulatePresets("user:" + nm);
+                StatusText.Text = $"💾 已儲存範本「{nm}」（桌面／網頁主控台共享）";
+            }
+            else StatusText.Text = "⚠ 儲存範本失敗，請確認本機同步服務連線中";
         }
-        else StatusText.Text = "⚠ 儲存範本失敗，請確認本機同步服務連線中";
+        finally { SetBusy(false); }
     }
 
     private async void DeletePresetBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy) return;
         if (PresetCombo.SelectedItem is not PresetChoiceItem p || p.IsBuiltin)
         {
             StatusText.Text = "⚠ 內建範本不可刪除，請先選擇 ⭐ 自訂範本";
             return;
         }
-        var updated = await _presetCallback("delete", p.Name, null);
-        if (updated != null)
+        SetBusy(true);
+        try
         {
-            _userPresets = updated;
-            PopulatePresets();
-            StatusText.Text = $"🗑 已刪除自訂範本「{p.Name}」";
+            var updated = await _presetCallback("delete", p.Name, null);
+            if (updated != null)
+            {
+                _userPresets = updated;
+                PopulatePresets();
+                StatusText.Text = $"🗑 已刪除自訂範本「{p.Name}」";
+            }
+            else StatusText.Text = "⚠ 刪除範本失敗";
         }
-        else StatusText.Text = "⚠ 刪除範本失敗";
+        finally { SetBusy(false); }
     }
 
     private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy) return;
+        var (ok, errs, _) = UpdateValidationBanner();
+        if (!ok) { StatusText.Text = "⛔ " + errs[0]; return; }
         CurrentPatch = ReadPatchDictionary();
         var stagger = ParseInt(TxtStaggerMs, 0, 5000, 450);
+        SetBusy(true);
         StatusText.Text = "⏳ 正在派發完整內建 AUTO 設置…";
-        StatusText.Text = await _applyCallback(CurrentPatch, stagger, false);
+        try { StatusText.Text = await _applyCallback(CurrentPatch, stagger, false); }
+        finally { SetBusy(false); }
     }
 
     private async void ApplyStartBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy) return;
+        var (ok, errs, _) = UpdateValidationBanner();
+        if (!ok) { StatusText.Text = "⛔ " + errs[0]; return; }
         CurrentPatch = ReadPatchDictionary();
         var stagger = ParseInt(TxtStaggerMs, 0, 5000, 450);
+        SetBusy(true);
         StatusText.Text = "⏳ 正在派發內建 AUTO 設置並開啟遊戲 AUTO…";
-        StatusText.Text = await _applyCallback(CurrentPatch, stagger, true);
+        try { StatusText.Text = await _applyCallback(CurrentPatch, stagger, true); }
+        finally { SetBusy(false); }
     }
 
     private void SaveCloseBtn_Click(object sender, RoutedEventArgs e)
