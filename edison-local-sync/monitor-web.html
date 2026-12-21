@@ -176,7 +176,24 @@
     transition:border-color .15s,background .15s,box-shadow .15s;
   }
   .ccard:hover{border-color:#355685;background:var(--card-hi)}
+  .ccard.checked{border-color:rgba(62,224,207,.82);box-shadow:0 0 0 1px rgba(62,224,207,.35),inset 3px 0 0 var(--teal);background:linear-gradient(165deg,#12263c,#0f1c31)}
   .ccard.leader{border-color:rgba(247,201,72,.52);box-shadow:inset 3px 0 0 var(--gold)}
+  .ccard.leader.checked{border-color:rgba(62,224,207,.88);box-shadow:0 0 0 1px rgba(62,224,207,.38),inset 3px 0 0 var(--gold)}
+  .ccard-chk{width:16px;height:16px;accent-color:var(--teal);cursor:pointer;flex-shrink:0;margin-right:2px}
+  .scope-pill{
+    display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;
+    font-size:11.5px;font-weight:800;border:1px solid var(--border-hi);background:#0c182c;color:var(--text-2);
+  }
+  .scope-pill.targeted{background:#0f3a3a;border-color:var(--teal);color:#7ff7ea;box-shadow:0 0 10px rgba(62,224,207,.16)}
+  .scope-pill.warn{background:#382210;border-color:var(--orange);color:#ffd59a}
+  .gh-box{
+    display:flex;flex-wrap:wrap;align-items:center;gap:6px;
+    padding:8px 10px;border-radius:9px;background:linear-gradient(180deg,rgba(14,31,52,.85),rgba(10,20,36,.9));
+    border:1px solid rgba(62,224,207,.3);
+  }
+  .gh-field{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--text-2);font-weight:700}
+  .gh-field input.inp{padding:4px 7px;text-align:center}
+  .tag.gh{background:rgba(62,224,207,.16);color:#8dfcf0;border:1px solid rgba(62,224,207,.48)}
   .ccard.pk{border-color:rgba(255,93,108,.62);background:linear-gradient(165deg,#24151e,#141827);box-shadow:inset 3px 0 0 var(--red)}
   .ccard.alert{border-color:rgba(255,93,108,.68);background:linear-gradient(165deg,#29131c,#151725)}
   .ccard.stale{opacity:.68;border-style:dashed;border-color:rgba(251,146,60,.45)}
@@ -304,6 +321,14 @@
       <button class="btn danger" data-cmd="town-stone">🏠 全隊回城</button>
     </div>
     <div class="deck-row">
+      <span class="deck-lbl">☑ 帳號選擇</span>
+      <span class="scope-pill" id="sel-scope-badge">🌐 作用範圍：全部 (0)</span>
+      <button class="btn sm" id="btn-sel-all" type="button" title="勾選目前列表顯示的所有帳號">☑ 全選顯示</button>
+      <button class="btn sm" id="btn-sel-online" type="button" title="僅勾選在線且未斷線的帳號">⚡ 僅選在線</button>
+      <button class="btn sm" id="btn-sel-invert" type="button" title="反轉目前顯示帳號的勾選狀態">🔄 反選</button>
+      <button class="btn sm" id="btn-sel-clear" type="button" title="取消所有帳號勾選">☐ 清空勾選</button>
+      <button class="btn sm" id="btn-sel-only" type="button" title="開啟後，若未勾選任何帳號將禁止派發群控與群體掛機，避免誤觸全體">🔒 僅對勾選做動</button>
+      <span class="deck-sep"></span>
       <span class="deck-lbl">⚡ 批次遙控</span>
       <button class="btn sm pri" id="btn-bulk-duty">⚡ 開啟執勤</button>
       <button class="btn sm" id="btn-bulk-heal">🔧 解卡重置</button>
@@ -320,6 +345,25 @@
       <span class="deck-sep"></span>
       <button class="btn sm gold" id="btn-bulk-reload-old">🔄 升級舊版</button>
       <button class="btn sm danger" id="btn-bulk-reload">🔄 全體 F5</button>
+    </div>
+    <div class="gh-box">
+      <span class="deck-title" style="color:var(--teal)">🗺 群體掛機指揮</span>
+      <select class="sel" id="gh-preset" style="min-width:225px;max-width:300px" aria-label="選擇目標地點預設">
+        <option value="manual">📍 手動輸入地圖＋座標</option>
+      </select>
+      <label class="gh-field">地圖 <input class="inp" id="gh-map" type="number" min="0" max="99999" placeholder="ID" style="width:72px"></label>
+      <label class="gh-field">X <input class="inp" id="gh-x" type="number" min="0" max="65535" placeholder="可留空" style="width:78px"></label>
+      <label class="gh-field">Y <input class="inp" id="gh-y" type="number" min="0" max="65535" placeholder="可留空" style="width:78px"></label>
+      <button class="btn sm" id="btn-gh-pick-char" type="button" title="帶入第一個已勾選（或第一個顯示）角色的目前地圖與座標">📍 帶入角色位置</button>
+      <select class="sel" id="gh-automode" style="min-width:136px;max-width:160px" aria-label="抵達後掛機模式">
+        <option value="edison">⚙ 抵達開修改器AUTO</option>
+        <option value="game">🤖 抵達開遊戲AUTO</option>
+        <option value="none">🚶 僅移動不開掛</option>
+      </select>
+      <label class="gh-field" title="選填：覆寫目標帳號的巡邏半徑 (2~60)，留空維持各帳號原設定">半徑 <input class="inp" id="gh-radius" type="number" min="2" max="60" placeholder="原設" style="width:58px"></label>
+      <label class="gh-field" title="多帳號同時派發時的擬人錯峰間隔毫秒">錯峰 <input class="inp" id="gh-stagger" type="number" min="0" max="5000" value="650" style="width:64px">ms</label>
+      <button class="btn pri" id="btn-gh-start" type="button">⚔ 群體出發掛機</button>
+      <button class="btn danger" id="btn-gh-stop" type="button" title="停止目標帳號進行中的群體移動／爬樓">⏹ 停止移動</button>
     </div>
   </div>
 
@@ -376,12 +420,132 @@
   let latestSnap = null;
   let allChars = [];
   let traces = [];
+  let huntBookmarks = [];
+  let huntTeleports = [];
   let selectedGroup = 'all';
   let activeFilter = 'all';
   let searchQuery = '';
   let sortMode = 'default';
   let compactMode = false;
-  try { compactMode = localStorage.getItem('edison_webmon_compact') === '1'; } catch (_) {}
+  const selectedKeys = new Set();
+  let onlySelectedMode = false;
+  try {
+    compactMode = localStorage.getItem('edison_webmon_compact') === '1';
+    onlySelectedMode = localStorage.getItem('edison_webmon_sel_only') === '1';
+    const savedSel = JSON.parse(localStorage.getItem('edison_webmon_sel_keys') || '[]');
+    if (Array.isArray(savedSel)) savedSel.forEach(k => { if (typeof k === 'string' && k) selectedKeys.add(k); });
+  } catch (_) {}
+
+  const charSelKey = (c) => String(c?.charKey || c?.tabId || '');
+  function persistSelection() {
+    try {
+      localStorage.setItem('edison_webmon_sel_keys', JSON.stringify([...selectedKeys]));
+      localStorage.setItem('edison_webmon_sel_only', onlySelectedMode ? '1' : '0');
+    } catch (_) {}
+  }
+  function getCheckedLiveChars() {
+    if (!selectedKeys.size) return [];
+    return allChars.filter(c => selectedKeys.has(charSelKey(c)));
+  }
+  function updateSelectionUi() {
+    const checked = getCheckedLiveChars();
+    const grp = getGroupChars();
+    const badge = $('sel-scope-badge');
+    const onlyBtn = $('btn-sel-only');
+    if (onlyBtn) onlyBtn.classList.toggle('on', onlySelectedMode);
+    if (checked.length > 0) {
+      setClass(badge, 'scope-pill targeted');
+      setText(badge, '🎯 僅對已勾選 ' + checked.length + ' / ' + allChars.length + ' 帳號做動');
+      setText($('btn-gh-start'), '⚔ 群體掛機 (' + checked.length + '隻)');
+      setText($('btn-bulk-reload'), '🔄 勾選 F5 (' + checked.length + ')');
+    } else if (onlySelectedMode) {
+      setClass(badge, 'scope-pill warn');
+      setText(badge, '🔒 僅勾選模式：尚未勾選帳號 (0/' + allChars.length + ')');
+      setText($('btn-gh-start'), '⚔ 群體掛機 (未選)');
+      setText($('btn-bulk-reload'), '🔄 勾選 F5 (0)');
+    } else {
+      setClass(badge, 'scope-pill');
+      setText(badge, '🌐 作用範圍：' + (selectedGroup === 'all' ? '全部' : '目前頻道') + ' (' + grp.length + '隻)');
+      setText($('btn-gh-start'), '⚔ 群體出發掛機 (' + grp.length + '隻)');
+      setText($('btn-bulk-reload'), '🔄 全體 F5');
+    }
+  }
+  function resolveActionTargets() {
+    const checked = getCheckedLiveChars();
+    if (checked.length > 0) {
+      return { ok: true, targets: checked.map(c => c.tabId), chars: checked, isChecked: true, label: '已勾選 ' + checked.length + ' 隻' };
+    }
+    if (onlySelectedMode) {
+      showToast('⚠ 已啟用「僅對勾選做動」，請先勾選至少 1 個要操作的帳號！', 'warn', 4200);
+      return { ok: false, targets: [], chars: [], isChecked: true, label: '' };
+    }
+    const grp = getGroupChars();
+    const t = selectedGroup === 'all' ? 'all' : grp.map(c => c.tabId);
+    return { ok: true, targets: t, chars: grp, isChecked: false, label: (selectedGroup === 'all' ? '全體 ' : '目前頻道 ') + grp.length + ' 隻' };
+  }
+  function syncGroupHuntPresets() {
+    const sel = $('gh-preset');
+    if (!sel) return;
+    const bmSig = huntBookmarks.map(b => b.name + '@' + b.map + ',' + b.x + ',' + b.y).join('|');
+    const tpSig = huntTeleports.map(t => t.id + ':' + t.map + ':' + (t.name || '')).join('|');
+    const sig = bmSig + '||' + tpSig;
+    if (sel.dataset.sig === sig) return;
+    const prevVal = sel.value || 'manual';
+    sel.dataset.sig = sig;
+    sel.replaceChildren();
+    const optManual = document.createElement('option');
+    optManual.value = 'manual';
+    optManual.textContent = '📍 手動指定地圖＋座標';
+    sel.appendChild(optManual);
+
+    if (huntBookmarks.length) {
+      const og = document.createElement('optgroup');
+      og.label = '⭐ 共享掛機點書籤 (' + huntBookmarks.length + ')';
+      huntBookmarks.forEach((b, idx) => {
+        const o = document.createElement('option');
+        o.value = 'bm:' + idx;
+        o.textContent = '⭐ ' + b.name + ' [圖' + b.map + ' ' + b.x + ',' + b.y + ']';
+        og.appendChild(o);
+      });
+      sel.appendChild(og);
+    }
+
+    const toiList = huntTeleports.filter(t => num(t.toiFloor) > 0 || (num(t.id) > 91000 && num(t.id) <= 91100));
+    const normList = huntTeleports.filter(t => !(num(t.toiFloor) > 0 || (num(t.id) > 91000 && num(t.id) <= 91100)));
+    if (toiList.length) {
+      const og = document.createElement('optgroup');
+      og.label = '🧗 傲慢之塔 (自動連續爬樓)';
+      toiList.forEach(t => {
+        const o = document.createElement('option');
+        o.value = 'tp:' + t.id;
+        o.textContent = '🧗 ' + (t.name || ('傲慢之塔 ' + t.toiFloor + '樓')) + ' [圖' + t.map + ']';
+        og.appendChild(o);
+      });
+      sel.appendChild(og);
+    }
+    if (normList.length) {
+      const og = document.createElement('optgroup');
+      og.label = '🗺 狩獵場／遊戲傳送點 (' + normList.length + ')';
+      normList.forEach(t => {
+        const o = document.createElement('option');
+        o.value = 'tp:' + t.id;
+        const xy = (t.x != null && t.y != null) ? (' ' + t.x + ',' + t.y) : '';
+        o.textContent = (t.kind ? ('[' + t.kind + '] ') : '') + (t.name || ('地圖 ' + t.map)) + ' (圖' + t.map + xy + ')';
+        og.appendChild(o);
+      });
+      sel.appendChild(og);
+    }
+    if ([...sel.options].some(o => o.value === prevVal)) sel.value = prevVal;
+    else sel.value = 'manual';
+  }
+  function fillGhFromChar(c) {
+    if (!c || c.mapId == null) return showToast('⚠ 該角色目前尚無有效的地圖座標', 'warn');
+    $('gh-preset').value = 'manual';
+    $('gh-map').value = String(num(c.mapId));
+    $('gh-x').value = c.x != null ? String(num(c.x)) : '';
+    $('gh-y').value = c.y != null ? String(num(c.y)) : '';
+    showToast('📍 已帶入「' + cleanCharName(c.charName) + '」位置：' + (c.mapName || ('圖' + c.mapId)) + (c.x != null && c.y != null ? (' (' + c.x + ',' + c.y + ')') : ''));
+  }
 
   let ws = null;
   let wsOk = false;
@@ -575,10 +739,11 @@
 
     const r1 = document.createElement('div'); r1.className = 'row';
     const nw = document.createElement('div'); nw.className = 'name-wrap';
+    const chkEl = document.createElement('input'); chkEl.type = 'checkbox'; chkEl.className = 'ccard-chk'; chkEl.title = '勾選此帳號加入操作目標';
     const srvTag = document.createElement('span'); srvTag.className = 'tag srv';
     const nmEl = document.createElement('span'); nmEl.className = 'name';
     const clsEl = document.createElement('span'); clsEl.className = 'cls';
-    nw.append(srvTag, nmEl, clsEl);
+    nw.append(chkEl, srvTag, nmEl, clsEl);
     const roleTag = document.createElement('span'); roleTag.className = 'tag off';
     r1.append(nw, roleTag);
 
@@ -606,10 +771,11 @@
 
     const meta1 = document.createElement('div'); meta1.className = 'meta';
     const stEl = document.createElement('span'); stEl.className = 'st';
+    const ghTag = document.createElement('span'); ghTag.className = 'tag gh'; ghTag.style.display = 'none';
     const pathTag = document.createElement('span'); pathTag.className = 'tag path'; pathTag.style.display = 'none';
     const nodeTag = document.createElement('span'); nodeTag.className = 'tag node'; nodeTag.style.display = 'none';
     const locEl = document.createElement('span');
-    meta1.append(stEl, pathTag, nodeTag, locEl);
+    meta1.append(stEl, ghTag, pathTag, nodeTag, locEl);
 
     const meta2 = document.createElement('div'); meta2.className = 'meta meta-extra';
     const goldEl = document.createElement('span');
@@ -635,16 +801,17 @@
     const bPath = mkAct('path-toggle', '🗺 路徑');
     const bSkip = mkAct('path-hunt-skip-rest', '⏩ 跳休', 'gold'); bSkip.style.display = 'none';
     const bResetH = mkAct('path-hunt-reset-hits', '↺ 重置打飛', 'gold'); bResetH.style.display = 'none';
+    const bPickPos = mkAct('pick-pos', '📍 取座標');
     const bTown = mkAct('town-recall', '🏠 回城');
     const bDuty = mkAct('squad-duty', '🔧 執勤');
     const bReload = mkAct('reload', '🔄 F5');
-    acts.append(bGAuto, bEAuto, bPath, bSkip, bResetH, bTown, bDuty, bReload);
+    acts.append(bGAuto, bEAuto, bPath, bSkip, bResetH, bPickPos, bTown, bDuty, bReload);
 
     el.append(r1, bars, meta1, meta2, blockerEl, acts);
     return {
-      el, srvTag, nmEl, clsEl, roleTag, hpVal, hpTrack, hpFill, mpVal, mpFill,
-      stEl, pathTag, nodeTag, locEl, goldEl, autoGoldEl, expEl, verEl, blockerEl,
-      bGAuto, bEAuto, bPath, bSkip, bResetH, bDuty
+      el, chkEl, srvTag, nmEl, clsEl, roleTag, hpVal, hpTrack, hpFill, mpVal, mpFill,
+      stEl, ghTag, pathTag, nodeTag, locEl, goldEl, autoGoldEl, expEl, verEl, blockerEl,
+      bGAuto, bEAuto, bPath, bSkip, bResetH, bPickPos, bDuty
     };
   }
 
@@ -656,7 +823,13 @@
     const role = String(c.squadRole || 'off');
     const ch = num(c.squadChannel, 1);
 
+    const selKey = charSelKey(c);
+    const isChecked = selectedKeys.has(selKey);
+    rec.chkEl.dataset.selKey = selKey;
+    if (rec.chkEl.checked !== isChecked) rec.chkEl.checked = isChecked;
+
     let cardCls = 'ccard';
+    if (isChecked) cardCls += ' checked';
     if (role === 'leader') cardCls += ' leader';
     if (c.pkEnabled) cardCls += ' pk';
     if (alert) cardCls += ' alert';
@@ -685,6 +858,14 @@
     if (rec.mpFill.style.width !== mpW) rec.mpFill.style.width = mpW;
 
     setText(rec.stEl, String(c.stateSummary || '待命'));
+
+    const ghSt = String(c.groupHuntStage || '');
+    if (ghSt) {
+      rec.ghTag.style.display = '';
+      setText(rec.ghTag, '🧭 ' + (c.groupHuntTarget || ghSt));
+    } else {
+      rec.ghTag.style.display = 'none';
+    }
 
     const ph = String(c.pathHuntStage || '');
     if (ph && ph !== 'idle') {
@@ -746,6 +927,7 @@
 
   function renderChars() {
     updateFilterPillCounts();
+    updateSelectionUi();
     const list = getFilteredChars();
     setText($('char-cnt'), '(' + list.length + '/' + allChars.length + ')');
     let okReady = 0, blocked = 0;
@@ -900,6 +1082,9 @@
     latestSnap = snap;
     allChars = Array.isArray(snap.characters) ? snap.characters : [];
     if (Array.isArray(snap.squadTraces)) traces = snap.squadTraces.slice();
+    if (Array.isArray(snap.huntBookmarks)) huntBookmarks = snap.huntBookmarks.slice();
+    if (Array.isArray(snap.huntTeleports)) huntTeleports = snap.huntTeleports.slice();
+    syncGroupHuntPresets();
     const s = snap.summary || {};
     const pathCnt = allChars.filter(isCharPath).length;
     const blockedCnt = allChars.filter(c => String(c.squadBlocker || '').startsWith('⛔')).length;
@@ -1093,29 +1278,140 @@
   document.querySelectorAll('[data-cmd]').forEach(btn => {
     btn.onclick = async () => {
       const cmd = btn.dataset.cmd;
-      const list = getGroupChars();
-      const leaders = list.filter(c => c.squadRole === 'leader' && c.controlCapable);
-      if (!leaders.length) return showToast('⚠ 選定範圍內沒有可遙控的「👑 隊長」角色', 'warn');
+      const checked = getCheckedLiveChars();
+      const baseList = checked.length > 0 ? checked : getGroupChars();
+      const leaders = baseList.filter(c => c.squadRole === 'leader' && c.controlCapable);
+      if (!leaders.length) return showToast(checked.length > 0 ? '⚠ 已勾選的帳號中沒有可遙控的「👑 隊長」角色' : '⚠ 選定範圍內沒有可遙控的「👑 隊長」角色', 'warn');
       showToast('👑 正在透過 ' + leaders.length + ' 位隊長下達【' + (CMD_NAMES[cmd] || cmd) + '】…');
       const res = await sendControl('squad-leader-cmd', leaders.map(c => c.tabId), { cmd });
       reportCtrlToast('隊長指令【' + (CMD_NAMES[cmd] || cmd) + '】', res);
     };
   });
 
-  // Bulk Control Buttons
-  const targetTabs = () => selectedGroup === 'all' ? 'all' : getGroupChars().map(c => c.tabId);
-  $('btn-bulk-duty').onclick = async () => reportCtrlToast('開啟執勤', await sendControl('squad-duty', targetTabs(), { on: true }));
-  $('btn-bulk-heal').onclick = async () => reportCtrlToast('解卡重置', await sendControl('squad-heal', targetTabs(), {}));
+  // Selection Toolbar & Group Auto-Hunt Controls
+  $('btn-sel-all').onclick = () => {
+    const list = getFilteredChars();
+    list.forEach(c => selectedKeys.add(charSelKey(c)));
+    persistSelection();
+    renderChars();
+    showToast('☑ 已勾選目前顯示的 ' + list.length + ' 個帳號（共已選 ' + getCheckedLiveChars().length + ' 隻）');
+  };
+  $('btn-sel-online').onclick = () => {
+    const list = getFilteredChars().filter(c => c.online && !c.stale && c.inWorld && !c.dead);
+    selectedKeys.clear();
+    list.forEach(c => selectedKeys.add(charSelKey(c)));
+    persistSelection();
+    renderChars();
+    showToast('⚡ 已勾選在線健康帳號 ' + list.length + ' 隻');
+  };
+  $('btn-sel-invert').onclick = () => {
+    const list = getFilteredChars();
+    list.forEach(c => {
+      const k = charSelKey(c);
+      if (selectedKeys.has(k)) selectedKeys.delete(k); else selectedKeys.add(k);
+    });
+    persistSelection();
+    renderChars();
+    showToast('🔄 已反轉勾選（目前共選 ' + getCheckedLiveChars().length + ' 隻）');
+  };
+  $('btn-sel-clear').onclick = () => {
+    selectedKeys.clear();
+    persistSelection();
+    renderChars();
+    showToast('☐ 已清空所有帳號勾選');
+  };
+  $('btn-sel-only').onclick = () => {
+    onlySelectedMode = !onlySelectedMode;
+    persistSelection();
+    updateSelectionUi();
+    showToast(onlySelectedMode ? '🔒 已啟用「僅對勾選帳號做動」（未勾選時禁止全體誤操作）' : '🔓 已關閉僅勾選鎖定（未勾選時預設操作全部）');
+  };
+
+  $('gh-preset').onchange = () => {
+    const v = $('gh-preset').value || 'manual';
+    if (v.startsWith('bm:')) {
+      const b = huntBookmarks[Number(v.slice(3))];
+      if (b) { $('gh-map').value = String(b.map); $('gh-x').value = String(b.x); $('gh-y').value = String(b.y); }
+    } else if (v.startsWith('tp:')) {
+      const id = Number(v.slice(3));
+      const t = huntTeleports.find(x => num(x.id) === id);
+      if (t) {
+        $('gh-map').value = String(t.map);
+        if (num(t.toiFloor) > 0) { $('gh-x').value = ''; $('gh-y').value = ''; }
+        else { $('gh-x').value = t.x != null ? String(t.x) : ''; $('gh-y').value = t.y != null ? String(t.y) : ''; }
+      }
+    }
+  };
+  $('btn-gh-pick-char').onclick = () => {
+    const checked = getCheckedLiveChars();
+    const src = checked.find(c => c.mapId != null) || getFilteredChars().find(c => c.mapId != null);
+    if (!src) return showToast('⚠ 目前沒有可讀取座標的在線角色', 'warn');
+    fillGhFromChar(src);
+  };
+  $('btn-gh-start').onclick = async () => {
+    const tgt = resolveActionTargets();
+    if (!tgt.ok) return;
+    const presetVal = $('gh-preset').value || 'manual';
+    const rawMap = $('gh-map').value.trim();
+    const rawX = $('gh-x').value.trim();
+    const rawY = $('gh-y').value.trim();
+    const mapId = rawMap !== '' && Number.isFinite(Number(rawMap)) ? Math.round(Number(rawMap)) : null;
+    const x = rawX !== '' && Number.isFinite(Number(rawX)) && Number(rawX) > 0 ? Math.round(Number(rawX)) : null;
+    const y = rawY !== '' && Number.isFinite(Number(rawY)) && Number(rawY) > 0 ? Math.round(Number(rawY)) : null;
+    let teleportId = 0, toiFloor = 0, spotName = '';
+    if (presetVal.startsWith('bm:')) {
+      const b = huntBookmarks[Number(presetVal.slice(3))];
+      if (b) spotName = b.name;
+    } else if (presetVal.startsWith('tp:')) {
+      const id = Number(presetVal.slice(3));
+      const t = huntTeleports.find(item => num(item.id) === id);
+      if (t) {
+        if (mapId == null || mapId === num(t.map)) {
+          teleportId = num(t.id);
+          toiFloor = num(t.toiFloor);
+          spotName = t.name || '';
+        }
+      }
+    }
+    if (mapId == null && !teleportId) {
+      return showToast('⚠ 請先選擇目標狩獵場／書籤，或輸入有效的「地圖 ID」', 'warn', 4200);
+    }
+    if ((rawX !== '' && rawY === '') || (rawX === '' && rawY !== '')) {
+      return showToast('⚠ X 與 Y 座標需同時填寫（或同時留空代表傳送到該地圖預設點）', 'warn', 4200);
+    }
+    const autoMode = $('gh-automode').value || 'edison';
+    const rawRad = $('gh-radius').value.trim();
+    const patrolRadius = rawRad !== '' && Number.isFinite(Number(rawRad)) ? Math.max(2, Math.min(60, Math.round(Number(rawRad)))) : 0;
+    const staggerMs = Math.max(0, Math.min(5000, Math.round(Number($('gh-stagger').value) || 0)));
+    const payload = { mapId, x, y, teleportId, toiFloor, spotName, autoMode, patrolRadius };
+    const destDesc = (spotName || ('地圖 ' + mapId)) + (x != null && y != null ? (' (' + x + ',' + y + ')') : '');
+    showToast('🧭 正在派發【' + tgt.label + '】前往 ' + destDesc + '…');
+    reportCtrlToast('群體掛機 [' + tgt.label + ' → ' + destDesc + ']', await sendControl('group-hunt', tgt.targets, payload, true, staggerMs));
+  };
+  $('btn-gh-stop').onclick = async () => {
+    const tgt = resolveActionTargets();
+    if (!tgt.ok) return;
+    reportCtrlToast('停止群體移動 [' + tgt.label + ']', await sendControl('group-hunt-stop', tgt.targets, {}));
+  };
+
+  // Bulk Control Buttons (Respect Account Selection!)
+  $('btn-bulk-duty').onclick = async () => { const t = resolveActionTargets(); if (!t.ok) return; reportCtrlToast('開啟執勤 [' + t.label + ']', await sendControl('squad-duty', t.targets, { on: true })); };
+  $('btn-bulk-heal').onclick = async () => { const t = resolveActionTargets(); if (!t.ok) return; reportCtrlToast('解卡重置 [' + t.label + ']', await sendControl('squad-heal', t.targets, {})); };
   $('btn-bulk-fix').onclick = async () => {
-    const list = getGroupChars();
+    const t = resolveActionTargets();
+    if (!t.ok) return;
+    const list = t.chars;
     const groups = new Map();
+    for (const c of allChars) {
+      if (c.squadRole !== 'leader') continue;
+      const k = charGroupKey(c);
+      if (!groups.has(k)) groups.set(k, { leader: cleanCharName(c.charName), members: [] });
+    }
     for (const c of list) {
-      if (c.squadRole === 'off') continue;
+      if (c.squadRole !== 'member') continue;
       const k = charGroupKey(c);
       if (!groups.has(k)) groups.set(k, { leader: '', members: [] });
-      const g = groups.get(k);
-      if (c.squadRole === 'leader' && !g.leader) g.leader = cleanCharName(c.charName);
-      else if (c.squadRole === 'member') g.members.push(c.tabId);
+      groups.get(k).members.push(c.tabId);
     }
     let totalSent = 0;
     for (const g of groups.values()) {
@@ -1123,45 +1419,67 @@
       const r = await sendControl('squad-fix-leader-name', g.members, { leaderName: g.leader, clearOnlyChecked: true, enableFollowAll: true });
       if (r && r.ok) totalSent += num(r.dispatchedCount);
     }
-    if (totalSent > 0) showToast('🔗 已分組同步 ' + totalSent + ' 位隊員的隊長名並解鎖跟隨開關');
+    if (totalSent > 0) showToast('🔗 已對 [' + t.label + '] 同步 ' + totalSent + ' 位隊員的隊長名並解鎖跟隨開關');
     else showToast('⚠ 選定範圍內沒有可遙控的隊員分頁', 'warn');
   };
-  $('btn-bulk-ping').onclick = async () => reportCtrlToast('Ping 壓測', await sendControl('squad-ping', targetTabs(), { sentAt: Date.now() }));
-  $('btn-bulk-gauto-on').onclick = async () => reportCtrlToast('遊戲 AUTO 開啟', await sendControl('game-auto', targetTabs(), { on: true }));
-  $('btn-bulk-eauto-on').onclick = async () => reportCtrlToast('修改器 AUTO 開啟', await sendControl('edison-auto', targetTabs(), { on: true }));
+  $('btn-bulk-ping').onclick = async () => { const t = resolveActionTargets(); if (!t.ok) return; reportCtrlToast('Ping 壓測 [' + t.label + ']', await sendControl('squad-ping', t.targets, { sentAt: Date.now() })); };
+  $('btn-bulk-gauto-on').onclick = async () => { const t = resolveActionTargets(); if (!t.ok) return; reportCtrlToast('遊戲 AUTO 開啟 [' + t.label + ']', await sendControl('game-auto', t.targets, { on: true })); };
+  $('btn-bulk-eauto-on').onclick = async () => { const t = resolveActionTargets(); if (!t.ok) return; reportCtrlToast('修改器 AUTO 開啟 [' + t.label + ']', await sendControl('edison-auto', t.targets, { on: true })); };
   $('btn-bulk-auto-off').onclick = async () => {
-    const t = targetTabs();
+    const t = resolveActionTargets();
+    if (!t.ok) return;
     const [r1, r2] = await Promise.all([
-      sendControl('game-auto', t, { on: false }),
-      sendControl('edison-auto', t, { on: false })
+      sendControl('game-auto', t.targets, { on: false }),
+      sendControl('edison-auto', t.targets, { on: false })
     ]);
     const sent = Math.max(num(r1?.dispatchedCount), num(r2?.dispatchedCount));
-    if (sent > 0) showToast('⏸ 已停止 ' + sent + ' 隻角色的雙軌 AUTO');
+    if (sent > 0) showToast('⏸ 已停止 [' + t.label + '] 共 ' + sent + ' 隻角色的雙軌 AUTO');
     else showToast('⚠ 沒有可遙控的角色可停掛', 'warn');
   };
-  $('btn-bulk-ph-start').onclick = async () => reportCtrlToast('路徑掛機啟動', await sendControl('path-hunt-start', targetTabs(), { smart: true }));
-  $('btn-bulk-ph-stop').onclick = async () => reportCtrlToast('路徑掛機停止', await sendControl('path-hunt-stop', targetTabs(), {}));
-  $('btn-bulk-ph-skip').onclick = async () => reportCtrlToast('跳過休息出發', await sendControl('path-hunt-skip-rest', targetTabs(), {}));
+  $('btn-bulk-ph-start').onclick = async () => { const t = resolveActionTargets(); if (!t.ok) return; reportCtrlToast('路徑掛機啟動 [' + t.label + ']', await sendControl('path-hunt-start', t.targets, { smart: true })); };
+  $('btn-bulk-ph-stop').onclick = async () => { const t = resolveActionTargets(); if (!t.ok) return; reportCtrlToast('路徑掛機停止 [' + t.label + ']', await sendControl('path-hunt-stop', t.targets, {})); };
+  $('btn-bulk-ph-skip').onclick = async () => { const t = resolveActionTargets(); if (!t.ok) return; reportCtrlToast('跳過休息出發 [' + t.label + ']', await sendControl('path-hunt-skip-rest', t.targets, {})); };
   $('btn-bulk-reload-old').onclick = async () => {
+    const t = resolveActionTargets();
+    if (!t.ok) return;
     const sv = latestSnap?.serverVersion || '';
-    const targets = selectedGroup === 'all'
+    const targets = (!t.isChecked && selectedGroup === 'all')
       ? 'outdated'
-      : getGroupChars().filter(c => c.basicOnly || !c.controlCapable || (sv && c.ver !== sv)).map(c => c.tabId);
-    if (Array.isArray(targets) && !targets.length) return showToast('✅ 選定範圍內所有角色皆已是最新版！');
-    reportCtrlToast('升級舊版分頁', await sendControl('reload', targets, {}, true, 400), '✅ 所有可遙控分頁皆已是最新版');
+      : t.chars.filter(c => c.basicOnly || !c.controlCapable || (sv && c.ver !== sv)).map(c => c.tabId);
+    if (Array.isArray(targets) && !targets.length) return showToast('✅ 選定範圍 [' + t.label + '] 內所有角色皆已是最新版！');
+    reportCtrlToast('升級舊版分頁 [' + t.label + ']', await sendControl('reload', targets, {}, true, 400), '✅ 所有可遙控分頁皆已是最新版');
   };
   $('btn-bulk-reload').onclick = async () => {
-    if (!confirm('確定對選定範圍所有角色錯峰 F5 重整（自動跳過 PK 中）？')) return;
-    reportCtrlToast('全體錯峰 F5', await sendControl('reload', targetTabs(), {}, true, 400));
+    const t = resolveActionTargets();
+    if (!t.ok) return;
+    if (!confirm('確定對【' + t.label + '】錯峰 F5 重整（自動跳過 PK 中）？')) return;
+    reportCtrlToast('錯峰 F5 [' + t.label + ']', await sendControl('reload', t.targets, {}, true, 400));
   };
 
-  // Per-Character Quick Actions (Delegated — never interrupted by DOM patching!)
+  // Per-Character Checkbox Toggle & Quick Actions (Delegated — never interrupted by DOM patching!)
+  $('chars').addEventListener('change', (ev) => {
+    const chk = ev.target.closest('input.ccard-chk');
+    if (!chk) return;
+    const k = chk.dataset.selKey;
+    if (!k) return;
+    if (chk.checked) selectedKeys.add(k);
+    else selectedKeys.delete(k);
+    persistSelection();
+    const card = chk.closest('.ccard');
+    if (card) card.classList.toggle('checked', chk.checked);
+    updateSelectionUi();
+  });
   $('chars').addEventListener('click', async (ev) => {
     const btn = ev.target.closest('button[data-act]');
     if (!btn) return;
     const act = btn.dataset.act;
     const tid = btn.dataset.tid;
     if (!act || !tid) return;
+    if (act === 'pick-pos') {
+      const ch = allChars.find(x => String(x.tabId) === String(tid));
+      if (ch) fillGhFromChar(ch);
+      return;
+    }
     if (act === 'game-auto') reportCtrlToast('切換遊戲 AUTO', await sendControl('game-auto', [tid], { on: 'toggle' }));
     else if (act === 'edison-auto') reportCtrlToast('切換修改器 AUTO', await sendControl('edison-auto', [tid], { on: 'toggle' }));
     else if (act === 'path-toggle') {

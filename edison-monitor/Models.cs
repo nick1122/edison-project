@@ -54,6 +54,39 @@ public sealed class MonitorServerStats
     [JsonPropertyName("remoteNodes")] public List<RemoteNodeSummary>? RemoteNodes { get; set; }
 }
 
+public sealed class HuntBookmarkItem
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("map")] public int Map { get; set; }
+    [JsonPropertyName("x")] public int X { get; set; }
+    [JsonPropertyName("y")] public int Y { get; set; }
+}
+
+public sealed class HuntTeleportItem
+{
+    [JsonPropertyName("id")] public int Id { get; set; }
+    [JsonPropertyName("map")] public int Map { get; set; }
+    [JsonPropertyName("x")] public int? X { get; set; }
+    [JsonPropertyName("y")] public int? Y { get; set; }
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "";
+    [JsonPropertyName("toiFloor")] public int ToiFloor { get; set; }
+}
+
+public sealed class GroupHuntPresetOption
+{
+    public string Key { get; init; } = "manual";
+    public string Kind { get; init; } = "manual"; // manual | bookmark | teleport
+    public int TeleportId { get; init; }
+    public int ToiFloor { get; init; }
+    public int? MapId { get; init; }
+    public int? X { get; init; }
+    public int? Y { get; init; }
+    public string SpotName { get; init; } = "";
+    public string Display { get; init; } = "";
+    public override string ToString() => Display;
+}
+
 public sealed class MonitorSnapshot
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
@@ -64,6 +97,8 @@ public sealed class MonitorSnapshot
     [JsonPropertyName("summary")] public MonitorSummary? Summary { get; set; }
     [JsonPropertyName("characters")] public List<CharacterTelemetry>? Characters { get; set; }
     [JsonPropertyName("squadTraces")] public List<SquadCmdTrace>? SquadTraces { get; set; }
+    [JsonPropertyName("huntBookmarks")] public List<HuntBookmarkItem>? HuntBookmarks { get; set; }
+    [JsonPropertyName("huntTeleports")] public List<HuntTeleportItem>? HuntTeleports { get; set; }
 }
 
 public sealed class MonitorSummary
@@ -226,6 +261,8 @@ public sealed class CharacterTelemetry
     [JsonPropertyName("tripStage")] public string TripStage { get; set; } = "";
     [JsonPropertyName("deathReturnStage")] public string DeathReturnStage { get; set; } = "";
     [JsonPropertyName("pathHuntStage")] public string PathHuntStage { get; set; } = "";
+    [JsonPropertyName("groupHuntStage")] public string GroupHuntStage { get; set; } = "";
+    [JsonPropertyName("groupHuntTarget")] public string GroupHuntTarget { get; set; } = "";
     [JsonPropertyName("remoteNodeId")] public string RemoteNodeId { get; set; } = "";
     [JsonPropertyName("remoteNodeLabel")] public string RemoteNodeLabel { get; set; } = "";
     [JsonPropertyName("stateSummary")] public string StateSummary { get; set; } = "";
@@ -382,6 +419,26 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
     public string Key { get; }
     public CharacterTelemetry Raw { get; private set; }
 
+    private bool _isChecked;
+    public bool IsChecked
+    {
+        get => _isChecked;
+        set
+        {
+            if (_isChecked == value) return;
+            _isChecked = value;
+            OnPropertyChanged(nameof(IsChecked));
+            CheckedChanged?.Invoke(this);
+        }
+    }
+    public void SetCheckedSilent(bool value)
+    {
+        if (_isChecked == value) return;
+        _isChecked = value;
+        OnPropertyChanged(nameof(IsChecked));
+    }
+    public event Action<CharacterRowViewModel>? CheckedChanged;
+
     public CharacterRowViewModel(CharacterTelemetry raw)
     {
         Key = string.IsNullOrEmpty(raw.CharKey) ? raw.TabId : raw.CharKey;
@@ -500,6 +557,7 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             RowBackground = t.PathHuntStage == "paused" ? BgAlert : BgNormal;
         }
         else if (!string.IsNullOrEmpty(t.TripStage)) { StateBadge = $"🏠 回城補給 ({t.TripStage})"; StateBrush = CCyan; RowBackground = BgNormal; }
+        else if (!string.IsNullOrEmpty(t.GroupHuntStage)) { StateBadge = string.IsNullOrWhiteSpace(t.GroupHuntTarget) ? $"🧭 群體移動 ({t.GroupHuntStage})" : $"🧭 群體→{t.GroupHuntTarget}"; StateBrush = CTeal; RowBackground = BgNormal; }
         else if (t.SquadFollowAllActive) { StateBadge = "🧲 集合跟隨中"; StateBrush = CPurple; RowBackground = BgNormal; }
         else if (t.GameAutoOn) { StateBadge = "🤖 遊戲 AUTO"; StateBrush = CGreen; RowBackground = IsAlert ? BgAlert : BgNormal; }
         else if (t.EdisonAutoOn) { StateBadge = "⚙ 修改器 AUTO"; StateBrush = CTeal; RowBackground = IsAlert ? BgAlert : BgNormal; }
@@ -601,6 +659,12 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             AutoBadge = Fmt.PathStageLabel(t.PathHuntStage);
             AutoBrush = t.PathHuntStage == "paused" ? CRed : (t.PathHuntStage == "resting" ? COrange : CPurple);
             AutoDetailText = !string.IsNullOrWhiteSpace(t.StateSummary) ? t.StateSummary : "路徑掛機運作中";
+        }
+        else if (!string.IsNullOrEmpty(t.GroupHuntStage))
+        {
+            AutoBadge = "🧭 群體前往中";
+            AutoBrush = CTeal;
+            AutoDetailText = !string.IsNullOrWhiteSpace(t.GroupHuntTarget) ? $"目標：{t.GroupHuntTarget}" : "正在前往指定掛機點…";
         }
         else
         {

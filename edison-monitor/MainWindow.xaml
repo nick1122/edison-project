@@ -64,6 +64,18 @@
             <Setter Property="FontWeight" Value="Bold"/>
         </Style>
 
+        <Style x:Key="DarkInput" TargetType="TextBox">
+            <Setter Property="Background" Value="#0A1324"/>
+            <Setter Property="Foreground" Value="#EEF5FF"/>
+            <Setter Property="CaretBrush" Value="#3EE0CF"/>
+            <Setter Property="BorderBrush" Value="#2B446C"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="6,4"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        </Style>
+
         <!-- Sleek Dark Pill TabControl -->
         <Style x:Key="ConsoleTabs" TargetType="TabControl">
             <Setter Property="Background" Value="Transparent"/>
@@ -351,6 +363,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
@@ -449,8 +462,56 @@
                         </StackPanel>
                     </DockPanel>
 
+                    <!-- Account Selection & Group Auto-Hunt Command Bar -->
+                    <Border Grid.Row="2" Background="#101B30" BorderBrush="#264066" BorderThickness="1" CornerRadius="10" Padding="11,8" Margin="0,0,0,10">
+                        <StackPanel>
+                            <!-- Row A: Account Selection Scope -->
+                            <DockPanel LastChildFill="False" Margin="0,0,0,7">
+                                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="☑ 帳號選擇：" FontSize="12" FontWeight="Bold" Foreground="#DCE9FC" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <Border x:Name="SelectionScopeBadge" Background="#13233D" BorderBrush="#2D4A75" BorderThickness="1" CornerRadius="12" Padding="10,2.5" Margin="0,0,8,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="SelectionScopeText" Text="🌐 作用範圍：全部 (0 隻)" FontSize="11.5" FontWeight="Bold" Foreground="#BDD3F0"/>
+                                    </Border>
+                                    <Button Content="☑ 全選顯示" Style="{StaticResource DarkBtn}" Padding="8,3" Margin="0,0,5,0" Click="SelAllBtn_Click" ToolTip="勾選目前列表中顯示的所有帳號"/>
+                                    <Button Content="⚡ 僅選在線" Style="{StaticResource DarkBtn}" Padding="8,3" Margin="0,0,5,0" Click="SelOnlineBtn_Click" ToolTip="僅勾選目前在線且健康存活的帳號"/>
+                                    <Button Content="🔄 反選" Style="{StaticResource DarkBtn}" Padding="8,3" Margin="0,0,5,0" Click="SelInvertBtn_Click" ToolTip="反轉目前列表帳號的勾選狀態"/>
+                                    <Button Content="☐ 清空" Style="{StaticResource DarkBtn}" Padding="8,3" Margin="0,0,8,0" Click="SelClearBtn_Click" ToolTip="取消所有帳號勾選"/>
+                                    <ToggleButton x:Name="OnlyCheckedToggle" Content="🔒 僅對勾選做動" Style="{StaticResource DarkToggle}" Padding="9,3"
+                                                  ToolTip="開啟後，若未勾選任何帳號將禁止派發群控／群體掛機，防止誤操作全體帳號"
+                                                  Checked="OnlyCheckedToggle_Changed" Unchecked="OnlyCheckedToggle_Changed"/>
+                                </StackPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="提示：勾選左側核取方塊後，所有群控、F5 與群體掛機皆僅對已勾選帳號執行"
+                                           FontSize="11" Foreground="#7A93B8" VerticalAlignment="Center"/>
+                            </DockPanel>
+
+                            <!-- Row B: Group Auto-Hunt Tactical Dispatch -->
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="🗺 群體掛機：" FontSize="12" FontWeight="Bold" Foreground="#3EE0CF" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <ComboBox x:Name="GhPresetCombo" Style="{StaticResource DarkCombo}" Width="232" Margin="0,0,8,0" SelectionChanged="GhPresetCombo_SelectionChanged" ToolTip="可選擇共享掛機書籤、傲慢之塔樓層、或遊戲狩獵場傳送點"/>
+                                <TextBlock Text="地圖" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="GhMapBox" Style="{StaticResource DarkInput}" Width="56" Margin="0,0,6,0" ToolTip="目標地圖 ID (例如 4 或 125)"/>
+                                <TextBlock Text="X" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="GhXBox" Style="{StaticResource DarkInput}" Width="66" Margin="0,0,6,0" ToolTip="目標 X 座標（若為狩獵場傳送／傲慢爬樓可留空）"/>
+                                <TextBlock Text="Y" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="GhYBox" Style="{StaticResource DarkInput}" Width="66" Margin="0,0,6,0" ToolTip="目標 Y 座標（若為狩獵場傳送／傲慢爬樓可留空）"/>
+                                <Button Content="📍 帶入選中角色" Style="{StaticResource DarkBtn}" Padding="8,4" Margin="0,0,8,0" Click="GhPickCharBtn_Click" ToolTip="從目前點選（或第一位已勾選）的角色帶入地圖與座標"/>
+                                <ComboBox x:Name="GhAutoModeCombo" Style="{StaticResource DarkCombo}" Width="136" SelectedIndex="0" Margin="0,0,8,0">
+                                    <ComboBoxItem Content="⚙ 抵達開修改器AUTO" Tag="edison"/>
+                                    <ComboBoxItem Content="🤖 抵達開遊戲AUTO" Tag="game"/>
+                                    <ComboBoxItem Content="🚶 僅移動不開掛" Tag="none"/>
+                                </ComboBox>
+                                <TextBlock Text="半徑" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="GhRadiusBox" Style="{StaticResource DarkInput}" Width="42" Margin="0,0,8,0" ToolTip="選填：覆寫目標帳號巡邏半徑 (2~60)，留空保持原設定"/>
+                                <TextBlock Text="錯峰ms" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="GhStaggerBox" Style="{StaticResource DarkInput}" Width="52" Text="650" Margin="0,0,8,0" ToolTip="多帳號派發時的擬人錯峰毫秒間隔"/>
+                                <Button x:Name="GhStartBtn" Content="⚔ 群體出發掛機" Style="{StaticResource PrimaryBtn}" Padding="11,4" Margin="0,0,6,0" Click="GhStartBtn_Click"/>
+                                <Button Content="⏹ 停止移動" Style="{StaticResource DangerBtn}" Padding="9,4" Click="GhStopBtn_Click" ToolTip="停止目標帳號正在執行的群體移動／爬樓"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
                     <!-- Main Character Grid -->
-                    <Border Grid.Row="2" Background="{StaticResource BgPanel}" BorderBrush="{StaticResource BorderSubtle}"
+                    <Border Grid.Row="3" Background="{StaticResource BgPanel}" BorderBrush="{StaticResource BorderSubtle}"
                             BorderThickness="1" CornerRadius="10" ClipToBounds="True">
                         <Grid>
                             <DataGrid x:Name="CharGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
@@ -463,6 +524,9 @@
 
                                 <DataGrid.ContextMenu>
                                     <ContextMenu Style="{StaticResource DarkMenu}">
+                                        <MenuItem Header="☑ 切換勾選此帳號（納入／移出操作名單）" Style="{StaticResource DarkMenuItem}" Click="RowToggleCheck_Click"/>
+                                        <MenuItem Header="📍 帶入此角色地圖與座標至群體掛機" Style="{StaticResource DarkMenuItem}" Click="RowPickPosForGh_Click"/>
+                                        <Separator Style="{StaticResource DarkMenuSep}"/>
                                         <MenuItem Header="👁 切換至此 Chromium 分頁（雙擊）" Style="{StaticResource DarkMenuItem}" Click="RowFocusTab_Click"/>
                                         <MenuItem Header="🔄 單獨 F5 重整此分頁" Style="{StaticResource DarkMenuItem}" Click="RowReload_Click"/>
                                         <Separator Style="{StaticResource DarkMenuSep}"/>
@@ -479,6 +543,18 @@
                                 </DataGrid.ContextMenu>
 
                                 <DataGrid.Columns>
+                                    <DataGridTemplateColumn Width="42" CanUserResize="False">
+                                        <DataGridTemplateColumn.Header>
+                                            <CheckBox x:Name="HeaderCheckAll" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Click="HeaderCheckAll_Click" ToolTip="全選／取消全選目前列表顯示帳號"/>
+                                        </DataGridTemplateColumn.Header>
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                     <DataGridTemplateColumn Header="角色資訊" Width="1.5*" MinWidth="215">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
@@ -624,7 +700,7 @@
                     </Border>
 
                     <!-- Selected Character Quick Controls -->
-                    <Border Grid.Row="3" Background="{StaticResource BgPanel}" BorderBrush="{StaticResource BorderSubtle}"
+                    <Border Grid.Row="4" Background="{StaticResource BgPanel}" BorderBrush="{StaticResource BorderSubtle}"
                             BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,10,0,0">
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -1055,7 +1131,7 @@
             <DockPanel LastChildFill="False">
                 <TextBlock x:Name="ToastText" DockPanel.Dock="Left" Text="✅ 就緒 · 雙擊任一角色列可切換至對應 Chrome / Chromium 分頁，右鍵可執行單人遠端控制。"
                            FontSize="11.5" FontWeight="SemiBold" Foreground="#3EE0CF"/>
-                <TextBlock x:Name="FooterRightText" DockPanel.Dock="Right" Text="Edison Tactical Command Console v2.1"
+                <TextBlock x:Name="FooterRightText" DockPanel.Dock="Right" Text="Edison Tactical Command Console v2.2"
                            FontSize="11" Foreground="#60789B"/>
             </DockPanel>
         </Border>

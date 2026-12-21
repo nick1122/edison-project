@@ -663,13 +663,14 @@ function startServer(opts = {}) {
   const monitorCmdQueues = new Map();
   const monitorCmdTraces = [];
   const monitorCmdTraceById = new Map();
+  const monitorHuntCatalogBySrv = new Map();
   const serverBootAt = Date.now();
   let monitorCmdSeq = 0;
   const MONITOR_WINDOW_MS = 600000; // 10 minutes
   const MONITOR_STALE_MS = 18000;
   const MONITOR_EXPIRE_MS = 180000; // keep frozen/stale tabs visible 3m for 60s auto-rescue; closed tabs vanish instantly via telemetry-bye
   const MONITOR_CMD_TTL_MS = 25000;
-  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits']);
+  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop']);
   let monitorPushTimer = null;
   let monitorLastPushAt = 0;
 
@@ -859,7 +860,7 @@ function startServer(opts = {}) {
         if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
       }
     }
-    if (msg.action === 'game-auto' || msg.action === 'edison-auto' || msg.action === 'town-recall') {
+    if (msg.action === 'game-auto' || msg.action === 'edison-auto' || msg.action === 'town-recall' || msg.action === 'group-hunt' || msg.action === 'group-hunt-stop') {
       scheduleMonitorBroadcast(true);
     }
   };
@@ -895,7 +896,7 @@ function startServer(opts = {}) {
     const skippedPk = [];
     const needsOsFallback = [];
     const humanStaggerOn = reqBody?.humanStagger !== false;
-    const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits']);
+    const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop']);
     const EMERG_STAGGER_ACTS = new Set(['town-recall', 'squad-stop-all']);
 
     // Partition eligible Tier-1 targets first so we can shuffle multi-target dispatches naturally
@@ -903,7 +904,7 @@ function startServer(opts = {}) {
     const skipPkExplicit = reqBody?.skipPk === true;
     const effectiveSkipPk = skipPkExplicit || (isBulk && reqBody?.skipPk !== false);
     for (const c of targets) {
-      if (effectiveSkipPk && c.pkEnabled && action === 'reload') {
+      if (effectiveSkipPk && c.pkEnabled && (action === 'reload' || action === 'group-hunt')) {
         skippedPk.push({ tabId: c.tabId, charKey: c.charKey, charName: c.charName, server: c.server });
         continue;
       }
@@ -1404,6 +1405,50 @@ function startServer(opts = {}) {
       .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0))
       .slice(0, 60);
 
+    const mergedTeleports = [];
+    const seenTpIds = new Set();
+    const pushTpItem = (t) => {
+      if (!t || typeof t !== 'object') return;
+      const id = Math.round(Number(t.id) || 0);
+      const map = Math.round(Number(t.map));
+      if (!(id > 0) || !Number.isInteger(map) || seenTpIds.has(id)) return;
+      seenTpIds.add(id);
+      mergedTeleports.push({
+        id,
+        map,
+        x: (t.x != null && Number.isFinite(Number(t.x))) ? Math.round(Number(t.x)) : null,
+        y: (t.y != null && Number.isFinite(Number(t.y))) ? Math.round(Number(t.y)) : null,
+        name: String(t.name || ('地圖 ' + map)).slice(0, 40),
+        kind: String(t.kind || '').slice(0, 16),
+        toiFloor: Math.max(0, Math.round(Number(t.toiFloor) || 0))
+      });
+    };
+    for (const list of monitorHuntCatalogBySrv.values()) {
+      if (Array.isArray(list)) for (const t of list) pushTpItem(t);
+    }
+    if (!localOnly && remoteNodeStates.size > 0) {
+      for (const ns of remoteNodeStates.values()) {
+        if (ns.connected && Array.isArray(ns.huntTeleports)) {
+          for (const t of ns.huntTeleports) pushTpItem(t);
+        }
+      }
+    }
+    for (const [fMin, fMax] of [[21, 30], [40, 50]]) {
+      for (let fl = fMin; fl <= fMax; fl++) {
+        pushTpItem({ id: 91000 + fl, map: 100 + fl, x: null, y: null, name: '傲慢之塔 ' + fl + '樓', kind: '傲慢之塔', toiFloor: fl });
+      }
+    }
+    const rawBookmarks = Array.isArray(profilesState?.sharedHuntBookmarks?.items) ? profilesState.sharedHuntBookmarks.items : [];
+    const huntBookmarks = [];
+    for (const b of rawBookmarks) {
+      if (!b || typeof b !== 'object') continue;
+      const map = Math.round(Number(b.map));
+      const x = Math.round(Number(b.x));
+      const y = Math.round(Number(b.y));
+      if (!Number.isInteger(map) || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+      huntBookmarks.push({ name: String(b.name || ('地圖' + map + ' (' + x + ',' + y + ')')).slice(0, 48), map, x, y });
+    }
+
     return {
       ok: true,
       now,
@@ -1434,7 +1479,9 @@ function startServer(opts = {}) {
         totalKills10m
       },
       characters,
-      squadTraces: mergedTraces
+      squadTraces: mergedTraces,
+      huntBookmarks,
+      huntTeleports: mergedTeleports
     };
   };
 
@@ -1634,12 +1681,35 @@ function startServer(opts = {}) {
       tripStage: String(raw.tripStage || '').slice(0, 24),
       deathReturnStage: String(raw.deathReturnStage || '').slice(0, 24),
       pathHuntStage: String(raw.pathHuntStage || '').slice(0, 24),
+      groupHuntStage: String(raw.groupHuntStage || '').slice(0, 24),
+      groupHuntTarget: String(raw.groupHuntTarget || '').slice(0, 64),
       stateSummary: String(raw.stateSummary || '').slice(0, 80),
       tabTitle: String(raw.tabTitle || '').slice(0, 96),
       controlCapable: !!raw.controlCapable,
       basicOnly: false,
       updatedAt: now
     };
+    if (Array.isArray(raw.huntTeleports) && raw.huntTeleports.length) {
+      const cleanCat = [];
+      const seenC = new Set();
+      for (const t of raw.huntTeleports.slice(0, 180)) {
+        if (!t || typeof t !== 'object') continue;
+        const id = Math.round(Number(t.id) || 0);
+        const map = Math.round(Number(t.map));
+        if (!(id > 0) || !Number.isInteger(map) || seenC.has(id)) continue;
+        seenC.add(id);
+        cleanCat.push({
+          id,
+          map,
+          x: (t.x != null && Number.isFinite(Number(t.x))) ? Math.round(Number(t.x)) : null,
+          y: (t.y != null && Number.isFinite(Number(t.y))) ? Math.round(Number(t.y)) : null,
+          name: String(t.name || ('地圖 ' + map)).slice(0, 40),
+          kind: String(t.kind || '').slice(0, 16),
+          toiFloor: Math.max(0, Math.round(Number(t.toiFloor) || 0))
+        });
+      }
+      if (cleanCat.length) monitorHuntCatalogBySrv.set(srv, cleanCat);
+    }
     const urgentChange = !prev || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage;
     monitorTabs.set(tabId, rec);
     scheduleMonitorBroadcast(urgentChange);
@@ -2257,6 +2327,7 @@ function startServer(opts = {}) {
           ns.serverStats = msg.serverStats || null;
           ns.characters = Array.isArray(msg.characters) ? msg.characters.map(c => tagRemoteChar(ns, c)) : [];
           ns.squadTraces = Array.isArray(msg.squadTraces) ? msg.squadTraces.slice(0, 30).map(t => tagRemoteTrace(ns, t)) : [];
+          if (Array.isArray(msg.huntTeleports) && msg.huntTeleports.length) ns.huntTeleports = msg.huntTeleports.slice(0, 180);
           scheduleMonitorBroadcast(true);
         } else if (msg.type === 'control-ack' || (msg.type === 'cmd-ack' && msg.ack)) {
           const srcAck = msg.ack || msg;

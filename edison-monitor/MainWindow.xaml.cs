@@ -30,12 +30,17 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<ChromiumTabRow> _browserTabRows = new();
 
     private readonly Dictionary<string, CharacterRowViewModel> _rowByKey = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _checkedKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SquadTraceRowViewModel> _traceRowById = new(StringComparer.Ordinal);
     private readonly HashSet<string> _loggedRejectKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (bool dead, bool pk, bool stale, bool lowHp)> _prevAlertState = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _lastSoundAt = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _lastRescueAt = new(StringComparer.Ordinal);
     private readonly List<SquadCmdTrace> _traces = new();
+    private List<HuntBookmarkItem> _huntBookmarks = new();
+    private List<HuntTeleportItem> _huntTeleports = new();
+    private string _ghPresetSig = "";
+    private bool _updatingHeaderCheck;
 
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(9) };
     private readonly CancellationTokenSource _cts = new();
@@ -79,6 +84,8 @@ public partial class MainWindow : Window
 
         Loaded += MainWindow_Loaded;
         Closing += MainWindow_Closing;
+        RefreshGroupHuntPresets();
+        UpdateSelectionScopeUi();
     }
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -398,7 +405,11 @@ public partial class MainWindow : Window
         DetectAndRecordStateAlerts(_latestChars);
 
         // Sync Tab 1 Grid + Shared ViewModels
+        _huntBookmarks = snap.HuntBookmarks ?? new List<HuntBookmarkItem>();
+        _huntTeleports = snap.HuntTeleports ?? new List<HuntTeleportItem>();
+        RefreshGroupHuntPresets();
         RefreshGridView();
+        UpdateSelectionScopeUi();
 
         // Sync Tab 2: Leader Channel Selector, Readiness Matrix, & Command Traces
         RefreshLeaderDeckAndReadiness();
@@ -726,6 +737,8 @@ public partial class MainWindow : Window
             else
             {
                 var vm = new CharacterRowViewModel(item);
+                vm.SetCheckedSilent(_checkedKeys.Contains(key));
+                vm.CheckedChanged += OnRowCheckedChanged;
                 _rowByKey[key] = vm;
                 desiredOrder.Add(vm);
             }
@@ -735,7 +748,13 @@ public partial class MainWindow : Window
         foreach (var item in _latestChars)
         {
             var key = string.IsNullOrEmpty(item.CharKey) ? item.TabId : item.CharKey;
-            if (!_rowByKey.ContainsKey(key)) _rowByKey[key] = new CharacterRowViewModel(item);
+            if (!_rowByKey.ContainsKey(key))
+            {
+                var vm = new CharacterRowViewModel(item);
+                vm.SetCheckedSilent(_checkedKeys.Contains(key));
+                vm.CheckedChanged += OnRowCheckedChanged;
+                _rowByKey[key] = vm;
+            }
             else if (!activeKeys.Contains(key)) _rowByKey[key].Apply(item);
         }
 
@@ -773,6 +792,303 @@ public partial class MainWindow : Window
             EmptyTitle.Text = "目前尚無連線中的角色回報";
             EmptyHint.Text = "開啟遊戲分頁後將自動回報；舊版分頁可直接按上方「🖥 強刷 Chromium」一次升級。";
         }
+        UpdateSelectionScopeUi();
+    }
+
+    // =========================================================================
+    // Account Multi-Selection & Group Auto-Hunt Tactical Dispatch
+    // =========================================================================
+
+    private static string KeyOf(CharacterTelemetry c) => string.IsNullOrEmpty(c.CharKey) ? c.TabId : c.CharKey;
+
+    private List<CharacterTelemetry> GetCheckedLiveChars() =>
+        _checkedKeys.Count == 0 ? new List<CharacterTelemetry>() : _latestChars.Where(c => _checkedKeys.Contains(KeyOf(c))).ToList();
+
+    private void OnRowCheckedChanged(CharacterRowViewModel vm)
+    {
+        if (vm.IsChecked) _checkedKeys.Add(vm.Key);
+        else _checkedKeys.Remove(vm.Key);
+        UpdateSelectionScopeUi();
+    }
+
+    private void UpdateSelectionScopeUi()
+    {
+        if (!IsLoaded && SelectionScopeText == null) return;
+        var checkedChars = GetCheckedLiveChars();
+        var total = _latestChars.Count;
+        var onlyOn = OnlyCheckedToggle?.IsChecked == true;
+
+        if (SelectionScopeText != null && SelectionScopeBadge != null)
+        {
+            if (checkedChars.Count > 0)
+            {
+                SelectionScopeText.Text = $"🎯 僅對已勾選 {checkedChars.Count} / {total} 帳號做動";
+                SelectionScopeText.Foreground = Fmt.BrushOf("#7FF7EA");
+                SelectionScopeBadge.Background = Fmt.BrushOf("#0F3A3A");
+                SelectionScopeBadge.BorderBrush = Fmt.BrushOf("#3EE0CF");
+            }
+            else if (onlyOn)
+            {
+                SelectionScopeText.Text = $"🔒 僅勾選模式：尚未勾選 (0 / {total})";
+                SelectionScopeText.Foreground = Fmt.BrushOf("#FFD59A");
+                SelectionScopeBadge.Background = Fmt.BrushOf("#382210");
+                SelectionScopeBadge.BorderBrush = Fmt.BrushOf("#FB923C");
+            }
+            else
+            {
+                SelectionScopeText.Text = $"🌐 作用範圍：全部 ({total} 隻)";
+                SelectionScopeText.Foreground = Fmt.BrushOf("#BDD3F0");
+                SelectionScopeBadge.Background = Fmt.BrushOf("#13233D");
+                SelectionScopeBadge.BorderBrush = Fmt.BrushOf("#2D4A75");
+            }
+        }
+
+        if (GhStartBtn != null)
+            GhStartBtn.Content = checkedChars.Count > 0 ? $"⚔ 群體掛機 ({checkedChars.Count}隻)" : (onlyOn ? "⚔ 群體掛機 (未選)" : $"⚔ 群體出發掛機 ({total}隻)");
+        if (ReloadAllBtn != null)
+            ReloadAllBtn.Content = checkedChars.Count > 0 ? $"🔄 勾選 F5 ({checkedChars.Count})" : "🔄 全部 F5";
+        if (BulkControlBtn != null)
+            BulkControlBtn.Content = checkedChars.Count > 0 ? $"⚡ 群控 ({checkedChars.Count}隻) ▾" : "⚡ 群控 ▾";
+
+        if (HeaderCheckAll != null)
+        {
+            _updatingHeaderCheck = true;
+            try
+            {
+                if (_rows.Count == 0) HeaderCheckAll.IsChecked = false;
+                else if (_rows.All(r => r.IsChecked)) HeaderCheckAll.IsChecked = true;
+                else if (_rows.Any(r => r.IsChecked)) HeaderCheckAll.IsChecked = null;
+                else HeaderCheckAll.IsChecked = false;
+            }
+            finally { _updatingHeaderCheck = false; }
+        }
+    }
+
+    private bool ResolveBulkTargets(out object targets, out List<CharacterTelemetry> matchedChars, out bool isCheckedScope, out string scopeLabel)
+    {
+        var checkedChars = GetCheckedLiveChars();
+        if (checkedChars.Count > 0)
+        {
+            targets = checkedChars.Select(c => c.TabId).ToArray();
+            matchedChars = checkedChars;
+            isCheckedScope = true;
+            scopeLabel = $"已勾選 {checkedChars.Count} 隻";
+            return true;
+        }
+        if (OnlyCheckedToggle?.IsChecked == true)
+        {
+            ShowToast("⚠ 已啟用「僅對勾選做動」，請先勾選至少 1 個要操作的帳號！", 4.5);
+            targets = Array.Empty<string>();
+            matchedChars = new List<CharacterTelemetry>();
+            isCheckedScope = true;
+            scopeLabel = "未勾選";
+            return false;
+        }
+        targets = "all";
+        matchedChars = _latestChars.ToList();
+        isCheckedScope = false;
+        scopeLabel = $"全部 {_latestChars.Count} 隻";
+        return true;
+    }
+
+    private void HeaderCheckAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updatingHeaderCheck) return;
+        var want = HeaderCheckAll.IsChecked == true;
+        foreach (var r in _rows)
+        {
+            r.SetCheckedSilent(want);
+            if (want) _checkedKeys.Add(r.Key);
+            else _checkedKeys.Remove(r.Key);
+        }
+        UpdateSelectionScopeUi();
+        ShowToast(want ? $"☑ 已全選目前顯示的 {_rows.Count} 個帳號" : "☐ 已取消目前顯示帳號的勾選", 3);
+    }
+
+    private void SelAllBtn_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var r in _rows) { r.SetCheckedSilent(true); _checkedKeys.Add(r.Key); }
+        UpdateSelectionScopeUi();
+        ShowToast($"☑ 已勾選目前顯示的 {_rows.Count} 個帳號（共已選 {GetCheckedLiveChars().Count} 隻）", 3.5);
+    }
+
+    private void SelOnlineBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _checkedKeys.Clear();
+        int cnt = 0;
+        foreach (var vm in _rowByKey.Values) vm.SetCheckedSilent(false);
+        foreach (var r in _rows)
+        {
+            var ok = r.Raw.Online && !r.Raw.Stale && r.Raw.InWorld && !r.Raw.Dead;
+            r.SetCheckedSilent(ok);
+            if (ok) { _checkedKeys.Add(r.Key); cnt++; }
+        }
+        UpdateSelectionScopeUi();
+        ShowToast($"⚡ 已勾選在線健康帳號 {cnt} 隻", 3.5);
+    }
+
+    private void SelInvertBtn_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var r in _rows)
+        {
+            var next = !r.IsChecked;
+            r.SetCheckedSilent(next);
+            if (next) _checkedKeys.Add(r.Key);
+            else _checkedKeys.Remove(r.Key);
+        }
+        UpdateSelectionScopeUi();
+        ShowToast($"🔄 已反轉勾選（目前共已選 {GetCheckedLiveChars().Count} 隻）", 3.5);
+    }
+
+    private void SelClearBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _checkedKeys.Clear();
+        foreach (var vm in _rowByKey.Values) vm.SetCheckedSilent(false);
+        UpdateSelectionScopeUi();
+        ShowToast("☐ 已清空所有帳號勾選", 3);
+    }
+
+    private void OnlyCheckedToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        UpdateSelectionScopeUi();
+        if (IsLoaded)
+            ShowToast(OnlyCheckedToggle.IsChecked == true ? "🔒 已開啟「僅對勾選帳號做動」（未勾選時禁止誤操作全體）" : "🔓 已關閉僅勾選鎖定（未勾選時預設操作全體）", 4);
+    }
+
+    private void RowToggleCheck_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow();
+        if (vm == null) return;
+        vm.IsChecked = !vm.IsChecked;
+    }
+
+    private void FillGroupHuntFromChar(CharacterTelemetry c)
+    {
+        if (!c.MapId.HasValue)
+        {
+            ShowToast($"⚠ 「{c.CharName}」目前沒有有效的地圖與座標");
+            return;
+        }
+        if (GhPresetCombo.Items.Count > 0) GhPresetCombo.SelectedIndex = 0;
+        GhMapBox.Text = c.MapId.Value.ToString();
+        GhXBox.Text = c.X.HasValue ? c.X.Value.ToString() : "";
+        GhYBox.Text = c.Y.HasValue ? c.Y.Value.ToString() : "";
+        var mapLbl = string.IsNullOrWhiteSpace(c.MapName) ? $"地圖 {c.MapId.Value}" : c.MapName;
+        var xyLbl = (c.X.HasValue && c.Y.HasValue) ? $" ({c.X.Value},{c.Y.Value})" : "";
+        ShowToast($"📍 已帶入「{c.CharName}」目前位置：{mapLbl}{xyLbl}", 4);
+    }
+
+    private void RowPickPosForGh_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = GetSelectedRow();
+        if (vm != null) FillGroupHuntFromChar(vm.Raw);
+    }
+
+    private void GhPickCharBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = GetSelectedRow();
+        if (sel != null && sel.Raw.MapId.HasValue) { FillGroupHuntFromChar(sel.Raw); return; }
+        var firstChecked = GetCheckedLiveChars().FirstOrDefault(c => c.MapId.HasValue);
+        if (firstChecked != null) { FillGroupHuntFromChar(firstChecked); return; }
+        var anyLive = _latestChars.FirstOrDefault(c => c.MapId.HasValue);
+        if (anyLive != null) { FillGroupHuntFromChar(anyLive); return; }
+        ShowToast("⚠ 請先點選或勾選一個已進入地圖的角色");
+    }
+
+    private void RefreshGroupHuntPresets()
+    {
+        if (GhPresetCombo == null) return;
+        var sb = new StringBuilder();
+        foreach (var b in _huntBookmarks) sb.Append(b.Name).Append('@').Append(b.Map).Append(',').Append(b.X).Append(',').Append(b.Y).Append('|');
+        sb.Append("||");
+        foreach (var t in _huntTeleports) sb.Append(t.Id).Append(':').Append(t.Map).Append(':').Append(t.Name).Append('|');
+        var sig = sb.ToString();
+        if (sig == _ghPresetSig && GhPresetCombo.Items.Count > 0) return;
+        _ghPresetSig = sig;
+
+        var prevKey = (GhPresetCombo.SelectedItem as GroupHuntPresetOption)?.Key ?? "manual";
+        var opts = new List<GroupHuntPresetOption>
+        {
+            new() { Key = "manual", Kind = "manual", Display = "📍 手動輸入地圖＋座標" }
+        };
+        for (var i = 0; i < _huntBookmarks.Count; i++)
+        {
+            var b = _huntBookmarks[i];
+            opts.Add(new GroupHuntPresetOption
+            {
+                Key = $"bm:{i}",
+                Kind = "bookmark",
+                MapId = b.Map,
+                X = b.X,
+                Y = b.Y,
+                SpotName = b.Name,
+                Display = $"⭐ {b.Name} [圖{b.Map} {b.X},{b.Y}]"
+            });
+        }
+        var toiList = _huntTeleports.Where(t => t.ToiFloor > 0 || (t.Id > 91000 && t.Id <= 91100)).ToList();
+        var normList = _huntTeleports.Where(t => !(t.ToiFloor > 0 || (t.Id > 91000 && t.Id <= 91100))).ToList();
+        foreach (var t in toiList)
+        {
+            var fl = t.ToiFloor > 0 ? t.ToiFloor : (t.Id - 91000);
+            opts.Add(new GroupHuntPresetOption
+            {
+                Key = $"tp:{t.Id}",
+                Kind = "teleport",
+                TeleportId = t.Id,
+                ToiFloor = fl,
+                MapId = t.Map,
+                SpotName = string.IsNullOrWhiteSpace(t.Name) ? $"傲慢之塔 {fl}樓" : t.Name,
+                Display = $"🧗 {(string.IsNullOrWhiteSpace(t.Name) ? $"傲慢之塔 {fl}樓" : t.Name)} [圖{t.Map}]"
+            });
+        }
+        foreach (var t in normList)
+        {
+            var xy = (t.X.HasValue && t.Y.HasValue) ? $" {t.X.Value},{t.Y.Value}" : "";
+            var kindPfx = string.IsNullOrWhiteSpace(t.Kind) ? "" : $"[{t.Kind}] ";
+            var nm = string.IsNullOrWhiteSpace(t.Name) ? $"地圖 {t.Map}" : t.Name;
+            opts.Add(new GroupHuntPresetOption
+            {
+                Key = $"tp:{t.Id}",
+                Kind = "teleport",
+                TeleportId = t.Id,
+                MapId = t.Map,
+                X = t.X,
+                Y = t.Y,
+                SpotName = nm,
+                Display = $"🗺 {kindPfx}{nm} (圖{t.Map}{xy})"
+            });
+        }
+
+        GhPresetCombo.ItemsSource = opts;
+        var match = opts.FirstOrDefault(o => o.Key == prevKey) ?? opts[0];
+        GhPresetCombo.SelectedItem = match;
+    }
+
+    private void GhPresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        if (GhPresetCombo.SelectedItem is not GroupHuntPresetOption opt || opt.Kind == "manual") return;
+        GhMapBox.Text = opt.MapId.HasValue ? opt.MapId.Value.ToString() : "";
+        if (opt.ToiFloor > 0)
+        {
+            GhXBox.Text = "";
+            GhYBox.Text = "";
+        }
+        else
+        {
+            GhXBox.Text = opt.X.HasValue ? opt.X.Value.ToString() : "";
+            GhYBox.Text = opt.Y.HasValue ? opt.Y.Value.ToString() : "";
+        }
+    }
+
+    private static bool IsDescendantOfCheckBox(DependencyObject? d)
+    {
+        while (d != null)
+        {
+            if (d is CheckBox) return true;
+            d = VisualTreeHelper.GetParent(d);
+        }
+        return false;
     }
 
     private void UpdateDetailDrawer(CharacterRowViewModel? vm)
@@ -883,12 +1199,14 @@ public partial class MainWindow : Window
 
     private async void ReloadAllBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
+        if (!ResolveBulkTargets(out var targets, out var matchedChars, out var isCheckedScope, out var scopeLabel)) return;
         var skipPk = SkipPkToggle.IsChecked == true;
-        ShowToast("🔄 正在派發全體錯峰 F5 指令...");
-        var res = await SendServerControlAsync("reload", "all", skipPk, staggerMs: 400);
+        ShowToast($"🔄 正在派發【{scopeLabel}】錯峰 F5 指令...");
+        var res = await SendServerControlAsync("reload", targets, skipPk, staggerMs: 400);
         if (res == null || !res.Ok)
         {
-            await RunOsForceReloadAllAsync(skipPk, quietStart: false);
+            if (!isCheckedScope) await RunOsForceReloadAllAsync(skipPk, quietStart: false);
+            else ShowToast($"⚠ [{scopeLabel}] F5 失敗：{res?.Error ?? "本機服務未連線"}", 5);
             return;
         }
 
@@ -898,28 +1216,35 @@ public partial class MainWindow : Window
             .ToList();
         var remoteFallbackCount = Math.Max(0, res.FallbackCount - localFallbacks.Count);
         var alreadyDispatchedNames = new List<string>();
+        if (isCheckedScope)
+        {
+            var pickedSet = new HashSet<string>(matchedChars.Select(c => c.TabId ?? ""), StringComparer.Ordinal);
+            alreadyDispatchedNames.AddRange(_latestChars
+                .Where(c => string.IsNullOrWhiteSpace(c.RemoteNodeId) && !(c.TabId ?? "").StartsWith("remote:", StringComparison.OrdinalIgnoreCase) && !pickedSet.Contains(c.TabId ?? "") && !string.IsNullOrWhiteSpace(c.CharName))
+                .Select(c => c.CharName));
+        }
         if (res.DispatchedCount > 0)
         {
             parts.Add($"背景 WS/HTTP 送出 {res.DispatchedCount} 隻");
             var fbIds = new HashSet<string>(localFallbacks.Select(x => x.TabId), StringComparer.Ordinal);
-            alreadyDispatchedNames.AddRange(_latestChars
+            alreadyDispatchedNames.AddRange(matchedChars
                 .Where(c => string.IsNullOrWhiteSpace(c.RemoteNodeId) && !(c.TabId ?? "").StartsWith("remote:", StringComparison.OrdinalIgnoreCase) && !fbIds.Contains(c.TabId ?? "") && !string.IsNullOrWhiteSpace(c.CharName))
                 .Select(c => c.CharName));
         }
         if (res.SkippedPkCount > 0) parts.Add($"跳過 PK {res.SkippedPkCount} 隻");
         if (remoteFallbackCount > 0) parts.Add($"遠端舊版 {remoteFallbackCount} 隻需在該機升級");
 
-        if (localFallbacks.Count > 0 || res.TotalMatched == 0)
+        if (localFallbacks.Count > 0 || (!isCheckedScope && res.TotalMatched == 0))
         {
             var osRes = await RunOsForceReloadAllAsync(skipPk, quietStart: true, extraSkipNames: alreadyDispatchedNames);
             if (osRes.Ok) parts.Add($"{osRes.Via} 補刷 {osRes.ReloadedCount} 頁");
             else if (res.DispatchedCount == 0) parts.Add(osRes.Message);
             else parts.Add($"另有本機 {localFallbacks.Count} 隻舊版：{osRes.Message}");
         }
-        var summary = "🔄 " + (parts.Count > 0 ? string.Join(" · ", parts) : "無可重整分頁") + FormatRemoteErrorsSuffix(res);
+        var summary = $"🔄 [{scopeLabel}] " + (parts.Count > 0 ? string.Join(" · ", parts) : "無可重整分頁") + FormatRemoteErrorsSuffix(res);
         ShowToast(summary, 5.5);
-        AddAlertEvent("info", "全體 F5", "全隊", summary);
-    }, "全體 F5");
+        AddAlertEvent("info", "批次 F5", scopeLabel, summary);
+    }, "批次 F5");
 
     private async void ForceUiaReloadBtn_Click(object sender, RoutedEventArgs e) =>
         await SafeUiAsync(() => RunOsForceReloadAllAsync(SkipPkToggle.IsChecked == true, quietStart: false), "強刷瀏覽器");
@@ -951,6 +1276,7 @@ public partial class MainWindow : Window
 
     private async void CharRow_MouseDoubleClick(object sender, MouseButtonEventArgs e) => await SafeUiAsync(async () =>
     {
+        if (IsDescendantOfCheckBox(e.OriginalSource as DependencyObject)) return;
         if (sender is DataGridRow row && row.Item is CharacterRowViewModel vm)
             await FocusCharacterTabAsync(vm);
     }, "切換分頁");
@@ -1106,10 +1432,11 @@ public partial class MainWindow : Window
 
     private async void SquadPingAll_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel)) return;
         var sentAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var res = await SendServerControlAsync("squad-ping", "all", false, 0, new { sentAt });
+        var res = await SendServerControlAsync("squad-ping", targets, false, 0, new { sentAt });
         if (res == null || !res.Ok) ShowToast($"⚠ 無法連線本機服務{FormatRemoteErrorsSuffix(res)}");
-        else ShowToast($"📡 已對 {res.DispatchedCount} 隻已升級角色送出延遲壓測 Ping（另有 {res.FallbackCount} 隻舊版）{FormatRemoteErrorsSuffix(res)}", 5);
+        else ShowToast($"📡 [{scopeLabel}] 已對 {res.DispatchedCount} 隻已升級角色送出延遲壓測 Ping（另有 {res.FallbackCount} 隻舊版）{FormatRemoteErrorsSuffix(res)}", 5);
     }, "延遲壓測");
 
     private async void SquadDutyAllOn_Click(object sender, RoutedEventArgs e) =>
@@ -1233,8 +1560,14 @@ public partial class MainWindow : Window
 
     private async void BulkReloadOutdated_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
+        if (!ResolveBulkTargets(out _, out var matchedChars, out var isCheckedScope, out var scopeLabel)) return;
         var skipPk = SkipPkToggle.IsChecked == true;
-        var res = await SendServerControlAsync("reload", "outdated", skipPk, staggerMs: 400);
+        var sv = _latestSnapshot?.ServerVersion ?? "";
+        object targets = isCheckedScope
+            ? matchedChars.Where(c => c.BasicOnly || !c.ControlCapable || (!string.IsNullOrEmpty(sv) && c.Ver != sv)).Select(c => c.TabId).ToArray()
+            : "outdated";
+        if (targets is string[] arr && arr.Length == 0) { ShowToast($"✅ [{scopeLabel}] 內所有連線角色皆已是最新版本！"); return; }
+        var res = await SendServerControlAsync("reload", targets, skipPk, staggerMs: 400);
         if (res == null || !res.Ok)
         {
             ShowToast($"⚠ 僅重整舊版失敗：{res?.Error ?? "本機服務未連線"}{FormatRemoteErrorsSuffix(res)}", 5);
@@ -1276,13 +1609,77 @@ public partial class MainWindow : Window
     private async void BulkPathHuntSkipRest_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("path-hunt-skip-rest", "全體跳過城鎮休息出發", new { }), "全體跳過休息");
     private async void BulkTownRecall_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("town-recall", "全體緊急回城", new { }), "全體緊急回城");
 
+    private async void GhStartBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel)) return;
+        var rawMap = (GhMapBox.Text ?? "").Trim();
+        var rawX = (GhXBox.Text ?? "").Trim();
+        var rawY = (GhYBox.Text ?? "").Trim();
+        int? mapId = int.TryParse(rawMap, out var mv) && mv >= 0 ? mv : null;
+        int? x = int.TryParse(rawX, out var xv) && xv > 0 ? xv : null;
+        int? y = int.TryParse(rawY, out var yv) && yv > 0 ? yv : null;
+
+        int teleportId = 0, toiFloor = 0;
+        var spotName = "";
+        if (GhPresetCombo.SelectedItem is GroupHuntPresetOption opt && opt.Kind != "manual")
+        {
+            if (opt.Kind == "bookmark") spotName = opt.SpotName;
+            else if (opt.Kind == "teleport" && (!mapId.HasValue || mapId == opt.MapId))
+            {
+                teleportId = opt.TeleportId;
+                toiFloor = opt.ToiFloor;
+                spotName = opt.SpotName;
+                if (!mapId.HasValue) mapId = opt.MapId;
+            }
+        }
+
+        if (!mapId.HasValue && teleportId <= 0)
+        {
+            ShowToast("⚠ 請先選擇目標狩獵場／書籤，或輸入有效的「地圖 ID」", 4.5);
+            return;
+        }
+        if ((rawX.Length > 0 && rawY.Length == 0) || (rawX.Length == 0 && rawY.Length > 0))
+        {
+            ShowToast("⚠ X 與 Y 座標須同時填寫（或同時留空代表傳送至該地圖預設點）", 4.5);
+            return;
+        }
+
+        var autoMode = (GhAutoModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "edison";
+        var rawRad = (GhRadiusBox.Text ?? "").Trim();
+        var patrolRadius = int.TryParse(rawRad, out var rv) ? Math.Clamp(rv, 2, 60) : 0;
+        var staggerMs = int.TryParse((GhStaggerBox.Text ?? "").Trim(), out var sv) ? Math.Clamp(sv, 0, 5000) : 650;
+        var skipPk = SkipPkToggle.IsChecked == true;
+
+        var destDesc = (string.IsNullOrWhiteSpace(spotName) ? $"地圖 {mapId}" : spotName) + (x.HasValue && y.HasValue ? $" ({x.Value},{y.Value})" : "");
+        ShowToast($"🧭 正在派發【{scopeLabel}】前往 {destDesc} 進行群體掛機...");
+        var payload = new { mapId, x, y, teleportId, toiFloor, spotName, autoMode, patrolRadius };
+        var res = await SendServerControlAsync("group-hunt", targets, skipPk, staggerMs, payload);
+        var rErr = FormatRemoteErrorsSuffix(res);
+        if (res == null || !res.Ok)
+            ShowToast($"⚠ 群體掛機派發失敗：{res?.Error ?? "本機服務未連線"}{rErr}", 5);
+        else if (res.DispatchedCount > 0)
+        {
+            var pkSkipTxt = res.SkippedPkCount > 0 ? $" · 跳過PK {res.SkippedPkCount} 隻" : "";
+            var fbTxt = res.FallbackCount > 0 ? $" · 舊版未援 {res.FallbackCount} 隻" : "";
+            var summary = $"🧭 群體掛機 [{scopeLabel} → {destDesc}]：已派發 {res.DispatchedCount} 隻{pkSkipTxt}{fbTxt}{rErr}";
+            ShowToast(summary, 5.5);
+            AddAlertEvent("info", "群體掛機", scopeLabel, $"前往 {destDesc}（派發 {res.DispatchedCount} 隻）");
+        }
+        else
+            ShowToast($"⚠ [{scopeLabel}] 沒有可遙控的目標分頁（請確認版本或是否全在 PK 中）{rErr}", 5);
+    }, "群體掛機");
+
+    private async void GhStopBtn_Click(object sender, RoutedEventArgs e) =>
+        await SafeUiAsync(() => RunBulkActionAsync("group-hunt-stop", "停止群體掛機移動", new { }), "停止群體移動");
+
     private async Task RunBulkActionAsync(string action, string label, object payload)
     {
-        var res = await SendServerControlAsync(action, "all", false, 0, payload);
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel)) return;
+        var res = await SendServerControlAsync(action, targets, false, 0, payload);
         var rErr = FormatRemoteErrorsSuffix(res);
-        if (res == null || !res.Ok) ShowToast($"⚠ {label}失敗：{res?.Error ?? "本機服務未連線"}{rErr}", 5);
-        else if (res.DispatchedCount > 0) ShowToast($"⚡ {label}：已送出 {res.DispatchedCount} 隻" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版需升級）" : "") + rErr, 5);
-        else ShowToast($"⚠ 目前沒有已升級 7.0.165 的可遙控分頁（請先按「🖥 強刷 Chromium」升級）{rErr}", 5);
+        if (res == null || !res.Ok) ShowToast($"⚠ [{scopeLabel}] {label}失敗：{res?.Error ?? "本機服務未連線"}{rErr}", 5);
+        else if (res.DispatchedCount > 0) ShowToast($"⚡ [{scopeLabel}] {label}：已送出 {res.DispatchedCount} 隻" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版需升級）" : "") + rErr, 5);
+        else ShowToast($"⚠ [{scopeLabel}] 目前沒有已升級 7.0.165 的可遙控分頁（請先按「🖥 強刷 Chromium」升級）{rErr}", 5);
     }
 
     private async Task<string?> FetchDebugBundleJsonAsync()
