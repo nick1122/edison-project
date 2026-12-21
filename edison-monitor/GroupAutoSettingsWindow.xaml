@@ -1,0 +1,540 @@
+<Window x:Class="EdisonMonitor.GroupAutoSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="⚙ 群體內建 AUTO 完整設置"
+        Width="1120" Height="780"
+        MinWidth="920" MinHeight="620"
+        WindowStartupLocation="CenterOwner"
+        Background="#09101E"
+        Foreground="#EEF5FF"
+        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif">
+    <Window.Resources>
+        <Style x:Key="NaCard" TargetType="Border">
+            <Setter Property="Background" Value="#111C30"/>
+            <Setter Property="BorderBrush" Value="#243A5E"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="12,10"/>
+            <Setter Property="Margin" Value="5"/>
+        </Style>
+        <Style x:Key="NaInp" TargetType="TextBox">
+            <Setter Property="Background" Value="#0A1324"/>
+            <Setter Property="Foreground" Value="#EEF5FF"/>
+            <Setter Property="CaretBrush" Value="#3EE0CF"/>
+            <Setter Property="BorderBrush" Value="#2B446C"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="5,3"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Width" Value="54"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="4,0,6,0"/>
+        </Style>
+        <Style x:Key="NaChk" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#E4EFFD"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,10,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style x:Key="NaSecChk" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#FDE68A"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style x:Key="NaCmb" TargetType="ComboBox">
+            <Setter Property="Background" Value="#0A1324"/>
+            <Setter Property="Foreground" Value="#EEF5FF"/>
+            <Setter Property="BorderBrush" Value="#2B446C"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="7,3"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="4,0,6,0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton" Focusable="False"
+                                          IsChecked="{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          ClickMode="Press">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="bd" Background="#0A1324" BorderBrush="#2B446C" BorderThickness="1" CornerRadius="5">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="22"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="1" Text="▾" Foreground="#8DA2C0" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="11"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="bd" Property="BorderBrush" Value="#3EE0CF"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              Margin="7,3,24,3" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                            <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
+                                <Border Background="#111C30" BorderBrush="#32507D" BorderThickness="1" CornerRadius="6"
+                                        MinWidth="{TemplateBinding ActualWidth}" Margin="0,2,0,0" Padding="2">
+                                    <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
+                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="ItemContainerStyle">
+                <Setter.Value>
+                    <Style TargetType="ComboBoxItem">
+                        <Setter Property="Foreground" Value="#DCE9FC"/>
+                        <Setter Property="Background" Value="Transparent"/>
+                        <Setter Property="Padding" Value="8,5"/>
+                        <Setter Property="FontSize" Value="12"/>
+                        <Setter Property="Cursor" Value="Hand"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ComboBoxItem">
+                                    <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsHighlighted" Value="True">
+                                            <Setter TargetName="bd" Property="Background" Value="#1E365B"/>
+                                            <Setter Property="Foreground" Value="#3EE0CF"/>
+                                        </Trigger>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter TargetName="bd" Property="Background" Value="#163D49"/>
+                                            <Setter Property="Foreground" Value="#3EE0CF"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="NaBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <Style x:Key="NaPriBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
+            <Setter Property="Background" Value="#14454D"/>
+            <Setter Property="BorderBrush" Value="#3EE0CF"/>
+            <Setter Property="Foreground" Value="#BFFCF5"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Padding" Value="12,5"/>
+        </Style>
+        <Style x:Key="NaGoldBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
+            <Setter Property="Background" Value="#3B2E12"/>
+            <Setter Property="BorderBrush" Value="#F7C948"/>
+            <Setter Property="Foreground" Value="#FDE68A"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Padding" Value="12,5"/>
+        </Style>
+        <Style x:Key="NaDangerBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
+            <Setter Property="Background" Value="#3D1924"/>
+            <Setter Property="BorderBrush" Value="#FF5D6C"/>
+            <Setter Property="Foreground" Value="#FFD2D7"/>
+            <Setter Property="Padding" Value="10,5"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#12213B" BorderBrush="#2E4B78" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,8">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="⚙ 群體內建 AUTO 完整設置" FontSize="15" FontWeight="Bold" Foreground="#7FF7EA" VerticalAlignment="Center"/>
+                    <TextBlock Text="（一次設定並批次同步 WebL1 遊戲全部內建掛機參數）" FontSize="11.5" Foreground="#9AB4D6" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                </StackPanel>
+                <Border x:Name="ScopeBadge" DockPanel.Dock="Right" Background="#0F3A3A" BorderBrush="#3EE0CF" BorderThickness="1" CornerRadius="12" Padding="10,3" VerticalAlignment="Center">
+                    <TextBlock x:Name="ScopeText" Text="🎯 目標：—" FontSize="11.5" FontWeight="Bold" Foreground="#7FF7EA"/>
+                </Border>
+            </DockPanel>
+        </Border>
+
+        <!-- Template & Preset Toolbar -->
+        <Border Grid.Row="1" Background="#0E182B" BorderBrush="#23385A" BorderThickness="1" CornerRadius="9" Padding="10,7" Margin="0,0,0,8">
+            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="📥 從角色讀取：" Foreground="#BDD3F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                <ComboBox x:Name="SrcCharCombo" Style="{StaticResource NaCmb}" Width="185"/>
+                <Button Content="讀取設定" Style="{StaticResource NaPriBtn}" Padding="9,4" Margin="0,0,10,0" Click="LoadCharBtn_Click"/>
+
+                <TextBlock Text="💾 群體範本：" Foreground="#BDD3F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                <ComboBox x:Name="PresetCombo" Style="{StaticResource NaCmb}" Width="185"/>
+                <Button Content="套用範本" Style="{StaticResource NaBtn}" Padding="8,4" Margin="0,0,6,0" Click="LoadPresetBtn_Click"/>
+                <TextBox x:Name="PresetNameBox" Style="{StaticResource NaInp}" Width="118" HorizontalContentAlignment="Left" ToolTip="輸入新範本名稱（例如：打幣標準、傲慢高壓）"/>
+                <Button Content="💾 存為範本" Style="{StaticResource NaGoldBtn}" Padding="9,4" Margin="0,0,4,0" Click="SavePresetBtn_Click"/>
+                <Button Content="🗑 刪除" Style="{StaticResource NaDangerBtn}" Padding="8,4" Margin="0,0,10,0" Click="DeletePresetBtn_Click"/>
+
+                <Button Content="☑ 全選分區" Style="{StaticResource NaBtn}" Padding="8,4" Margin="0,0,4,0" Click="SecAllBtn_Click"/>
+                <Button Content="☐ 全取消" Style="{StaticResource NaBtn}" Padding="8,4" Click="SecNoneBtn_Click"/>
+            </WrapPanel>
+        </Border>
+
+        <!-- Scrollable 6-Section Editor -->
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <UniformGrid Columns="2">
+                <!-- 1. 狩獵與巡邏 -->
+                <Border x:Name="CardHunt" Style="{StaticResource NaCard}">
+                    <StackPanel>
+                        <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
+                            <CheckBox x:Name="SecHunt" Content="⚔ 1. 狩獵與巡邏" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
+                        </Border>
+                        <WrapPanel Margin="0,0,0,7" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkRoamOn" Content="啟用巡邏範圍" Style="{StaticResource NaChk}" IsChecked="True" Checked="RoamOn_Changed"/>
+                            <TextBox x:Name="TxtRoamRange" Style="{StaticResource NaInp}" Text="20"/>
+                            <TextBlock Text="格（0=原地站著打，1～60）" Foreground="#94AECB" FontSize="11.5" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,7" VerticalAlignment="Center">
+                            <TextBlock Text="打法：" Foreground="#C6DAFA" FontSize="12" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="CmbChase" Style="{StaticResource NaCmb}" Width="210" SelectedIndex="0" SelectionChanged="CmbChase_SelectionChanged">
+                                <ComboBoxItem Content="原本（打得多、會跑遠）" Tag="0"/>
+                                <ComboBoxItem Content="不追怪（不跑遠、自動開巡邏）" Tag="1"/>
+                            </ComboBox>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,7">
+                            <CheckBox x:Name="ChkPoliteOn" Content="禮貌模式（不搶別人的怪）" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkWandPull" Content="閃電魔杖開怪" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkHiLv" Content="打高 8 級以上怪" Style="{StaticResource NaChk}"/>
+                        </WrapPanel>
+                        <WrapPanel>
+                            <CheckBox x:Name="ChkFollow" Content="內建跟隨隊長" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkLeadHit" Content="打隊長目標" Style="{StaticResource NaChk}"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 2. 瞬移、回村與保命反擊 -->
+                <Border x:Name="CardEscape" Style="{StaticResource NaCard}">
+                    <StackPanel>
+                        <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
+                            <CheckBox x:Name="SecEscape" Content="🛡 2. 瞬移、回村與保命反擊" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
+                        </Border>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkNoMobTpOn" Content="沒怪自動瞬移" Style="{StaticResource NaChk}" Checked="NoMobTpOn_Changed"/>
+                            <TextBox x:Name="TxtTeleSec" Style="{StaticResource NaInp}" Text="10"/>
+                            <TextBlock Text="秒 · 用" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="CmbTpWay" Style="{StaticResource NaCmb}" Width="110" SelectedIndex="0">
+                                <ComboBoxItem Content="瞬移卷軸" Tag="0"/>
+                                <ComboBoxItem Content="瞬間移動魔法" Tag="1"/>
+                            </ComboBox>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkHomeOn" Content="低血回村" Style="{StaticResource NaChk}" IsChecked="True"/>
+                            <TextBlock Text="低於" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtHomeHpPct" Style="{StaticResource NaInp}" Text="30"/>
+                            <TextBlock Text="% ·" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="CmbHomeWay" Style="{StaticResource NaCmb}" Width="115" SelectedIndex="0">
+                                <ComboBoxItem Content="回家卷軸" Tag="0"/>
+                                <ComboBoxItem Content="主城傳送石" Tag="1"/>
+                            </ComboBox>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkEscTpOn" Content="撐不住先瞬移" Style="{StaticResource NaChk}"/>
+                            <TextBlock Text="低於" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtEscPct" Style="{StaticResource NaInp}" Text="60"/>
+                            <TextBlock Text="%（1分第3次回村）" Foreground="#94AECB" FontSize="11.5" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkRhomeOn" Content="退開時低血回村" Style="{StaticResource NaChk}"/>
+                            <TextBlock Text="低於" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtRhomePct" Style="{StaticResource NaInp}" Text="15"/>
+                            <TextBlock Text="%" Foreground="#C6DAFA" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <CheckBox x:Name="ChkParaEsc" Content="快麻痺自動逃跑" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkLowEffStopOn" Content="離線效率低就停" Style="{StaticResource NaChk}"/>
+                        </WrapPanel>
+                        <WrapPanel VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkPvpOn" Content="被玩家打自動反擊" Style="{StaticResource NaChk}"/>
+                            <TextBlock Text="打不贏低於" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtPvpPct" Style="{StaticResource NaInp}" Text="50"/>
+                            <TextBlock Text="%回村 · 魔力" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtPvpMpPct" Style="{StaticResource NaInp}" Text="30"/>
+                            <TextBlock Text="%" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 3. 藥水與補給 -->
+                <Border x:Name="CardSupply" Style="{StaticResource NaCard}">
+                    <StackPanel>
+                        <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
+                            <CheckBox x:Name="SecSupply" Content="🧪 3. 藥水與補給" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
+                        </Border>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkPotOn" Content="主藥水" Style="{StaticResource NaChk}" IsChecked="True"/>
+                            <ComboBox x:Name="CmbPotionId" Style="{StaticResource NaCmb}" Width="168" SelectedIndex="0">
+                                <ComboBoxItem Content="（保留各角色原藥水）" Tag="-1"/>
+                                <ComboBoxItem Content="治癒藥水 (紅水)" Tag="40010"/>
+                                <ComboBoxItem Content="強力治癒藥水 (澄水)" Tag="40011"/>
+                                <ComboBoxItem Content="終極治癒藥水 (白水)" Tag="40012"/>
+                                <ComboBoxItem Content="濃縮體力恢復劑 (濃紅)" Tag="40019"/>
+                                <ComboBoxItem Content="濃縮強力恢復劑 (濃澄)" Tag="40020"/>
+                                <ComboBoxItem Content="濃縮終極恢復劑 (濃白)" Tag="40021"/>
+                                <ComboBoxItem Content="古代終極體力恢復劑 (古白)" Tag="40024"/>
+                                <ComboBoxItem Content="象牙塔治癒藥水" Tag="40029"/>
+                            </ComboBox>
+                            <TextBlock Text="≤" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtHpPct" Style="{StaticResource NaInp}" Text="70"/>
+                            <TextBlock Text="%" Foreground="#C6DAFA" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <CheckBox x:Name="ChkPotFallback" Content="喝完改喝別種" Style="{StaticResource NaChk}" IsChecked="True"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkPot2On" Content="第二藥水" Style="{StaticResource NaChk}"/>
+                            <ComboBox x:Name="CmbPot2Id" Style="{StaticResource NaCmb}" Width="168" SelectedIndex="0">
+                                <ComboBoxItem Content="（保留各角色原選）" Tag="-1"/>
+                                <ComboBoxItem Content="終極治癒藥水 (白水)" Tag="40012"/>
+                                <ComboBoxItem Content="強力治癒藥水 (澄水)" Tag="40011"/>
+                                <ComboBoxItem Content="治癒藥水 (紅水)" Tag="40010"/>
+                                <ComboBoxItem Content="古代終極體力恢復劑 (古白)" Tag="40024"/>
+                                <ComboBoxItem Content="濃縮終極恢復劑 (濃白)" Tag="40021"/>
+                                <ComboBoxItem Content="濃縮強力恢復劑 (濃澄)" Tag="40020"/>
+                            </ComboBox>
+                            <TextBlock Text="≤" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtPot2Pct" Style="{StaticResource NaInp}" Text="50"/>
+                            <TextBlock Text="%" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkGreenPotOn" Content="加速藥水" Style="{StaticResource NaChk}" IsChecked="True"/>
+                            <ComboBox x:Name="CmbGreenPot" Style="{StaticResource NaCmb}" Width="150" SelectedIndex="0">
+                                <ComboBoxItem Content="自我加速藥水 (綠水)" Tag="40013"/>
+                                <ComboBoxItem Content="強化自我加速 (強綠)" Tag="40018"/>
+                            </ComboBox>
+                            <CheckBox x:Name="ChkBravePotOn" Content="二段加速（勇水／餅乾／惡血）" Style="{StaticResource NaChk}"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkBluePotOn" Content="魔力回復" Style="{StaticResource NaChk}"/>
+                            <ComboBox x:Name="CmbBluePot" Style="{StaticResource NaCmb}" Width="112" SelectedIndex="0">
+                                <ComboBoxItem Content="藍色藥水" Tag="40015"/>
+                                <ComboBoxItem Content="智慧貨幣" Tag="40736"/>
+                            </ComboBox>
+                            <CheckBox x:Name="ChkWisdomPotOn" Content="慎重藥水（法師）" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkCureOn" Content="自動解毒" Style="{StaticResource NaChk}"/>
+                            <ComboBox x:Name="CmbCureBy" Style="{StaticResource NaCmb}" Width="96" SelectedIndex="0">
+                                <ComboBoxItem Content="翡翠藥水" Tag="1"/>
+                                <ComboBoxItem Content="解毒術" Tag="2"/>
+                                <ComboBoxItem Content="安特之樹枝" Tag="3"/>
+                            </ComboBox>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkBreathPotOn" Content="水中呼吸" Style="{StaticResource NaChk}"/>
+                            <ComboBox x:Name="CmbBreathPot" Style="{StaticResource NaCmb}" Width="136" SelectedIndex="0">
+                                <ComboBoxItem Content="伊娃的祝福" Tag="40032"/>
+                                <ComboBoxItem Content="人魚之鱗" Tag="40041"/>
+                                <ComboBoxItem Content="深水呼吸(41344)" Tag="41344"/>
+                                <ComboBoxItem Content="呼吸藥水(49303)" Tag="49303"/>
+                            </ComboBox>
+                        </WrapPanel>
+                        <WrapPanel VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkExpPotOn" Content="經驗藥水" Style="{StaticResource NaChk}"/>
+                            <ComboBox x:Name="CmbExpPot" Style="{StaticResource NaCmb}" Width="132" SelectedIndex="0">
+                                <ComboBoxItem Content="自動（高的先喝）" Tag="0"/>
+                                <ComboBoxItem Content="經驗藥水 47000" Tag="47000"/>
+                                <ComboBoxItem Content="經驗藥水 47001" Tag="47001"/>
+                                <ComboBoxItem Content="經驗藥水 47002" Tag="47002"/>
+                                <ComboBoxItem Content="經驗藥水 47003" Tag="47003"/>
+                                <ComboBoxItem Content="經驗藥水 47004" Tag="47004"/>
+                            </ComboBox>
+                            <CheckBox x:Name="ChkBlessPotOn" Content="祝福藥水" Style="{StaticResource NaChk}"/>
+                            <ComboBox x:Name="CmbBlessPot" Style="{StaticResource NaCmb}" Width="118" SelectedIndex="0">
+                                <ComboBoxItem Content="祝福藥水 49904" Tag="49904"/>
+                                <ComboBoxItem Content="祝福藥水 49905" Tag="49905"/>
+                                <ComboBoxItem Content="祝福藥水 49906" Tag="49906"/>
+                                <ComboBoxItem Content="祝福藥水 49907" Tag="49907"/>
+                            </ComboBox>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 4. 卷軸、變身、修武與彈藥 -->
+                <Border x:Name="CardScroll" Style="{StaticResource NaCard}">
+                    <StackPanel>
+                        <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
+                            <CheckBox x:Name="SecScroll" Content="📜 4. 卷軸、變身、修武與彈藥" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
+                        </Border>
+                        <WrapPanel Margin="0,0,0,7" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkPolyOn" Content="變身消失自動用變卷" Style="{StaticResource NaChk}"/>
+                            <TextBlock Text="變身：" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtPoly" Style="{StaticResource NaInp}" Width="140" HorizontalContentAlignment="Left" Text="__keep__" ToolTip="__keep__=保留各角原變身；留空=隨機；或輸入變身名稱"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,7">
+                            <CheckBox x:Name="ChkMummyCureOn" Content="被木乃伊用聖潔之光" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkCmUseOn" Content="自動用魔屏卷軸" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkCmBuyOn" Content="魔屏少於3張買×5" Style="{StaticResource NaChk}"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,7" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkRepairOn" Content="武器損傷自動修理" Style="{StaticResource NaChk}" IsChecked="True"/>
+                            <TextBlock Text="損傷達" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtRepairAt" Style="{StaticResource NaInp}" Text="5"/>
+                            <CheckBox x:Name="ChkDeathPause" Content="10分死2次停買30分" Style="{StaticResource NaChk}"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,7" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkSilverArrow" Content="自動買銀箭×500" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkKnifeOn" Content="黑妖買飛刀" Style="{StaticResource NaChk}"/>
+                            <ComboBox x:Name="CmbKnifeType" Style="{StaticResource NaCmb}" Width="88" SelectedIndex="0">
+                                <ComboBoxItem Content="飛刀" Tag="1"/>
+                                <ComboBoxItem Content="銀飛刀" Tag="2"/>
+                                <ComboBoxItem Content="重飛刀" Tag="3"/>
+                            </ComboBox>
+                        </WrapPanel>
+                        <WrapPanel>
+                            <CheckBox x:Name="ChkDarkStone" Content="黑妖買黑魔石" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkElfStone" Content="妖精買精靈玉" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkMatNoBuy" Content="施法材料不自動買" Style="{StaticResource NaChk}"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 5. 魔法、洗魔與休息 -->
+                <Border x:Name="CardMagic" Style="{StaticResource NaCard}">
+                    <StackPanel>
+                        <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
+                            <CheckBox x:Name="SecMagic" Content="✨ 5. 魔法、洗魔與休息（跨職安全）" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
+                        </Border>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <TextBlock Text="開怪技" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="CmbOpenMode" Style="{StaticResource NaCmb}" Width="86" SelectedIndex="0">
+                                <ComboBoxItem Content="維持原設" Tag="keep"/><ComboBoxItem Content="啟用" Tag="on"/><ComboBoxItem Content="關閉" Tag="off"/>
+                            </ComboBox>
+                            <TextBlock Text="MP≥" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtOpenMpPct" Style="{StaticResource NaInp}" Text="50"/>
+                            <TextBlock Text="範圍技" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="CmbAoeMode" Style="{StaticResource NaCmb}" Width="86" SelectedIndex="0">
+                                <ComboBoxItem Content="維持原設" Tag="keep"/><ComboBoxItem Content="啟用" Tag="on"/><ComboBoxItem Content="關閉" Tag="off"/>
+                            </ComboBox>
+                            <TextBlock Text="≥" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtAoeCount" Style="{StaticResource NaInp}" Width="38" Text="3"/>
+                            <TextBlock Text="隻 MP≥" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtAoeMpPct" Style="{StaticResource NaInp}" Width="44" Text="50"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <TextBlock Text="攻擊技" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="CmbAtkMode" Style="{StaticResource NaCmb}" Width="86" SelectedIndex="0">
+                                <ComboBoxItem Content="維持原設" Tag="keep"/><ComboBoxItem Content="啟用" Tag="on"/><ComboBoxItem Content="關閉" Tag="off"/>
+                            </ComboBox>
+                            <TextBlock Text="MP≥" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtAtkMpPct" Style="{StaticResource NaInp}" Width="44" Text="50"/>
+                            <TextBlock Text="間隔" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtAtkGap" Style="{StaticResource NaInp}" Width="40" Text="0"/>
+                            <TextBlock Text="秒 · HP&lt;" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtDrainHpPct" Style="{StaticResource NaInp}" Width="42" Text="0"/>
+                            <TextBlock Text="%不魔奪" Foreground="#94AECB" FontSize="11.5" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkRestMpOn" Content="魔不夠先休息/洗魔" Style="{StaticResource NaChk}"/>
+                            <TextBlock Text="低於" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtRestMpPct" Style="{StaticResource NaInp}" Width="44" Text="30"/>
+                            <TextBlock Text="% → 回" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtRestMpUp" Style="{StaticResource NaInp}" Width="44" Text="60"/>
+                            <TextBlock Text="%" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <TextBlock Text="治癒魔" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="CmbHealMode" Style="{StaticResource NaCmb}" Width="86" SelectedIndex="0">
+                                <ComboBoxItem Content="維持原設" Tag="keep"/><ComboBoxItem Content="啟用" Tag="on"/><ComboBoxItem Content="關閉" Tag="off"/>
+                            </ComboBox>
+                            <TextBlock Text="HP≤" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtHealHpPct" Style="{StaticResource NaInp}" Width="44" Text="70"/>
+                            <CheckBox x:Name="ChkDet13" Content="無所遁形" Style="{StaticResource NaChk}"/>
+                            <CheckBox x:Name="ChkDet72" Content="強力無所遁形" Style="{StaticResource NaChk}"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
+                            <TextBlock Text="洗魔技" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="CmbHpSkillMode" Style="{StaticResource NaCmb}" Width="86" SelectedIndex="0">
+                                <ComboBoxItem Content="維持原設" Tag="keep"/><ComboBoxItem Content="啟用" Tag="on"/><ComboBoxItem Content="關閉" Tag="off"/>
+                            </ComboBox>
+                            <TextBlock Text="HP≥" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtHpSkillPct" Style="{StaticResource NaInp}" Width="44" Text="60"/>
+                            <TextBlock Text="MP≤" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtHpSkillMp" Style="{StaticResource NaInp}" Width="44" Text="90"/>
+                            <TextBlock Text="間隔" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtConvGap" Style="{StaticResource NaInp}" Width="40" Text="0"/>
+                            <TextBlock Text="秒" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                        <WrapPanel VerticalAlignment="Center">
+                            <CheckBox x:Name="ChkImmuneOn" Content="被怪圍才放聖結界" Style="{StaticResource NaChk}"/>
+                            <TextBlock Text="周圍≥" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtImmuneN" Style="{StaticResource NaInp}" Width="40" Text="3"/>
+                            <TextBlock Text="隻" Foreground="#C6DAFA" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <CheckBox x:Name="ChkMagicHelmOn" Content="用魔法頭盔放輔助" Style="{StaticResource NaChk}"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 6. 召喚、娃娃與進階同職複製 -->
+                <Border x:Name="CardSummon" Style="{StaticResource NaCard}">
+                    <StackPanel>
+                        <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
+                            <CheckBox x:Name="SecSummon" Content="🐾 6. 召喚、娃娃與進階範本複製" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
+                        </Border>
+                        <WrapPanel Margin="0,0,0,8" VerticalAlignment="Center">
+                            <TextBlock Text="自動召喚" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="CmbSummonMode" Style="{StaticResource NaCmb}" Width="88" SelectedIndex="0">
+                                <ComboBoxItem Content="維持原設" Tag="keep"/><ComboBoxItem Content="啟用" Tag="on"/><ComboBoxItem Content="關閉" Tag="off"/>
+                            </ComboBox>
+                            <TextBlock Text="魔法娃娃" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="CmbDollMode" Style="{StaticResource NaCmb}" Width="88" SelectedIndex="0">
+                                <ComboBoxItem Content="維持原設" Tag="keep"/><ComboBoxItem Content="啟用" Tag="on"/><ComboBoxItem Content="關閉" Tag="off"/>
+                            </ComboBox>
+                            <TextBlock Text="寵物補魔" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TxtPetMpPct" Style="{StaticResource NaInp}" Width="44" Text="30"/>
+                            <TextBlock Text="%" Foreground="#C6DAFA" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                        <Border BorderBrush="#243B60" BorderThickness="0,1,0,0" Padding="0,8,0,0" Margin="0,0,0,6">
+                            <StackPanel>
+                                <TextBlock Text="進階同職克隆（先於上方「從角色讀取」載入範本後可勾選）：" Foreground="#9AB4D6" FontSize="11.5" Margin="0,0,0,6"/>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <CheckBox x:Name="ChkCloneSkills" Content="複製範本技能ID／娃娃／戒指" Style="{StaticResource NaChk}"/>
+                                    <CheckBox x:Name="ChkCloneBuffs" Content="複製範本輔助魔法 (Buffs)" Style="{StaticResource NaChk}"/>
+                                    <CheckBox x:Name="ChkCloneLists" Content="複製範本賣物與怪物名單" Style="{StaticResource NaChk}"/>
+                                </WrapPanel>
+                                <Border Background="#0B192E" BorderBrush="#214369" BorderThickness="1" CornerRadius="6" Padding="8,5">
+                                    <TextBlock x:Name="TxtCloneInfo" Text="尚未讀取角色範本（按上方「讀取設定」可完整讀入技能、Buffs 與怪物／賣物名單）"
+                                               Foreground="#7FF7EA" FontSize="11" TextWrapping="Wrap"/>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+        </ScrollViewer>
+
+        <!-- Footer -->
+        <Border Grid.Row="3" Background="#0D1729" BorderBrush="#243A5E" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,8,0,0">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="擬人錯峰：" Foreground="#BDD3F0" FontSize="12" VerticalAlignment="Center"/>
+                    <TextBox x:Name="TxtStaggerMs" Style="{StaticResource NaInp}" Width="58" Text="450"/>
+                    <TextBlock Text="ms" Foreground="#94AECB" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock x:Name="StatusText" Text="僅勾選之分區會套用至目標帳號，未勾選分區保持原樣。" Foreground="#7FF7EA" FontSize="11.5" VerticalAlignment="Center"/>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="💾 僅套用到目標帳號" Style="{StaticResource NaPriBtn}" Margin="0,0,6,0" Click="ApplyBtn_Click"/>
+                    <Button Content="⚡ 套用並開啟遊戲 AUTO" Style="{StaticResource NaGoldBtn}" Margin="0,0,6,0" Click="ApplyStartBtn_Click"/>
+                    <Button Content="✓ 儲存配置並關閉" Style="{StaticResource NaBtn}" Click="SaveCloseBtn_Click"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

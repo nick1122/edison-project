@@ -87,6 +87,13 @@ public sealed class GroupHuntPresetOption
     public override string ToString() => Display;
 }
 
+public sealed class GroupAutoPresetItem
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("updatedAt")] public long UpdatedAt { get; set; }
+    [JsonPropertyName("settings")] public JsonElement Settings { get; set; }
+}
+
 public sealed class MonitorSnapshot
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
@@ -99,6 +106,7 @@ public sealed class MonitorSnapshot
     [JsonPropertyName("squadTraces")] public List<SquadCmdTrace>? SquadTraces { get; set; }
     [JsonPropertyName("huntBookmarks")] public List<HuntBookmarkItem>? HuntBookmarks { get; set; }
     [JsonPropertyName("huntTeleports")] public List<HuntTeleportItem>? HuntTeleports { get; set; }
+    [JsonPropertyName("groupAutoPresets")] public List<GroupAutoPresetItem>? GroupAutoPresets { get; set; }
 }
 
 public sealed class MonitorSummary
@@ -263,6 +271,7 @@ public sealed class CharacterTelemetry
     [JsonPropertyName("pathHuntStage")] public string PathHuntStage { get; set; } = "";
     [JsonPropertyName("groupHuntStage")] public string GroupHuntStage { get; set; } = "";
     [JsonPropertyName("groupHuntTarget")] public string GroupHuntTarget { get; set; } = "";
+    [JsonPropertyName("nativeAuto")] public JsonElement? NativeAuto { get; set; }
     [JsonPropertyName("remoteNodeId")] public string RemoteNodeId { get; set; } = "";
     [JsonPropertyName("remoteNodeLabel")] public string RemoteNodeLabel { get; set; } = "";
     [JsonPropertyName("stateSummary")] public string StateSummary { get; set; } = "";

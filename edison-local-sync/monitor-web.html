@@ -273,6 +273,51 @@
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
   .toast.warn{background:#342010;border-color:var(--orange);color:#ffe4be}
   .toast.err{background:#3a1420;border-color:var(--red);color:#ffd0d6}
+
+  /* Native AUTO Settings Modal */
+  .na-modal{
+    position:fixed;inset:0;background:rgba(3,7,15,.78);backdrop-filter:blur(4px);
+    display:none;align-items:center;justify-content:center;padding:14px;z-index:120;
+  }
+  .na-modal.open{display:flex}
+  .na-dlg{
+    width:min(1160px,96vw);max-height:92vh;background:#0d1729;
+    border:1px solid #355887;border-radius:14px;display:flex;flex-direction:column;
+    box-shadow:0 24px 64px rgba(0,0,0,.72);overflow:hidden;
+  }
+  .na-hd{
+    padding:11px 16px;background:linear-gradient(90deg,#132440,#0f1d35);
+    border-bottom:1px solid var(--border-hi);display:flex;flex-wrap:wrap;align-items:center;gap:8px;
+  }
+  .na-hd h2{font-size:15px;font-weight:850;color:#8dfcf0;margin-right:auto}
+  .na-subbar{
+    padding:8px 16px;background:#0a1324;border-bottom:1px solid var(--border);
+    display:flex;flex-wrap:wrap;align-items:center;gap:7px;font-size:12px;
+  }
+  .na-body{
+    padding:12px 16px;overflow-y:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;
+  }
+  @media(max-width:860px){.na-body{grid-template-columns:1fr}}
+  .na-card{
+    background:#111d33;border:1px solid var(--border);border-radius:10px;padding:10px 12px;
+    display:flex;flex-direction:column;gap:7px;
+  }
+  .na-card.disabled-sec{opacity:.48}
+  .na-card-hd{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    padding-bottom:6px;border-bottom:1px solid #1e3354;font-weight:850;font-size:12.5px;color:#ffe28a;
+  }
+  .na-card-hd label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+  .na-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--text-2)}
+  .na-row label.chk{display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:#e4effd}
+  .na-row input[type="checkbox"]{width:15px;height:15px;accent-color:var(--teal);cursor:pointer}
+  .na-row input.inp{padding:3px 6px;width:62px;text-align:center;font-size:12px}
+  .na-row select.sel{min-width:0;max-width:none;padding:3px 7px;font-size:12px}
+  .na-ft{
+    padding:10px 16px;background:#0b1425;border-top:1px solid var(--border-hi);
+    display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;
+  }
+  .na-clone-info{font-size:11px;color:#8dfcf0;background:#0b1a2e;border:1px solid #22446a;border-radius:6px;padding:4px 8px}
 </style>
 </head>
 <body>
@@ -364,6 +409,9 @@
       <label class="gh-field" title="多帳號同時派發時的擬人錯峰間隔毫秒">錯峰 <input class="inp" id="gh-stagger" type="number" min="0" max="5000" value="650" style="width:64px">ms</label>
       <button class="btn pri" id="btn-gh-start" type="button">⚔ 群體出發掛機</button>
       <button class="btn danger" id="btn-gh-stop" type="button" title="停止目標帳號進行中的群體移動／爬樓">⏹ 停止移動</button>
+      <span class="deck-sep"></span>
+      <button class="btn purple" id="btn-na-open" type="button" title="一次設定並批次同步所有遊戲內建 AUTO 參數到已勾選帳號">⚙ 完整內建 AUTO 設置</button>
+      <label class="gh-field" style="cursor:pointer" title="勾選後，按「群體出發掛機」時會一併把內建 AUTO 設置同步給目標帳號"><input type="checkbox" id="gh-apply-na" style="width:15px;height:15px;accent-color:var(--teal)"> 出發同步內建AUTO</label>
     </div>
   </div>
 
@@ -411,6 +459,253 @@
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<!-- Full Native AUTO Batch Settings Modal -->
+<div class="na-modal" id="na-modal" role="dialog" aria-modal="true" aria-labelledby="na-dlg-title">
+  <div class="na-dlg">
+    <div class="na-hd">
+      <h2 id="na-dlg-title">⚙ 群體內建 AUTO 完整設置（一次同步 WebL1 遊戲全部內建掛機參數）</h2>
+      <span class="scope-pill targeted" id="na-scope-pill">🎯 目標：—</span>
+      <button class="btn sm" id="btn-na-close-x" type="button">✕ 關閉</button>
+    </div>
+    <div class="na-subbar">
+      <span>📥 從角色讀取：</span>
+      <select class="sel" id="na-src-char" style="min-width:170px;max-width:240px"></select>
+      <button class="btn sm pri" id="btn-na-load-char" type="button">讀取現有設定</button>
+      <span class="deck-sep"></span>
+      <span>💾 群體範本：</span>
+      <select class="sel" id="na-preset-sel" style="min-width:170px;max-width:240px"></select>
+      <button class="btn sm" id="btn-na-preset-load" type="button">套用範本</button>
+      <button class="btn sm gold" id="btn-na-preset-save" type="button">💾 存為範本</button>
+      <button class="btn sm danger" id="btn-na-preset-del" type="button">🗑 刪除</button>
+      <span class="deck-sep"></span>
+      <button class="btn sm" id="btn-na-sec-all" type="button">☑ 全選分區</button>
+      <button class="btn sm" id="btn-na-sec-none" type="button">☐ 全取消</button>
+    </div>
+    <div class="na-body">
+      <!-- 1. 狩獵與巡邏 -->
+      <div class="na-card" data-na-card="hunt">
+        <div class="na-card-hd">
+          <label><input type="checkbox" data-nasec="hunt" checked> ⚔ 1. 狩獵與巡邏</label>
+          <small style="color:var(--muted)">套用此區</small>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-roamOn" checked> 啟用巡邏範圍</label>
+          <input class="inp" id="na-roamRange" type="number" min="0" max="60" value="20"> 格（0=原地打）
+        </div>
+        <div class="na-row">
+          <span>打法：</span>
+          <select class="sel" id="na-chase">
+            <option value="0">原本（打得多、會跑遠）</option>
+            <option value="1">不追怪（不跑遠、自動開巡邏）</option>
+          </select>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-politeOn"> 禮貌模式（不搶怪）</label>
+          <label class="chk"><input type="checkbox" id="na-wandPull"> 閃電魔杖開怪</label>
+          <label class="chk"><input type="checkbox" id="na-hiLv"> 打高 8 級以上怪</label>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-follow"> 內建跟隨隊長</label>
+          <label class="chk"><input type="checkbox" id="na-leadHit"> 打隊長目標</label>
+        </div>
+      </div>
+
+      <!-- 2. 瞬移、回村與保命反擊 -->
+      <div class="na-card" data-na-card="escape">
+        <div class="na-card-hd">
+          <label><input type="checkbox" data-nasec="escape" checked> 🛡 2. 瞬移、回村與保命反擊</label>
+          <small style="color:var(--muted)">套用此區</small>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-noMobTpOn"> 沒怪自動瞬移</label>
+          <input class="inp" id="na-teleSec" type="number" min="3" max="120" value="10"> 秒 · 用
+          <select class="sel" id="na-tpWay"><option value="0">瞬移卷軸</option><option value="1">瞬間移動魔法</option></select>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-homeOn" checked> 低血回村</label>
+          低於 <input class="inp" id="na-homeHpPct" type="number" min="1" max="90" value="30">% ·
+          <select class="sel" id="na-homeWay"><option value="0">回家卷軸</option><option value="1">主城傳送石</option></select>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-escTpOn"> 撐不住先瞬移</label>
+          低於 <input class="inp" id="na-escPct" type="number" min="10" max="60" value="60">%（1分第3次回村）
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-rhomeOn"> 退開時低血回村</label>
+          低於 <input class="inp" id="na-rhomePct" type="number" min="5" max="50" value="15">%
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-paraEsc"> 快麻痺自動逃跑</label>
+          <label class="chk"><input type="checkbox" id="na-lowEffStopOn"> 離線掛機效率太低就停</label>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-pvpOn"> 被玩家打自動反擊</label>
+          打不贏低於 <input class="inp" id="na-pvpPct" type="number" min="10" max="90" value="50">% 回村 · 反擊魔力 <input class="inp" id="na-pvpMpPct" type="number" min="0" max="100" value="30">%
+        </div>
+      </div>
+
+      <!-- 3. 藥水與補給 -->
+      <div class="na-card" data-na-card="supply">
+        <div class="na-card-hd">
+          <label><input type="checkbox" data-nasec="supply" checked> 🧪 3. 藥水與補給</label>
+          <small style="color:var(--muted)">套用此區</small>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-potOn" checked> 主藥水</label>
+          <select class="sel" id="na-potionId">
+            <option value="-1">（保留各角色原藥水）</option>
+            <option value="40010">治癒藥水 (紅水)</option>
+            <option value="40011">強力治癒藥水 (澄水)</option>
+            <option value="40012">終極治癒藥水 (白水)</option>
+            <option value="40019">濃縮體力恢復劑 (濃紅)</option>
+            <option value="40020">濃縮強力恢復劑 (濃澄)</option>
+            <option value="40021">濃縮終極恢復劑 (濃白)</option>
+            <option value="40024">古代終極體力恢復劑 (古白)</option>
+            <option value="40029">象牙塔治癒藥水</option>
+          </select>
+          低於 <input class="inp" id="na-hpPct" type="number" min="1" max="95" value="70">%
+          <label class="chk"><input type="checkbox" id="na-potFallbackOther" checked> 喝完改喝別種</label>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-pot2On"> 第二藥水</label>
+          <select class="sel" id="na-pot2Id">
+            <option value="-1">（保留各角色原選）</option>
+            <option value="40012">終極治癒藥水 (白水)</option>
+            <option value="40011">強力治癒藥水 (澄水)</option>
+            <option value="40010">治癒藥水 (紅水)</option>
+            <option value="40024">古代終極體力恢復劑 (古白)</option>
+            <option value="40021">濃縮終極恢復劑 (濃白)</option>
+            <option value="40020">濃縮強力恢復劑 (濃澄)</option>
+          </select>
+          低於 <input class="inp" id="na-pot2Pct" type="number" min="1" max="95" value="50">%
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-greenPotOn" checked> 加速藥水</label>
+          <select class="sel" id="na-greenPot"><option value="40013">自我加速藥水 (綠水)</option><option value="40018">強化自我加速 (強綠)</option></select>
+          <label class="chk"><input type="checkbox" id="na-bravePotOn"> 二段加速（勇水／餅乾／惡血）</label>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-bluePotOn"> 魔力回復</label>
+          <select class="sel" id="na-bluePot"><option value="40015">藍色藥水</option><option value="40736">智慧貨幣</option></select>
+          <label class="chk"><input type="checkbox" id="na-wisdomPotOn"> 慎重藥水（法師）</label>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-breathPotOn"> 水中呼吸</label>
+          <select class="sel" id="na-breathPot"><option value="40032">伊娃的祝福</option><option value="40041">人魚之鱗</option><option value="41344">深水呼吸(41344)</option><option value="49303">呼吸藥水(49303)</option></select>
+          <label class="chk"><input type="checkbox" id="na-cureOn"> 自動解毒</label>
+          <select class="sel" id="na-cureBy"><option value="1">翡翠藥水</option><option value="2">解毒術</option><option value="3">安特之樹枝</option></select>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-expPotOn"> 經驗藥水</label>
+          <select class="sel" id="na-expPot"><option value="0">自動（高的先喝）</option><option value="47000">經驗藥水 47000</option><option value="47001">經驗藥水 47001</option><option value="47002">經驗藥水 47002</option><option value="47003">經驗藥水 47003</option><option value="47004">經驗藥水 47004</option></select>
+          <label class="chk"><input type="checkbox" id="na-blessPotOn"> 祝福藥水</label>
+          <select class="sel" id="na-blessPot"><option value="49904">祝福藥水 49904</option><option value="49905">祝福藥水 49905</option><option value="49906">祝福藥水 49906</option><option value="49907">祝福藥水 49907</option></select>
+        </div>
+      </div>
+
+      <!-- 4. 卷軸、變身、修武與彈藥材料 -->
+      <div class="na-card" data-na-card="scroll">
+        <div class="na-card-hd">
+          <label><input type="checkbox" data-nasec="scroll" checked> 📜 4. 卷軸、變身、修武與彈藥</label>
+          <small style="color:var(--muted)">套用此區</small>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-polyOn"> 變身消失自動用變卷</label>
+          <span>變身：</span>
+          <input class="inp" id="na-poly" type="text" value="__keep__" style="width:130px;text-align:left" placeholder="__keep__保留 / 留空隨機" title="填 __keep__ 保留各角原本變身；留空代表隨機；或輸入變身名稱">
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-mummyCureOn"> 被木乃伊用聖潔之光</label>
+          <label class="chk"><input type="checkbox" id="na-cmScrollUseOn"> 自動用魔屏卷軸</label>
+          <label class="chk"><input type="checkbox" id="na-cmScrollBuyOn"> 魔屏少於3張買×5</label>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-repairOn" checked> 武器損傷自動修理</label>
+          損傷達 <input class="inp" id="na-repairAt" type="number" min="1" max="10" value="5"> 自動修
+          <label class="chk"><input type="checkbox" id="na-deathPause"> 10分死2次停買30分</label>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-silverArrowBuyOn"> 買銀箭×500</label>
+          <label class="chk"><input type="checkbox" id="na-knifeOn"> 黑妖買飛刀</label>
+          <select class="sel" id="na-knifeType"><option value="1">飛刀</option><option value="2">銀飛刀</option><option value="3">重飛刀</option></select>
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-darkStone"> 黑妖買黑魔石</label>
+          <label class="chk"><input type="checkbox" id="na-elfStone"> 妖精買精靈玉</label>
+          <label class="chk"><input type="checkbox" id="na-matNoBuy"> 施法材料不自動買</label>
+        </div>
+      </div>
+
+      <!-- 5. 魔法、洗魔、休息與聖界 -->
+      <div class="na-card" data-na-card="magic">
+        <div class="na-card-hd">
+          <label><input type="checkbox" data-nasec="magic" checked> ✨ 5. 魔法、洗魔與休息</label>
+          <small style="color:var(--muted)">跨職安全開關</small>
+        </div>
+        <div class="na-row">
+          <span>開怪技</span><select class="sel" id="na-openMode"><option value="keep">維持原設</option><option value="on">啟用</option><option value="off">關閉</option></select>
+          MP≥<input class="inp" id="na-openMpPct" type="number" min="0" max="100" value="50">%
+          <span>範圍技</span><select class="sel" id="na-aoeMode"><option value="keep">維持原設</option><option value="on">啟用</option><option value="off">關閉</option></select>
+          ≥<input class="inp" id="na-aoeCount" type="number" min="2" max="8" value="3">隻 MP≥<input class="inp" id="na-aoeMpPct" type="number" min="0" max="100" value="50">%
+        </div>
+        <div class="na-row">
+          <span>攻擊技</span><select class="sel" id="na-atkMode"><option value="keep">維持原設</option><option value="on">啟用</option><option value="off">關閉</option></select>
+          MP≥<input class="inp" id="na-atkMpPct" type="number" min="0" max="100" value="50">% · 間隔 <input class="inp" id="na-atkGap" type="number" min="0" max="30" value="0">秒 · 低於 <input class="inp" id="na-drainHpPct" type="number" min="0" max="99" value="0">% 不魔奪
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-restMpOn"> 魔不夠先休息/洗魔</label>
+          低於 <input class="inp" id="na-restMpPct" type="number" min="1" max="95" value="30">% → 回到 <input class="inp" id="na-restMpUp" type="number" min="2" max="100" value="60">% 再打
+        </div>
+        <div class="na-row">
+          <span>治癒魔</span><select class="sel" id="na-healMode"><option value="keep">維持原設</option><option value="on">啟用</option><option value="off">關閉</option></select>
+          HP≤<input class="inp" id="na-healHpPct" type="number" min="1" max="95" value="70">%
+          <label class="chk"><input type="checkbox" id="na-det13"> 無所遁形</label>
+          <label class="chk"><input type="checkbox" id="na-det72"> 強力無所遁形</label>
+        </div>
+        <div class="na-row">
+          <span>洗魔技</span><select class="sel" id="na-hpSkillMode"><option value="keep">維持原設</option><option value="on">啟用</option><option value="off">關閉</option></select>
+          HP≥<input class="inp" id="na-hpSkillPct" type="number" min="0" max="100" value="60">% MP≤<input class="inp" id="na-hpSkillMp" type="number" min="1" max="100" value="90">% 間隔 <input class="inp" id="na-convGap" type="number" min="0" max="30" value="0">秒
+        </div>
+        <div class="na-row">
+          <label class="chk"><input type="checkbox" id="na-immuneOn"> 被怪圍才放聖結界</label>
+          周圍 ≥<input class="inp" id="na-immuneN" type="number" min="1" max="10" value="3">隻
+          <label class="chk"><input type="checkbox" id="na-magicHelmOn"> 魔法頭盔放輔助</label>
+        </div>
+      </div>
+
+      <!-- 6. 召喚、娃娃與同職進階複製 -->
+      <div class="na-card" data-na-card="summon">
+        <div class="na-card-hd">
+          <label><input type="checkbox" data-nasec="summon" checked> 🐾 6. 召喚、娃娃與進階範本複製</label>
+          <small style="color:var(--muted)">套用此區</small>
+        </div>
+        <div class="na-row">
+          <span>自動召喚</span><select class="sel" id="na-summonMode"><option value="keep">維持原設</option><option value="on">啟用</option><option value="off">關閉</option></select>
+          <span>魔法娃娃</span><select class="sel" id="na-dollMode"><option value="keep">維持原設</option><option value="on">啟用</option><option value="off">關閉</option></select>
+          <span>寵物補魔</span><input class="inp" id="na-petMpPct" type="number" min="0" max="100" value="30">%
+        </div>
+        <div class="na-row" style="margin-top:4px;padding-top:6px;border-top:1px dashed #243b60">
+          <label class="chk"><input type="checkbox" id="na-cloneSkills"> 複製範本技能ID／娃娃／戒指</label>
+          <label class="chk"><input type="checkbox" id="na-cloneBuffs"> 複製範本輔助魔法(Buffs)</label>
+          <label class="chk"><input type="checkbox" id="na-cloneLists"> 複製範本賣物與怪物名單</label>
+        </div>
+        <div class="na-clone-info" id="na-clone-info">尚未讀取角色範本（按上方「讀取現有設定」可完整讀入技能、Buffs 與怪物／賣物名單）</div>
+      </div>
+    </div>
+    <div class="na-ft">
+      <div class="na-row">
+        <span>擬人錯峰：</span><input class="inp" id="na-stagger" type="number" min="0" max="5000" value="450"> ms
+        <span style="color:var(--muted);font-size:11px">（僅勾選之分區會寫入目標帳號，未勾選分區保持原樣）</span>
+      </div>
+      <div class="na-row">
+        <button class="btn pri" id="btn-na-apply" type="button">💾 套用內建 AUTO 設置到目標帳號</button>
+        <button class="btn gold" id="btn-na-apply-start" type="button">⚡ 套用設置並開啟遊戲 AUTO</button>
+        <button class="btn" id="btn-na-close" type="button">關閉</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function(){
   'use strict';
@@ -422,6 +717,46 @@
   let traces = [];
   let huntBookmarks = [];
   let huntTeleports = [];
+  let groupAutoPresets = [];
+  let naTemplateRaw = { charName: '', rawSkills: null, rawBuffs: null, rawLists: null };
+  const NA_BUILTIN_PRESETS = [
+    {
+      id: '__builtin:safe_farm',
+      name: '🛡 內建範本：安全打幣標準',
+      settings: {
+        sections: ['hunt', 'escape', 'supply', 'scroll', 'magic', 'summon'],
+        roamOn: true, roamRange: 20, chase: 0, politeOn: true, wandPull: false, hiLv: false, follow: false, leadHit: false,
+        noMobTpOn: false, teleSec: 12, tpWay: 0, homeOn: true, homeHpPct: 30, homeWay: 0, escTpOn: true, escPct: 50, rhomeOn: true, rhomePct: 20, paraEsc: true, lowEffStopOn: false, pvpOn: false, pvpPct: 50, pvpMpPct: 30,
+        potOn: true, potionId: -1, hpPct: 75, potFallbackOther: true, pot2On: true, pot2Id: 40012, pot2Pct: 50, greenPotOn: true, greenPot: 40013, bravePotOn: true, bluePotOn: false, bluePot: 40015, wisdomPotOn: false, breathPotOn: false, breathPot: 40032, expPotOn: false, expPot: 0, blessPotOn: false, blessPot: 49904, cureOn: true, cureBy: 1,
+        polyOn: true, poly: '__keep__', mummyCureOn: true, cmScrollUseOn: false, cmScrollBuyOn: false, repairOn: true, repairAt: 5, silverArrowBuyOn: true, knifeOn: false, knifeType: 1, darkStone: false, elfStone: true, matNoBuy: false, deathPause: true,
+        openMode: 'keep', openMpPct: 50, aoeMode: 'keep', aoeCount: 3, aoeMpPct: 50, atkMode: 'keep', atkMpPct: 50, atkGap: 0, drainHpPct: 0, restMpOn: false, restMpPct: 30, restMpUp: 60, det13: false, det72: false, healMode: 'keep', healHpPct: 70, hpSkillMode: 'keep', hpSkillPct: 60, hpSkillMp: 90, convGap: 0, immuneOn: false, immuneN: 3, magicHelmOn: false,
+        summonMode: 'keep', dollMode: 'keep', petMpPct: 30
+      }
+    },
+    {
+      id: '__builtin:toi_high',
+      name: '🧗 內建範本：傲慢高壓保命',
+      settings: {
+        sections: ['hunt', 'escape', 'supply', 'scroll', 'magic', 'summon'],
+        roamOn: false, roamRange: 20, chase: 0, politeOn: false, wandPull: false, hiLv: true, follow: false, leadHit: false,
+        noMobTpOn: true, teleSec: 8, tpWay: 0, homeOn: true, homeHpPct: 40, homeWay: 0, escTpOn: true, escPct: 58, rhomeOn: true, rhomePct: 30, paraEsc: true, lowEffStopOn: false, pvpOn: false, pvpPct: 60, pvpMpPct: 30,
+        potOn: true, potionId: -1, hpPct: 82, potFallbackOther: true, pot2On: true, pot2Id: 40012, pot2Pct: 62, greenPotOn: true, greenPot: 40018, bravePotOn: true, bluePotOn: true, bluePot: 40015, wisdomPotOn: true, breathPotOn: false, breathPot: 40032, expPotOn: false, expPot: 0, blessPotOn: false, blessPot: 49904, cureOn: true, cureBy: 1,
+        polyOn: true, poly: '__keep__', mummyCureOn: true, cmScrollUseOn: true, cmScrollBuyOn: true, repairOn: true, repairAt: 4, silverArrowBuyOn: true, knifeOn: false, knifeType: 2, darkStone: true, elfStone: true, matNoBuy: false, deathPause: true,
+        openMode: 'keep', openMpPct: 50, aoeMode: 'keep', aoeCount: 3, aoeMpPct: 50, atkMode: 'keep', atkMpPct: 45, atkGap: 0, drainHpPct: 50, restMpOn: false, restMpPct: 25, restMpUp: 65, det13: false, det72: false, healMode: 'keep', healHpPct: 75, hpSkillMode: 'keep', hpSkillPct: 70, hpSkillMp: 85, convGap: 0, immuneOn: true, immuneN: 2, magicHelmOn: false,
+        summonMode: 'keep', dollMode: 'keep', petMpPct: 30
+      }
+    },
+    {
+      id: '__builtin:stand_focus',
+      name: '📍 內建範本：原地定點不追怪',
+      settings: {
+        sections: ['hunt', 'escape', 'supply'],
+        roamOn: true, roamRange: 0, chase: 1, politeOn: true, wandPull: false, hiLv: false, follow: false, leadHit: false,
+        noMobTpOn: false, teleSec: 15, tpWay: 0, homeOn: true, homeHpPct: 30, homeWay: 0, escTpOn: true, escPct: 50, rhomeOn: false, rhomePct: 15, paraEsc: true, lowEffStopOn: false, pvpOn: false, pvpPct: 50, pvpMpPct: 30,
+        potOn: true, potionId: -1, hpPct: 75, potFallbackOther: true, pot2On: false, pot2Id: -1, pot2Pct: 50, greenPotOn: true, greenPot: 40013, bravePotOn: true, bluePotOn: false, bluePot: 40015, wisdomPotOn: false, breathPotOn: false, breathPot: 40032, expPotOn: false, expPot: 0, blessPotOn: false, blessPot: 49904, cureOn: true, cureBy: 1
+      }
+    }
+  ];
   let selectedGroup = 'all';
   let activeFilter = 'all';
   let searchQuery = '';
@@ -1084,7 +1419,9 @@
     if (Array.isArray(snap.squadTraces)) traces = snap.squadTraces.slice();
     if (Array.isArray(snap.huntBookmarks)) huntBookmarks = snap.huntBookmarks.slice();
     if (Array.isArray(snap.huntTeleports)) huntTeleports = snap.huntTeleports.slice();
+    if (Array.isArray(snap.groupAutoPresets)) groupAutoPresets = snap.groupAutoPresets.slice();
     syncGroupHuntPresets();
+    syncNativeAutoSelectors();
     const s = snap.summary || {};
     const pathCnt = allChars.filter(isCharPath).length;
     const blockedCnt = allChars.filter(c => String(c.squadBlocker || '').startsWith('⛔')).length;
@@ -1384,8 +1721,11 @@
     const patrolRadius = rawRad !== '' && Number.isFinite(Number(rawRad)) ? Math.max(2, Math.min(60, Math.round(Number(rawRad)))) : 0;
     const staggerMs = Math.max(0, Math.min(5000, Math.round(Number($('gh-stagger').value) || 0)));
     const payload = { mapId, x, y, teleportId, toiFloor, spotName, autoMode, patrolRadius };
+    if ($('gh-apply-na')?.checked) {
+      payload.nativeAutoPatch = readNativeAutoForm();
+    }
     const destDesc = (spotName || ('地圖 ' + mapId)) + (x != null && y != null ? (' (' + x + ',' + y + ')') : '');
-    showToast('🧭 正在派發【' + tgt.label + '】前往 ' + destDesc + '…');
+    showToast('🧭 正在派發【' + tgt.label + '】前往 ' + destDesc + (payload.nativeAutoPatch ? '（同步套用內建AUTO）' : '') + '…');
     reportCtrlToast('群體掛機 [' + tgt.label + ' → ' + destDesc + ']', await sendControl('group-hunt', tgt.targets, payload, true, staggerMs));
   };
   $('btn-gh-stop').onclick = async () => {
@@ -1393,6 +1733,270 @@
     if (!tgt.ok) return;
     reportCtrlToast('停止群體移動 [' + tgt.label + ']', await sendControl('group-hunt-stop', tgt.targets, {}));
   };
+
+  // Full Native AUTO Batch Settings Modal Logic
+  function syncNativeAutoSelectors() {
+    const srcSel = $('na-src-char');
+    if (srcSel) {
+      const cands = allChars.filter(c => c.nativeAuto && typeof c.nativeAuto === 'object');
+      const sig = cands.map(c => c.tabId + ':' + c.charName).join('|');
+      if (srcSel.dataset.sig !== sig) {
+        const prev = srcSel.value;
+        srcSel.dataset.sig = sig;
+        srcSel.replaceChildren();
+        if (!cands.length) {
+          const o = document.createElement('option');
+          o.value = '';
+          o.textContent = '（尚無角色回報內建 AUTO，請先升級/進遊戲）';
+          srcSel.appendChild(o);
+        } else {
+          for (const c of cands) {
+            const o = document.createElement('option');
+            o.value = c.tabId;
+            o.textContent = cleanCharName(c.charName) + ' (' + (c.className || 'Lv.' + num(c.level)) + ')';
+            srcSel.appendChild(o);
+          }
+          if ([...srcSel.options].some(o => o.value === prev)) srcSel.value = prev;
+        }
+      }
+    }
+    const preSel = $('na-preset-sel');
+    if (preSel) {
+      const sig = groupAutoPresets.map(p => p.name + '@' + p.updatedAt).join('|');
+      if (preSel.dataset.sig !== sig) {
+        const prev = preSel.value;
+        preSel.dataset.sig = sig;
+        preSel.replaceChildren();
+        for (const bp of NA_BUILTIN_PRESETS) {
+          const o = document.createElement('option');
+          o.value = bp.id;
+          o.textContent = bp.name;
+          preSel.appendChild(o);
+        }
+        for (const p of groupAutoPresets) {
+          const o = document.createElement('option');
+          o.value = 'user:' + p.name;
+          o.textContent = '⭐ ' + p.name;
+          preSel.appendChild(o);
+        }
+        if ([...preSel.options].some(o => o.value === prev)) preSel.value = prev;
+      }
+    }
+    const pill = $('na-scope-pill');
+    if (pill) {
+      const checked = getCheckedLiveChars();
+      if (checked.length > 0) { setClass(pill, 'scope-pill targeted'); setText(pill, '🎯 將套用至：已勾選 ' + checked.length + ' 隻帳號'); }
+      else if (onlySelectedMode) { setClass(pill, 'scope-pill warn'); setText(pill, '🔒 僅勾選模式：尚未勾選帳號'); }
+      else { setClass(pill, 'scope-pill'); setText(pill, '🌐 將套用至：' + (selectedGroup === 'all' ? '全部' : '目前頻道') + ' ' + getGroupChars().length + ' 隻'); }
+    }
+  }
+  function updateNaCloneInfo() {
+    const el = $('na-clone-info');
+    if (!el) return;
+    if (!naTemplateRaw.rawSkills && !naTemplateRaw.rawBuffs && !naTemplateRaw.rawLists) {
+      setText(el, '尚未讀取角色範本（按上方「讀取現有設定」可完整讀入技能、Buffs 與怪物／賣物名單）');
+      return;
+    }
+    const bCnt = Array.isArray(naTemplateRaw.rawBuffs) ? naTemplateRaw.rawBuffs.length : 0;
+    const sCnt = Array.isArray(naTemplateRaw.rawLists?.sell) ? naTemplateRaw.rawLists.sell.length : 0;
+    const mCnt = Object.keys(naTemplateRaw.rawLists?.ignore || {}).length + Object.keys(naTemplateRaw.rawLists?.boss || {}).length + Object.keys(naTemplateRaw.rawLists?.prio || {}).length;
+    setText(el, '已載入範本「' + (naTemplateRaw.charName || '範本') + '」：輔助魔法 ' + bCnt + ' 個 · 賣物 ' + sCnt + ' 項 · 怪物名單 ' + mCnt + ' 筆');
+  }
+  function writeNativeAutoForm(d, srcName = '') {
+    if (!d || typeof d !== 'object') return;
+    const setChk = (id, v) => { const el = $(id); if (el && v !== undefined) el.checked = !!v; };
+    const setVal = (id, v) => { const el = $(id); if (el && v !== undefined && v !== null) el.value = String(v); };
+    if (Array.isArray(d.sections) && d.sections.length) {
+      const sSet = new Set(d.sections);
+      document.querySelectorAll('[data-nasec]').forEach(cb => {
+        cb.checked = sSet.has(cb.dataset.nasec);
+        const card = cb.closest('.na-card');
+        if (card) card.classList.toggle('disabled-sec', !cb.checked);
+      });
+    }
+    setChk('na-roamOn', d.roamOn); setVal('na-roamRange', d.roamRange); setVal('na-chase', d.chase);
+    setChk('na-politeOn', d.politeOn); setChk('na-wandPull', d.wandPull); setChk('na-hiLv', d.hiLv);
+    setChk('na-follow', d.follow); setChk('na-leadHit', d.leadHit);
+    setChk('na-noMobTpOn', d.noMobTpOn); setVal('na-teleSec', d.teleSec); setVal('na-tpWay', d.tpWay);
+    setChk('na-homeOn', d.homeOn); setVal('na-homeHpPct', d.homeHpPct); setVal('na-homeWay', d.homeWay);
+    setChk('na-escTpOn', d.escTpOn); setVal('na-escPct', d.escPct);
+    setChk('na-rhomeOn', d.rhomeOn); setVal('na-rhomePct', d.rhomePct);
+    setChk('na-paraEsc', d.paraEsc); setChk('na-lowEffStopOn', d.lowEffStopOn);
+    setChk('na-pvpOn', d.pvpOn); setVal('na-pvpPct', d.pvpPct); setVal('na-pvpMpPct', d.pvpMpPct);
+    setChk('na-potOn', d.potOn);
+    if (d.potionId !== undefined) {
+      const sel = $('na-potionId');
+      if (sel && ![...sel.options].some(o => Number(o.value) === Number(d.potionId)) && Number(d.potionId) > 0) {
+        const o = document.createElement('option'); o.value = String(d.potionId); o.textContent = '藥水 #' + d.potionId; sel.appendChild(o);
+      }
+      setVal('na-potionId', d.potionId);
+    }
+    setVal('na-hpPct', d.hpPct); setChk('na-potFallbackOther', d.potFallbackOther);
+    setChk('na-pot2On', d.pot2On);
+    if (d.pot2Id !== undefined) {
+      const sel2 = $('na-pot2Id');
+      if (sel2 && ![...sel2.options].some(o => Number(o.value) === Number(d.pot2Id)) && Number(d.pot2Id) > 0) {
+        const o = document.createElement('option'); o.value = String(d.pot2Id); o.textContent = '藥水 #' + d.pot2Id; sel2.appendChild(o);
+      }
+      setVal('na-pot2Id', d.pot2Id);
+    }
+    setVal('na-pot2Pct', d.pot2Pct);
+    setChk('na-greenPotOn', d.greenPotOn); setVal('na-greenPot', d.greenPot);
+    setChk('na-bravePotOn', d.bravePotOn);
+    setChk('na-bluePotOn', d.bluePotOn); setVal('na-bluePot', d.bluePot);
+    setChk('na-wisdomPotOn', d.wisdomPotOn);
+    setChk('na-breathPotOn', d.breathPotOn); setVal('na-breathPot', d.breathPot);
+    setChk('na-expPotOn', d.expPotOn); setVal('na-expPot', d.expPot);
+    setChk('na-blessPotOn', d.blessPotOn); setVal('na-blessPot', d.blessPot);
+    setChk('na-cureOn', d.cureOn); setVal('na-cureBy', d.cureBy);
+    setChk('na-polyOn', d.polyOn); setVal('na-poly', d.poly !== undefined ? d.poly : '__keep__');
+    setChk('na-mummyCureOn', d.mummyCureOn); setChk('na-cmScrollUseOn', d.cmScrollUseOn); setChk('na-cmScrollBuyOn', d.cmScrollBuyOn);
+    setChk('na-repairOn', d.repairOn); setVal('na-repairAt', d.repairAt);
+    setChk('na-silverArrowBuyOn', d.silverArrowBuyOn); setChk('na-knifeOn', d.knifeOn); setVal('na-knifeType', d.knifeType);
+    setChk('na-darkStone', d.darkStone); setChk('na-elfStone', d.elfStone); setChk('na-matNoBuy', d.matNoBuy); setChk('na-deathPause', d.deathPause);
+    setVal('na-openMode', d.openMode); setVal('na-openMpPct', d.openMpPct);
+    setVal('na-aoeMode', d.aoeMode); setVal('na-aoeCount', d.aoeCount); setVal('na-aoeMpPct', d.aoeMpPct);
+    setVal('na-atkMode', d.atkMode); setVal('na-atkMpPct', d.atkMpPct); setVal('na-atkGap', d.atkGap);
+    setVal('na-drainHpPct', d.drainHpPct);
+    setChk('na-restMpOn', d.restMpOn); setVal('na-restMpPct', d.restMpPct); setVal('na-restMpUp', d.restMpUp);
+    setChk('na-det13', d.det13); setChk('na-det72', d.det72);
+    setVal('na-healMode', d.healMode); setVal('na-healHpPct', d.healHpPct);
+    setVal('na-hpSkillMode', d.hpSkillMode); setVal('na-hpSkillPct', d.hpSkillPct); setVal('na-hpSkillMp', d.hpSkillMp); setVal('na-convGap', d.convGap);
+    setChk('na-immuneOn', d.immuneOn); setVal('na-immuneN', d.immuneN); setChk('na-magicHelmOn', d.magicHelmOn);
+    setVal('na-summonMode', d.summonMode); setVal('na-dollMode', d.dollMode); setVal('na-petMpPct', d.petMpPct);
+    if (d.rawSkills || d.rawBuffs || d.rawLists) {
+      naTemplateRaw = { charName: srcName || naTemplateRaw.charName || '範本', rawSkills: d.rawSkills || null, rawBuffs: d.rawBuffs || null, rawLists: d.rawLists || null };
+      updateNaCloneInfo();
+    }
+  }
+  function readNativeAutoForm() {
+    const sections = [...document.querySelectorAll('[data-nasec]')].filter(cb => cb.checked).map(cb => cb.dataset.nasec);
+    const cloneSkills = !!$('na-cloneSkills')?.checked;
+    const cloneBuffs = !!$('na-cloneBuffs')?.checked;
+    const cloneLists = !!$('na-cloneLists')?.checked;
+    if (cloneSkills || cloneBuffs || cloneLists) sections.push('clone');
+    const gv = (id, fb = 0) => num($(id)?.value, fb);
+    const gc = (id) => !!$(id)?.checked;
+    const out = {
+      sections,
+      roamOn: gc('na-roamOn'), roamRange: gv('na-roamRange', 20), chase: gv('na-chase', 0),
+      politeOn: gc('na-politeOn'), wandPull: gc('na-wandPull'), hiLv: gc('na-hiLv'), follow: gc('na-follow'), leadHit: gc('na-leadHit'),
+      noMobTpOn: gc('na-noMobTpOn'), teleSec: gv('na-teleSec', 10), tpWay: gv('na-tpWay', 0),
+      homeOn: gc('na-homeOn'), homeHpPct: gv('na-homeHpPct', 30), homeWay: gv('na-homeWay', 0),
+      escTpOn: gc('na-escTpOn'), escPct: gv('na-escPct', 60), rhomeOn: gc('na-rhomeOn'), rhomePct: gv('na-rhomePct', 15),
+      paraEsc: gc('na-paraEsc'), lowEffStopOn: gc('na-lowEffStopOn'),
+      pvpOn: gc('na-pvpOn'), pvpPct: gv('na-pvpPct', 50), pvpMpPct: gv('na-pvpMpPct', 30),
+      potOn: gc('na-potOn'), potionId: gv('na-potionId', -1), hpPct: gv('na-hpPct', 70), potFallbackOther: gc('na-potFallbackOther'),
+      pot2On: gc('na-pot2On'), pot2Id: gv('na-pot2Id', -1), pot2Pct: gv('na-pot2Pct', 50),
+      greenPotOn: gc('na-greenPotOn'), greenPot: gv('na-greenPot', 40013), bravePotOn: gc('na-bravePotOn'),
+      bluePotOn: gc('na-bluePotOn'), bluePot: gv('na-bluePot', 40015), wisdomPotOn: gc('na-wisdomPotOn'),
+      breathPotOn: gc('na-breathPotOn'), breathPot: gv('na-breathPot', 40032),
+      expPotOn: gc('na-expPotOn'), expPot: gv('na-expPot', 0), blessPotOn: gc('na-blessPotOn'), blessPot: gv('na-blessPot', 49904),
+      cureOn: gc('na-cureOn'), cureBy: gv('na-cureBy', 1),
+      polyOn: gc('na-polyOn'), poly: String($('na-poly')?.value ?? '__keep__'),
+      mummyCureOn: gc('na-mummyCureOn'), cmScrollUseOn: gc('na-cmScrollUseOn'), cmScrollBuyOn: gc('na-cmScrollBuyOn'),
+      repairOn: gc('na-repairOn'), repairAt: gv('na-repairAt', 5),
+      silverArrowBuyOn: gc('na-silverArrowBuyOn'), knifeOn: gc('na-knifeOn'), knifeType: gv('na-knifeType', 1),
+      darkStone: gc('na-darkStone'), elfStone: gc('na-elfStone'), matNoBuy: gc('na-matNoBuy'), deathPause: gc('na-deathPause'),
+      openMode: $('na-openMode')?.value || 'keep', openMpPct: gv('na-openMpPct', 50),
+      aoeMode: $('na-aoeMode')?.value || 'keep', aoeCount: gv('na-aoeCount', 3), aoeMpPct: gv('na-aoeMpPct', 50),
+      atkMode: $('na-atkMode')?.value || 'keep', atkMpPct: gv('na-atkMpPct', 50), atkGap: gv('na-atkGap', 0), drainHpPct: gv('na-drainHpPct', 0),
+      restMpOn: gc('na-restMpOn'), restMpPct: gv('na-restMpPct', 30), restMpUp: gv('na-restMpUp', 60),
+      det13: gc('na-det13'), det72: gc('na-det72'),
+      healMode: $('na-healMode')?.value || 'keep', healHpPct: gv('na-healHpPct', 70),
+      hpSkillMode: $('na-hpSkillMode')?.value || 'keep', hpSkillPct: gv('na-hpSkillPct', 60), hpSkillMp: gv('na-hpSkillMp', 90), convGap: gv('na-convGap', 0),
+      immuneOn: gc('na-immuneOn'), immuneN: gv('na-immuneN', 3), magicHelmOn: gc('na-magicHelmOn'),
+      summonMode: $('na-summonMode')?.value || 'keep', dollMode: $('na-dollMode')?.value || 'keep', petMpPct: gv('na-petMpPct', 30),
+      cloneSkills, cloneBuffs, cloneLists
+    };
+    if (cloneSkills && naTemplateRaw.rawSkills) out.rawSkills = naTemplateRaw.rawSkills;
+    if (cloneBuffs && naTemplateRaw.rawBuffs) out.rawBuffs = naTemplateRaw.rawBuffs;
+    if (cloneLists && naTemplateRaw.rawLists) out.rawLists = naTemplateRaw.rawLists;
+    return out;
+  }
+  const openNaModal = () => { syncNativeAutoSelectors(); $('na-modal').classList.add('open'); };
+  const closeNaModal = () => { $('na-modal').classList.remove('open'); };
+  $('btn-na-open').onclick = openNaModal;
+  $('btn-na-close').onclick = closeNaModal;
+  $('btn-na-close-x').onclick = closeNaModal;
+  $('na-modal').addEventListener('click', (e) => { if (e.target === $('na-modal')) closeNaModal(); });
+  document.querySelectorAll('[data-nasec]').forEach(cb => {
+    cb.onchange = () => { const card = cb.closest('.na-card'); if (card) card.classList.toggle('disabled-sec', !cb.checked); };
+  });
+  $('na-roamOn').onchange = () => { if ($('na-roamOn').checked) $('na-noMobTpOn').checked = false; };
+  $('na-noMobTpOn').onchange = () => { if ($('na-noMobTpOn').checked) { $('na-roamOn').checked = false; $('na-chase').value = '0'; } };
+  $('na-chase').onchange = () => { if ($('na-chase').value === '1') { $('na-roamOn').checked = true; $('na-noMobTpOn').checked = false; } };
+  $('btn-na-sec-all').onclick = () => { document.querySelectorAll('[data-nasec]').forEach(cb => { cb.checked = true; cb.closest('.na-card')?.classList.remove('disabled-sec'); }); };
+  $('btn-na-sec-none').onclick = () => { document.querySelectorAll('[data-nasec]').forEach(cb => { cb.checked = false; cb.closest('.na-card')?.classList.add('disabled-sec'); }); };
+  $('btn-na-load-char').onclick = () => {
+    const tid = $('na-src-char').value;
+    const c = allChars.find(x => String(x.tabId) === String(tid) && x.nativeAuto);
+    if (!c) return showToast('⚠ 找不到該角色的內建 AUTO 資料（請確認該角色已進遊戲並升級至最新版）', 'warn');
+    writeNativeAutoForm(c.nativeAuto, cleanCharName(c.charName));
+    showToast('📥 已讀取「' + cleanCharName(c.charName) + '」完整內建 AUTO 設定');
+  };
+  $('btn-na-preset-load').onclick = () => {
+    const v = $('na-preset-sel').value || '';
+    if (v.startsWith('__builtin:')) {
+      const bp = NA_BUILTIN_PRESETS.find(x => x.id === v);
+      if (bp) { writeNativeAutoForm(bp.settings, bp.name); showToast('✓ 已載入 ' + bp.name); }
+    } else if (v.startsWith('user:')) {
+      const nm = v.slice(5);
+      const p = groupAutoPresets.find(x => x.name === nm);
+      if (p) { writeNativeAutoForm(p.settings, p.name); showToast('✓ 已載入自訂範本「' + p.name + '」'); }
+    }
+  };
+  $('btn-na-preset-save').onclick = async () => {
+    const nm = (prompt('輸入此群體內建 AUTO 範本名稱（例如：打幣標準、傲慢45F）：', '') || '').trim();
+    if (!nm) return;
+    const settings = readNativeAutoForm();
+    try {
+      const r = await fetch('/api/monitor/auto-presets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
+        body: JSON.stringify({ action: 'save', name: nm, settings })
+      });
+      const j = await r.json();
+      if (j?.ok) {
+        groupAutoPresets = j.presets || [];
+        syncNativeAutoSelectors();
+        $('na-preset-sel').value = 'user:' + nm;
+        showToast('💾 已儲存群體 AUTO 範本「' + nm + '」（桌面／網頁主控台共享）');
+      } else showToast('⚠ 儲存範本失敗：' + (j?.error || ''), 'err');
+    } catch (e) { showToast('⚠ 儲存範本失敗：' + e.message, 'err'); }
+  };
+  $('btn-na-preset-del').onclick = async () => {
+    const v = $('na-preset-sel').value || '';
+    if (!v.startsWith('user:')) return showToast('⚠ 內建範本無法刪除，請選擇「⭐」自訂範本', 'warn');
+    const nm = v.slice(5);
+    if (!confirm('確定刪除自訂範本「' + nm + '」？')) return;
+    try {
+      const r = await fetch('/api/monitor/auto-presets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
+        body: JSON.stringify({ action: 'delete', name: nm })
+      });
+      const j = await r.json();
+      if (j?.ok) { groupAutoPresets = j.presets || []; syncNativeAutoSelectors(); showToast('🗑 已刪除範本「' + nm + '」'); }
+    } catch (e) { showToast('⚠ 刪除失敗：' + e.message, 'err'); }
+  };
+  async function dispatchNativeAutoSettings(alsoStartGameAuto = false) {
+    const tgt = resolveActionTargets();
+    if (!tgt.ok) return;
+    const patch = readNativeAutoForm();
+    if (!patch.sections.length) return showToast('⚠ 請至少勾選 1 個要套用的設定分區', 'warn');
+    const staggerMs = Math.max(0, Math.min(5000, Math.round(Number($('na-stagger').value) || 450)));
+    showToast('⚙ 正在同步內建 AUTO 設置至【' + tgt.label + '】…');
+    const res = await sendControl('native-auto-settings', tgt.targets, patch, false, staggerMs);
+    reportCtrlToast('同步內建 AUTO [' + tgt.label + ']', res);
+    if (alsoStartGameAuto && res?.ok && num(res.dispatchedCount) > 0) {
+      setTimeout(async () => {
+        reportCtrlToast('啟動遊戲 AUTO [' + tgt.label + ']', await sendControl('game-auto', tgt.targets, { on: true }, false, Math.max(250, staggerMs)));
+      }, 650);
+    }
+  }
+  $('btn-na-apply').onclick = () => dispatchNativeAutoSettings(false);
+  $('btn-na-apply-start').onclick = () => dispatchNativeAutoSettings(true);
 
   // Bulk Control Buttons (Respect Account Selection!)
   $('btn-bulk-duty').onclick = async () => { const t = resolveActionTargets(); if (!t.ok) return; reportCtrlToast('開啟執勤 [' + t.label + ']', await sendControl('squad-duty', t.targets, { on: true })); };

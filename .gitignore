@@ -3,6 +3,7 @@ edison-local-sync/data/sync-key.json
 edison-local-sync/data/local-sync-config.js
 edison-local-sync/data/secrets.enc.json
 edison-local-sync/data/remote-nodes.json
+edison-local-sync/data/group-auto-presets.json
 edison-local-sync/data/backups/
 edison-local-sync/data/*.tmp
 

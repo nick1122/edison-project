@@ -505,7 +505,9 @@
                                 <TextBlock Text="錯峰ms" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
                                 <TextBox x:Name="GhStaggerBox" Style="{StaticResource DarkInput}" Width="52" Text="650" Margin="0,0,8,0" ToolTip="多帳號派發時的擬人錯峰毫秒間隔"/>
                                 <Button x:Name="GhStartBtn" Content="⚔ 群體出發掛機" Style="{StaticResource PrimaryBtn}" Padding="11,4" Margin="0,0,6,0" Click="GhStartBtn_Click"/>
-                                <Button Content="⏹ 停止移動" Style="{StaticResource DangerBtn}" Padding="9,4" Click="GhStopBtn_Click" ToolTip="停止目標帳號正在執行的群體移動／爬樓"/>
+                                <Button Content="⏹ 停止移動" Style="{StaticResource DangerBtn}" Padding="9,4" Margin="0,0,8,0" Click="GhStopBtn_Click" ToolTip="停止目標帳號正在執行的群體移動／爬樓"/>
+                                <Button Content="⚙ 完整內建 AUTO 設置" Style="{StaticResource PurpleBtn}" Padding="10,4" Margin="0,0,6,0" Click="OpenGroupAutoSettingsBtn_Click" ToolTip="一次設定並同步所有 WebL1 遊戲內建 AUTO 參數至已勾選帳號"/>
+                                <CheckBox x:Name="GhApplyNativeAutoCheck" Content="出發同步內建AUTO" Foreground="#C8E6FF" FontSize="11.5" VerticalAlignment="Center" Cursor="Hand" ToolTip="勾選後，按「群體出發掛機」時一併套用「完整內建 AUTO 設置」"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>
@@ -1131,7 +1133,7 @@
             <DockPanel LastChildFill="False">
                 <TextBlock x:Name="ToastText" DockPanel.Dock="Left" Text="✅ 就緒 · 雙擊任一角色列可切換至對應 Chrome / Chromium 分頁，右鍵可執行單人遠端控制。"
                            FontSize="11.5" FontWeight="SemiBold" Foreground="#3EE0CF"/>
-                <TextBlock x:Name="FooterRightText" DockPanel.Dock="Right" Text="Edison Tactical Command Console v2.2"
+                <TextBlock x:Name="FooterRightText" DockPanel.Dock="Right" Text="Edison Tactical Command Console v2.3"
                            FontSize="11" Foreground="#60789B"/>
             </DockPanel>
         </Border>

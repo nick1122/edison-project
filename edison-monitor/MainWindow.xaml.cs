@@ -39,6 +39,8 @@ public partial class MainWindow : Window
     private readonly List<SquadCmdTrace> _traces = new();
     private List<HuntBookmarkItem> _huntBookmarks = new();
     private List<HuntTeleportItem> _huntTeleports = new();
+    private List<GroupAutoPresetItem> _groupAutoPresets = new();
+    private Dictionary<string, object?>? _savedGroupNativeAutoPatch;
     private string _ghPresetSig = "";
     private bool _updatingHeaderCheck;
 
@@ -407,6 +409,7 @@ public partial class MainWindow : Window
         // Sync Tab 1 Grid + Shared ViewModels
         _huntBookmarks = snap.HuntBookmarks ?? new List<HuntBookmarkItem>();
         _huntTeleports = snap.HuntTeleports ?? new List<HuntTeleportItem>();
+        _groupAutoPresets = snap.GroupAutoPresets ?? new List<GroupAutoPresetItem>();
         RefreshGroupHuntPresets();
         RefreshGridView();
         UpdateSelectionScopeUi();
@@ -1651,8 +1654,20 @@ public partial class MainWindow : Window
         var skipPk = SkipPkToggle.IsChecked == true;
 
         var destDesc = (string.IsNullOrWhiteSpace(spotName) ? $"地圖 {mapId}" : spotName) + (x.HasValue && y.HasValue ? $" ({x.Value},{y.Value})" : "");
-        ShowToast($"🧭 正在派發【{scopeLabel}】前往 {destDesc} 進行群體掛機...");
-        var payload = new { mapId, x, y, teleportId, toiFloor, spotName, autoMode, patrolRadius };
+        var includeNa = GhApplyNativeAutoCheck?.IsChecked == true && _savedGroupNativeAutoPatch != null;
+        ShowToast($"🧭 正在派發【{scopeLabel}】前往 {destDesc}{(includeNa ? "（同步套用內建AUTO）" : "")}...");
+        var payload = new Dictionary<string, object?>
+        {
+            ["mapId"] = mapId,
+            ["x"] = x,
+            ["y"] = y,
+            ["teleportId"] = teleportId,
+            ["toiFloor"] = toiFloor,
+            ["spotName"] = spotName,
+            ["autoMode"] = autoMode,
+            ["patrolRadius"] = patrolRadius
+        };
+        if (includeNa) payload["nativeAutoPatch"] = _savedGroupNativeAutoPatch;
         var res = await SendServerControlAsync("group-hunt", targets, skipPk, staggerMs, payload);
         var rErr = FormatRemoteErrorsSuffix(res);
         if (res == null || !res.Ok)
@@ -1671,6 +1686,97 @@ public partial class MainWindow : Window
 
     private async void GhStopBtn_Click(object sender, RoutedEventArgs e) =>
         await SafeUiAsync(() => RunBulkActionAsync("group-hunt-stop", "停止群體掛機移動", new { }), "停止群體移動");
+
+    private void OpenGroupAutoSettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var checkedChars = GetCheckedLiveChars();
+        var scopeTxt = checkedChars.Count > 0
+            ? $"🎯 將套用至：已勾選 {checkedChars.Count} / {_latestChars.Count} 隻帳號"
+            : (OnlyCheckedToggle.IsChecked == true
+                ? $"🔒 僅勾選模式：尚未勾選帳號 (0 / {_latestChars.Count})"
+                : $"🌐 將套用至：全部 {_latestChars.Count} 隻帳號");
+
+        var dlg = new GroupAutoSettingsWindow(
+            scopeTxt,
+            _latestChars.ToList(),
+            _groupAutoPresets,
+            _savedGroupNativeAutoPatch,
+            async (patch, staggerMs, alsoStartGameAuto) =>
+            {
+                _savedGroupNativeAutoPatch = patch;
+                if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel))
+                    return "⚠ 已啟用「僅對勾選做動」，請先勾選至少 1 個帳號！";
+                if (patch.TryGetValue("sections", out var secsObj) && secsObj is List<string> sList && sList.Count == 0)
+                    return "⚠ 請至少勾選 1 個要套用的設定分區！";
+
+                var res = await SendServerControlAsync("native-auto-settings", targets, skipPk: false, staggerMs: staggerMs, payload: patch);
+                var rErr = FormatRemoteErrorsSuffix(res);
+                if (res == null || !res.Ok)
+                {
+                    var errMsg = $"⚠ [{scopeLabel}] 同步內建 AUTO 失敗：{res?.Error ?? "本機服務未連線"}{rErr}";
+                    ShowToast(errMsg, 5);
+                    return errMsg;
+                }
+                if (res.DispatchedCount <= 0)
+                {
+                    var zMsg = $"⚠ [{scopeLabel}] 沒有已升級的可遙控分頁{rErr}";
+                    ShowToast(zMsg, 5);
+                    return zMsg;
+                }
+                var okMsg = $"⚙ [{scopeLabel}] 已派發完整內建 AUTO 設置給 {res.DispatchedCount} 隻" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版）" : "") + rErr;
+                ShowToast(okMsg, 5.5);
+                AddAlertEvent("info", "內建AUTO設置", scopeLabel, $"批次套用內建 AUTO（{res.DispatchedCount} 隻）");
+                if (alsoStartGameAuto)
+                {
+                    await SafeDelay(650, _cts.Token);
+                    var gRes = await SendServerControlAsync("game-auto", targets, skipPk: false, staggerMs: Math.Max(250, staggerMs), payload: new { on = true });
+                    if (gRes != null && gRes.Ok && gRes.DispatchedCount > 0)
+                    {
+                        okMsg += $" · 已開啟遊戲 AUTO ({gRes.DispatchedCount} 隻)";
+                        ShowToast(okMsg, 5.5);
+                    }
+                }
+                return okMsg;
+            },
+            SaveOrDeleteAutoPresetAsync)
+        {
+            Owner = this
+        };
+
+        if (dlg.ShowDialog() == true)
+        {
+            _savedGroupNativeAutoPatch = dlg.CurrentPatch;
+            ShowToast("✓ 已儲存群體內建 AUTO 配置（勾選「出發同步內建AUTO」即可於出發時一併套用）", 4.5);
+        }
+        else
+        {
+            _savedGroupNativeAutoPatch = dlg.CurrentPatch;
+        }
+    }
+
+    private async Task<List<GroupAutoPresetItem>?> SaveOrDeleteAutoPresetAsync(string action, string name, Dictionary<string, object?>? settings)
+    {
+        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+        if (string.IsNullOrEmpty(_token)) return null;
+        try
+        {
+            var url = $"http://127.0.0.1:{_port}/api/monitor/auto-presets?tk={Uri.EscapeDataString(_token)}";
+            var json = JsonSerializer.Serialize(new { action, name, settings });
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var resp = await _http.PostAsync(url, content, _cts.Token);
+            var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
+            using var doc = JsonDocument.Parse(txt);
+            if (!doc.RootElement.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.True) return null;
+            if (doc.RootElement.TryGetProperty("presets", out var prEl))
+            {
+                var list = JsonSerializer.Deserialize<List<GroupAutoPresetItem>>(prEl.GetRawText(), JsonOpts) ?? new List<GroupAutoPresetItem>();
+                _groupAutoPresets = list;
+                return list;
+            }
+            return new List<GroupAutoPresetItem>();
+        }
+        catch { return null; }
+    }
 
     private async Task RunBulkActionAsync(string action, string label, object payload)
     {

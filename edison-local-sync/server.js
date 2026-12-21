@@ -670,7 +670,24 @@ function startServer(opts = {}) {
   const MONITOR_STALE_MS = 18000;
   const MONITOR_EXPIRE_MS = 180000; // keep frozen/stale tabs visible 3m for 60s auto-rescue; closed tabs vanish instantly via telemetry-bye
   const MONITOR_CMD_TTL_MS = 25000;
-  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop']);
+  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'native-auto-settings']);
+  const groupAutoPresetsFile = path.join(paths.dataDir, 'group-auto-presets.json');
+  const loadGroupAutoPresets = () => {
+    try {
+      if (!fs.existsSync(groupAutoPresetsFile)) return [];
+      const raw = JSON.parse(fs.readFileSync(groupAutoPresetsFile, 'utf8'));
+      const arr = Array.isArray(raw?.presets) ? raw.presets : (Array.isArray(raw) ? raw : []);
+      return arr.filter(p => p && typeof p.name === 'string' && p.name.trim() && p.settings && typeof p.settings === 'object').slice(0, 30);
+    } catch (_) { return []; }
+  };
+  let groupAutoPresets = loadGroupAutoPresets();
+  const saveGroupAutoPresets = () => {
+    try {
+      ensureDirs(paths);
+      atomicWriteFile(groupAutoPresetsFile, JSON.stringify({ version: 1, updatedAt: Date.now(), presets: groupAutoPresets }, null, 2) + '\n');
+      return true;
+    } catch (_) { return false; }
+  };
   let monitorPushTimer = null;
   let monitorLastPushAt = 0;
 
@@ -860,7 +877,7 @@ function startServer(opts = {}) {
         if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
       }
     }
-    if (msg.action === 'game-auto' || msg.action === 'edison-auto' || msg.action === 'town-recall' || msg.action === 'group-hunt' || msg.action === 'group-hunt-stop') {
+    if (msg.action === 'game-auto' || msg.action === 'edison-auto' || msg.action === 'town-recall' || msg.action === 'group-hunt' || msg.action === 'group-hunt-stop' || msg.action === 'native-auto-settings') {
       scheduleMonitorBroadcast(true);
     }
   };
@@ -896,7 +913,7 @@ function startServer(opts = {}) {
     const skippedPk = [];
     const needsOsFallback = [];
     const humanStaggerOn = reqBody?.humanStagger !== false;
-    const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop']);
+    const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'native-auto-settings']);
     const EMERG_STAGGER_ACTS = new Set(['town-recall', 'squad-stop-all']);
 
     // Partition eligible Tier-1 targets first so we can shuffle multi-target dispatches naturally
@@ -1481,7 +1498,8 @@ function startServer(opts = {}) {
       characters,
       squadTraces: mergedTraces,
       huntBookmarks,
-      huntTeleports: mergedTeleports
+      huntTeleports: mergedTeleports,
+      groupAutoPresets
     };
   };
 
@@ -1683,6 +1701,7 @@ function startServer(opts = {}) {
       pathHuntStage: String(raw.pathHuntStage || '').slice(0, 24),
       groupHuntStage: String(raw.groupHuntStage || '').slice(0, 24),
       groupHuntTarget: String(raw.groupHuntTarget || '').slice(0, 64),
+      nativeAuto: (raw.nativeAuto && typeof raw.nativeAuto === 'object' && !Array.isArray(raw.nativeAuto)) ? raw.nativeAuto : (prev?.nativeAuto || null),
       stateSummary: String(raw.stateSummary || '').slice(0, 80),
       tabTitle: String(raw.tabTitle || '').slice(0, 96),
       controlCapable: !!raw.controlCapable,
@@ -2692,7 +2711,7 @@ function startServer(opts = {}) {
       });
     }
 
-    const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle';
+    const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle' || urlPath === '/api/monitor/auto-presets';
     const isSquadQueryAuthPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || isMonitorUiPath || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace';
     if (isMonitorUiPath && originHdr) {
       const originOk = isExtOrEmptyOrigin || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(originHdr) || /^https:\/\/([a-z0-9-]+\.)?webl1\.com$/i.test(originHdr);
@@ -2765,7 +2784,7 @@ function startServer(opts = {}) {
       try { req.socket?.setNoDelay?.(true); } catch (_) {}
       let body;
       try {
-        body = await readJsonBody(req, 65536);
+        body = await readJsonBody(req, 131072);
       } catch (err) {
         return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message });
       }
@@ -2777,12 +2796,48 @@ function startServer(opts = {}) {
       try { req.socket?.setNoDelay?.(true); } catch (_) {}
       let body;
       try {
-        body = await readJsonBody(req, 32768);
+        body = await readJsonBody(req, 65536);
       } catch (err) {
         return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message });
       }
       const r = await dispatchMonitorControl(body);
       return sendJson(res, r.ok ? 200 : 400, r);
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/monitor/auto-presets') {
+      return sendJson(res, 200, { ok: true, presets: groupAutoPresets });
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/monitor/auto-presets') {
+      let body;
+      try {
+        body = await readJsonBody(req, 65536);
+      } catch (err) {
+        return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message });
+      }
+      const action = String(body?.action || 'save').trim();
+      const name = String(body?.name || '').trim().slice(0, 40);
+      if (!name) return sendJson(res, 400, { ok: false, error: 'MISSING_NAME' });
+      if (action === 'delete') {
+        const prevLen = groupAutoPresets.length;
+        groupAutoPresets = groupAutoPresets.filter(p => p.name !== name);
+        if (groupAutoPresets.length !== prevLen) {
+          saveGroupAutoPresets();
+          scheduleMonitorBroadcast(true);
+        }
+        return sendJson(res, 200, { ok: true, presets: groupAutoPresets });
+      }
+      if (!body?.settings || typeof body.settings !== 'object' || Array.isArray(body.settings)) {
+        return sendJson(res, 400, { ok: false, error: 'INVALID_SETTINGS' });
+      }
+      const entry = { name, updatedAt: Date.now(), settings: body.settings };
+      const idx = groupAutoPresets.findIndex(p => p.name === name);
+      if (idx >= 0) groupAutoPresets[idx] = entry;
+      else groupAutoPresets.unshift(entry);
+      if (groupAutoPresets.length > 30) groupAutoPresets = groupAutoPresets.slice(0, 30);
+      saveGroupAutoPresets();
+      scheduleMonitorBroadcast(true);
+      return sendJson(res, 200, { ok: true, presets: groupAutoPresets });
     }
 
     if (req.method === 'POST' && urlPath === '/api/monitor/ack') {
