@@ -2306,13 +2306,16 @@ public partial class MainWindow : Window
                 opts.Add(new AutoPartyLeaderOption { Key = curKey, Display = $"👑 {fallbackName} (離線)" });
             }
             var sig = string.Join("|", opts.Select(o => o.Key + "=" + o.Display));
-            if (sig != _apLeaderSig)
+            if (!ApLeaderCombo.IsDropDownOpen)
             {
-                _apLeaderSig = sig;
-                ApLeaderCombo.ItemsSource = opts;
+                if (sig != _apLeaderSig)
+                {
+                    _apLeaderSig = sig;
+                    ApLeaderCombo.ItemsSource = opts;
+                }
+                var match = opts.FirstOrDefault(o => string.Equals(o.Key, curKey, StringComparison.Ordinal)) ?? opts[0];
+                if (!Equals(ApLeaderCombo.SelectedItem, match)) ApLeaderCombo.SelectedItem = match;
             }
-            var match = opts.FirstOrDefault(o => string.Equals(o.Key, curKey, StringComparison.Ordinal)) ?? opts[0];
-            if (!Equals(ApLeaderCombo.SelectedItem, match)) ApLeaderCombo.SelectedItem = match;
 
             if (ApEnabledToggle.IsChecked != _autoParty.Enabled) ApEnabledToggle.IsChecked = _autoParty.Enabled;
             ApEnabledToggle.Content = _autoParty.Enabled ? "🟢 自動找隊長組隊：開" : "🤝 沒組隊自動找隊長";
@@ -2389,7 +2392,7 @@ public partial class MainWindow : Window
 
     private async void ApLeaderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncingAutoPartyUi || !IsLoaded) return;
+        if (_syncingAutoPartyUi || !IsLoaded || ApLeaderCombo?.SelectedItem == null) return;
         await SafeUiAsync(async () =>
         {
             using var doc = await PostAutoPartyAsync(BuildAutoPartySavePayload("save"));

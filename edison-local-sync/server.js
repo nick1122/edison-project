@@ -732,6 +732,7 @@ function startServer(opts = {}) {
   let autoPartyLeaderRecruitAt = 0;
   let autoPartyLastRunAt = 0;
   let autoPartyRunning = false;
+  let autoPartyRunSeq = 0;
   let autoPartyLastNote = '';
   const stripRemoteCharTag = (name) => String(name || '').replace(/^\[☁[^\]]+\]\s*/, '').trim();
   const monitorTabPersonas = new Map();
@@ -2039,7 +2040,8 @@ function startServer(opts = {}) {
         || visible.find(c => c && c.squadRole === 'leader')
         || null;
     }
-    const leaderReady = !!(leader && leader.online && leader.inWorld && !leader.stale && !leader.dead && !leader.reconnecting && !leader.pkEnabled && leader.controlCapable && !leader.basicOnly);
+    const leaderIsOtherPartyMember = !!(leader && leader.inParty && !leader.partyIsLeader);
+    const leaderReady = !!(leader && leader.online && leader.inWorld && !leader.stale && !leader.dead && !leader.reconnecting && !leader.pkEnabled && leader.controlCapable && !leader.basicOnly && !leaderIsOtherPartyMember);
     const leaderSrv = leader ? String(leader.server || 's2') : '';
     const leaderPartyCount = leader ? (leader.inParty ? Math.max(1, Math.min(8, Number(leader.partyCount) || 1)) : 1) : 0;
     const sameSrvMembers = leader
@@ -2048,7 +2050,7 @@ function startServer(opts = {}) {
     const needJoin = sameSrvMembers.filter(c => c.online && c.inWorld && !c.stale && !c.dead && !c.reconnecting && !c.pkEnabled && c.controlCapable && !c.basicOnly && !c.inParty && !c.tripStage && !c.deathReturnStage);
     const seeking = sameSrvMembers.filter(c => !!c.autoPartyStage);
     const inPartyCount = sameSrvMembers.filter(c => c.inParty).length + (leader && leader.inParty ? 1 : 0);
-    return { visible, leader, leaderReady, leaderSrv, leaderPartyCount, sameSrvMembers, needJoin, seeking, inPartyCount };
+    return { visible, leader, leaderIsOtherPartyMember, leaderReady, leaderSrv, leaderPartyCount, sameSrvMembers, needJoin, seeking, inPartyCount };
   };
 
   const buildAutoPartyView = (allChars) => {
@@ -2057,6 +2059,8 @@ function startServer(opts = {}) {
     let statusText = '';
     if (!ctx.leader) {
       statusText = monitorAutoParty.enabled ? '⚠ 等待選擇／偵測組隊隊長' : '未選擇隊長';
+    } else if (ctx.leaderIsOtherPartyMember) {
+      statusText = '⚠ 「' + lName + '」在他人隊伍中（非遊戲隊長），無法發起招募／邀請';
     } else if (!ctx.leaderReady) {
       statusText = '⚠ 隊長「' + lName + '」目前離線／未就緒';
     } else if (ctx.leaderPartyCount >= 8) {
@@ -2093,8 +2097,13 @@ function startServer(opts = {}) {
   const runAutoPartyCoordinator = async (opts = {}) => {
     const forceNow = !!opts?.forceNow;
     const memberKeys = Array.isArray(opts?.memberKeys) && opts.memberKeys.length ? new Set(opts.memberKeys.map(x => String(x || '').trim()).filter(Boolean)) : null;
-    if (autoPartyRunning && !forceNow) return { ok: true, busy: true };
+    if (autoPartyRunning) {
+      if (!forceNow) return { ok: true, busy: true };
+      for (let w = 0; w < 15 && autoPartyRunning; w++) await new Promise(r => setTimeout(r, 100));
+      if (autoPartyRunning) return { ok: true, busy: true, msg: '自動組隊協調器忙碌中，請稍候再試' };
+    }
     autoPartyRunning = true;
+    const mySeq = ++autoPartyRunSeq;
     const now = Date.now();
     autoPartyLastRunAt = now;
     try {
@@ -2103,6 +2112,10 @@ function startServer(opts = {}) {
       if (!ctx.leader) {
         autoPartyLastNote = '尚未指定或偵測到可用隊長';
         return { ok: false, error: 'NO_LEADER', msg: autoPartyLastNote, autoParty: buildAutoPartyView(snap.characters || []) };
+      }
+      if (ctx.leaderIsOtherPartyMember) {
+        autoPartyLastNote = '「' + stripRemoteCharTag(ctx.leader.charName) + '」目前在他人隊伍中（非遊戲隊長），無法發起招募／邀請';
+        return { ok: false, error: 'LEADER_NOT_PARTY_LEADER', msg: autoPartyLastNote, autoParty: buildAutoPartyView(snap.characters || []) };
       }
       if (!ctx.leaderReady) {
         autoPartyLastNote = '隊長「' + stripRemoteCharTag(ctx.leader.charName) + '」目前離線、死亡、PK中或未就緒';
@@ -2176,13 +2189,15 @@ function startServer(opts = {}) {
             humanStagger: false
           });
         } catch (_) {}
-        for (const c of adjacentMembers) {
+        for (let idx = 0; idx < adjacentMembers.length; idx++) {
+          const c = adjacentMembers[idx];
           autoPartyLeaderInviteAt.set(c.tabId, now);
+          const inviteDelayMs = Math.round(650 + idx * (1100 + Math.random() * 350));
           try {
             const ir = await dispatchMonitorControl({
               action: 'auto-party-leader',
               targets: [ctx.leader.tabId],
-              payload: { action: 'invite', targetCharId: Number(c.charId), targetName: stripRemoteCharTag(c.charName) },
+              payload: { action: 'invite', targetCharId: Number(c.charId), targetName: stripRemoteCharTag(c.charName), inviteDelayMs },
               skipPk: true,
               humanStagger: false
             });
@@ -2193,6 +2208,7 @@ function startServer(opts = {}) {
 
       let dispatchedJoin = 0;
       if (joinTargets.length) {
+        const justEnabledRecruit = !!(enabledRecruit && !ctx.leader.partyRecruitOpen);
         const jr = await dispatchMonitorControl({
           action: 'auto-party-join',
           targets: joinTargets,
@@ -2205,6 +2221,8 @@ function startServer(opts = {}) {
             leaderX: ctx.leader.x,
             leaderY: ctx.leader.y,
             leaderRecruitOpen: !!(ctx.leader.partyRecruitOpen || enabledRecruit),
+            justEnabledRecruit,
+            recruitWaitMs: justEnabledRecruit ? 1350 : 0,
             preferRecruit,
             resumeAutoAfterJoin
           },
@@ -2239,7 +2257,7 @@ function startServer(opts = {}) {
         autoParty: buildAutoPartyView(snap.characters || [])
       };
     } finally {
-      autoPartyRunning = false;
+      if (mySeq === autoPartyRunSeq) autoPartyRunning = false;
     }
   };
 
