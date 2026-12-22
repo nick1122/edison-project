@@ -207,6 +207,15 @@
   }
   .gf-spotted.show{display:flex}
   .tag.gf{background:rgba(251,146,60,.2);color:#ffd29d;border:1px solid rgba(251,146,60,.55)}
+  .ap-box{
+    display:flex;flex-wrap:wrap;align-items:center;gap:6px;
+    padding:8px 10px;border-radius:9px;background:linear-gradient(180deg,rgba(14,42,36,.82),rgba(13,22,36,.92));
+    border:1px solid rgba(52,211,153,.42);
+  }
+  .tag.pt{background:rgba(52,211,153,.18);color:#a7f3d0;border:1px solid rgba(52,211,153,.52)}
+  .tag.pt-ldr{background:rgba(247,201,72,.2);color:#fde68a;border:1px solid rgba(247,201,72,.56)}
+  .tag.pt-off{background:rgba(148,163,184,.12);color:#94a3b8;border:1px solid rgba(148,163,184,.28)}
+  .tag.ap{background:rgba(247,201,72,.2);color:#ffeaa0;border:1px solid rgba(247,201,72,.58)}
   .ccard.pk{border-color:rgba(255,93,108,.62);background:linear-gradient(165deg,#24151e,#141827);box-shadow:inset 3px 0 0 var(--red)}
   .ccard.alert{border-color:rgba(255,93,108,.68);background:linear-gradient(165deg,#29131c,#151725)}
   .ccard.stale{opacity:.68;border-style:dashed;border-color:rgba(251,146,60,.45)}
@@ -496,6 +505,26 @@
         <button class="btn sm gold" id="btn-gf-use-spotted" type="button" title="將最新尋獲座標帶入上方尋人座標欄">📍 帶入此座標</button>
         <button class="btn sm" id="btn-gf-hide-spotted" type="button" title="收合此通報條">✕</button>
       </div>
+    </div>
+    <div class="ap-box">
+      <span class="deck-title" style="color:var(--green)">🤝 自動尋找組隊</span>
+      <label class="gh-field">隊長
+        <select class="sel" id="ap-leader-sel" style="min-width:195px;max-width:260px" aria-label="指定組隊隊長">
+          <option value="auto">👑 自動偵測組隊隊長</option>
+        </select>
+      </label>
+      <label class="gh-field" style="cursor:pointer;color:#a7f3d0;font-weight:700" title="開啟後，當同服可見帳號未在遊戲隊伍中時，主控台將自動引導其加入上方指定隊長的隊伍">
+        <input type="checkbox" id="ap-enabled" style="width:15px;height:15px;accent-color:var(--green)"> 沒組隊自動找隊長
+      </label>
+      <label class="gh-field" style="cursor:pointer" title="優先開啟隊長的 WebL1 自由招募，讓成員無須走動即可跨地圖直接入隊；若招募失敗則自動步行近距邀請">
+        <input type="checkbox" id="ap-prefer-recruit" checked style="width:15px;height:15px;accent-color:var(--teal)"> 優先招募跨圖
+      </label>
+      <label class="gh-field" style="cursor:pointer" title="若成員暫停掛機走去找隊長，成功入隊後自動恢復原本的修改器／遊戲 AUTO">
+        <input type="checkbox" id="ap-resume-auto" checked style="width:15px;height:15px;accent-color:var(--teal)"> 入隊恢復掛機
+      </label>
+      <button class="btn pri sm" id="btn-ap-run" type="button" title="立即對已勾選帳號（或全體同服未組隊帳號）執行一次找隊長組隊">🤝 立即找隊</button>
+      <button class="btn danger sm" id="btn-ap-stop" type="button" title="關閉自動找隊並停止目前進行中的尋隊移動">⏹ 停止尋隊</button>
+      <span class="scope-pill" id="ap-status-pill">⏸ 未啟用</span>
     </div>
   </div>
 
@@ -845,6 +874,8 @@
   let groupAutoPresets = [];
   let groupAutoActive = null;
   let humanProfile = 'natural';
+  let autoPartyState = { enabled: false, leaderCharKey: 'auto', preferRecruit: true, resumeAutoAfterJoin: true, statusText: '⏸ 未啟用' };
+  let apLeaderSig = '';
   let naActiveHydrated = false;
   let naBusy = false;
   let latestSpotted = null;
@@ -1293,10 +1324,12 @@
     const stEl = document.createElement('span'); stEl.className = 'st';
     const ghTag = document.createElement('span'); ghTag.className = 'tag gh'; ghTag.style.display = 'none';
     const gfTag = document.createElement('span'); gfTag.className = 'tag gf'; gfTag.style.display = 'none';
+    const ptTag = document.createElement('span'); ptTag.className = 'tag pt'; ptTag.style.display = 'none';
+    const apTag = document.createElement('span'); apTag.className = 'tag ap'; apTag.style.display = 'none';
     const pathTag = document.createElement('span'); pathTag.className = 'tag path'; pathTag.style.display = 'none';
     const nodeTag = document.createElement('span'); nodeTag.className = 'tag node'; nodeTag.style.display = 'none';
     const locEl = document.createElement('span');
-    meta1.append(stEl, ghTag, gfTag, pathTag, nodeTag, locEl);
+    meta1.append(stEl, ptTag, apTag, ghTag, gfTag, pathTag, nodeTag, locEl);
 
     const meta2 = document.createElement('div'); meta2.className = 'meta meta-extra';
     const goldEl = document.createElement('span');
@@ -1332,7 +1365,7 @@
     el.append(r1, bars, meta1, meta2, blockerEl, acts);
     return {
       el, chkEl, srvTag, nmEl, clsEl, roleTag, hpVal, hpTrack, hpFill, mpVal, mpFill,
-      stEl, ghTag, gfTag, pathTag, nodeTag, locEl, goldEl, autoGoldEl, expEl, verEl, blockerEl,
+      stEl, ptTag, apTag, ghTag, gfTag, pathTag, nodeTag, locEl, goldEl, autoGoldEl, expEl, verEl, blockerEl,
       bGAuto, bEAuto, bPath, bSkip, bResetH, bPickPos, bDuty
     };
   }
@@ -1395,6 +1428,27 @@
       setText(rec.gfTag, '🔎 ' + (c.groupFindTarget || gfSt));
     } else {
       rec.gfTag.style.display = 'none';
+    }
+
+    const apSt = String(c.autoPartyStage || '');
+    if (apSt) {
+      rec.apTag.style.display = '';
+      setText(rec.apTag, '🤝 尋隊(' + apSt + ')');
+    } else {
+      rec.apTag.style.display = 'none';
+    }
+
+    if (c.inParty) {
+      rec.ptTag.style.display = '';
+      const cnt = Math.max(1, num(c.partyCount, 1));
+      setClass(rec.ptTag, 'tag ' + (c.partyIsLeader ? 'pt-ldr' : 'pt'));
+      setText(rec.ptTag, (c.partyIsLeader ? '👑 遊戲隊 ' : '👥 遊戲隊 ') + cnt + '/8' + (c.partyRecruitOpen ? '·招' : ''));
+    } else if (c.inWorld) {
+      rec.ptTag.style.display = '';
+      setClass(rec.ptTag, 'tag ' + (c.partyRecruitOpen ? 'pt' : 'pt-off'));
+      setText(rec.ptTag, c.partyRecruitOpen ? '📡 招募中' : '👤 未組隊');
+    } else {
+      rec.ptTag.style.display = 'none';
     }
 
     const ph = String(c.pathHuntStage || '');
@@ -1657,6 +1711,10 @@
       const hpSel = $('human-profile-sel');
       if (hpSel && document.activeElement !== hpSel && hpSel.value !== humanProfile) hpSel.value = humanProfile;
     }
+    if (snap.autoParty && typeof snap.autoParty === 'object') {
+      autoPartyState = snap.autoParty;
+    }
+    syncAutoPartyUi();
     if (snap.groupAutoActive && typeof snap.groupAutoActive === 'object') {
       groupAutoActive = snap.groupAutoActive;
       if (!naActiveHydrated && !$('na-modal')?.classList.contains('open')) {
@@ -2086,6 +2144,128 @@
       if (!tgt.ok) return;
       const p = $('human-profile-sel')?.value || humanProfile || 'natural';
       reportCtrlToast('同步組隊擬人節奏 [' + (HUMAN_PROFILE_LABELS[p] || p) + ' → ' + tgt.label + ']', await sendControl('squad-human-profile', tgt.targets, { profile: p }));
+    };
+  }
+
+  function syncAutoPartyUi() {
+    const sel = $('ap-leader-sel');
+    if (sel) {
+      const opts = [{ key: 'auto', label: '👑 自動偵測組隊隊長' }];
+      const sorted = allChars.slice().sort((a, b) => {
+        const ra = a.squadRole === 'leader' ? 0 : (a.partyIsLeader ? 1 : 2);
+        const rb = b.squadRole === 'leader' ? 0 : (b.partyIsLeader ? 1 : 2);
+        return ra - rb || String(a.server || '').localeCompare(String(b.server || '')) || String(a.charName || '').localeCompare(String(b.charName || ''), 'zh-Hant');
+      });
+      const seen = new Set(['auto']);
+      for (const c of sorted) {
+        const key = String(c.charKey || c.tabId || '').trim();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const srv = String(c.server || 's2').toUpperCase();
+        const ptStr = c.inParty ? ('隊伍 ' + Math.max(1, num(c.partyCount, 1)) + '/8') : (c.online ? '單人' : '離線');
+        const ico = c.squadRole === 'leader' ? '👑 ' : '';
+        opts.push({ key, label: '[' + srv + '] ' + ico + String(c.charName || key) + ' (' + ptStr + ')' });
+      }
+      const curKey = String(autoPartyState?.leaderCharKey || 'auto');
+      if (!seen.has(curKey)) {
+        opts.push({ key: curKey, label: '👑 ' + String(autoPartyState?.resolvedLeaderDisplay || curKey) + ' (離線)' });
+      }
+      const sig = opts.map(o => o.key + '=' + o.label).join('|');
+      if (sig !== apLeaderSig && document.activeElement !== sel) {
+        apLeaderSig = sig;
+        sel.replaceChildren();
+        for (const o of opts) {
+          const opt = document.createElement('option');
+          opt.value = o.key;
+          opt.textContent = o.label;
+          sel.appendChild(opt);
+        }
+      }
+      if (document.activeElement !== sel && sel.value !== curKey) sel.value = curKey;
+    }
+    const enEl = $('ap-enabled');
+    if (enEl && document.activeElement !== enEl) enEl.checked = !!autoPartyState?.enabled;
+    const prEl = $('ap-prefer-recruit');
+    if (prEl && document.activeElement !== prEl) prEl.checked = autoPartyState?.preferRecruit !== false;
+    const rsEl = $('ap-resume-auto');
+    if (rsEl && document.activeElement !== rsEl) rsEl.checked = autoPartyState?.resumeAutoAfterJoin !== false;
+    const pill = $('ap-status-pill');
+    if (pill) {
+      setText(pill, String(autoPartyState?.statusText || (autoPartyState?.enabled ? '🟢 監控中' : '⏸ 未啟用')));
+      setClass(pill, 'scope-pill' + (autoPartyState?.enabled ? (autoPartyState?.leaderReady ? ' targeted' : ' locked-empty') : ''));
+    }
+  }
+
+  async function postAutoParty(body) {
+    try {
+      const r = await fetch('/api/monitor/auto-party', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
+        body: JSON.stringify(body)
+      });
+      const j = await r.json();
+      if (j?.autoParty) {
+        autoPartyState = j.autoParty;
+        syncAutoPartyUi();
+      }
+      return j;
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  }
+
+  function buildAutoPartyPayload(action, targets = null) {
+    const out = {
+      action,
+      enabled: !!$('ap-enabled')?.checked,
+      leaderCharKey: $('ap-leader-sel')?.value || 'auto',
+      preferRecruit: $('ap-prefer-recruit')?.checked !== false,
+      resumeAutoAfterJoin: $('ap-resume-auto')?.checked !== false
+    };
+    if (Array.isArray(targets) && targets.length) out.targets = targets;
+    return out;
+  }
+
+  if ($('ap-leader-sel')) {
+    $('ap-leader-sel').onchange = async () => {
+      const j = await postAutoParty(buildAutoPartyPayload('save'));
+      if (j?.ok) showToast('👑 已設定自動組隊隊長：' + ($('ap-leader-sel').selectedOptions?.[0]?.textContent || '自動偵測'));
+      else showToast('⚠ 設定自動組隊隊長失敗：' + (j?.error || '中樞無回應'), 'err');
+    };
+  }
+  if ($('ap-enabled')) {
+    $('ap-enabled').onchange = async () => {
+      const on = !!$('ap-enabled').checked;
+      const j = await postAutoParty(buildAutoPartyPayload('save'));
+      if (j?.ok) showToast(on ? ('🤝 已開啟「沒組隊自動找隊長」：' + (autoPartyState?.statusText || '')) : '⏸ 已關閉自動找隊長組隊');
+      else showToast('⚠ 切換自動找隊開關失敗：' + (j?.error || '中樞無回應'), 'err');
+    };
+  }
+  for (const optId of ['ap-prefer-recruit', 'ap-resume-auto']) {
+    if ($(optId)) {
+      $(optId).onchange = async () => {
+        const j = await postAutoParty(buildAutoPartyPayload('save'));
+        if (j?.ok) showToast('⚙ 已更新自動組隊選項');
+      };
+    }
+  }
+  if ($('btn-ap-run')) {
+    $('btn-ap-run').onclick = async () => {
+      const checked = getCheckedLiveChars();
+      if (onlyCheckedMode && checked.length === 0) {
+        return showToast('🔒 已開啟「僅對勾選做動」，請先勾選至少 1 個帳號（或取消此鎖定）', 'warn', 4200);
+      }
+      const targets = checked.length > 0 ? checked.map(c => c.tabId) : null;
+      const j = await postAutoParty(buildAutoPartyPayload('run-now', targets));
+      if (!j?.ok) return showToast('⚠ 立即找隊長組隊失敗：' + (j?.error || '中樞無回應'), 'err');
+      showToast('🤝 ' + (j?.run?.msg || autoPartyState?.statusText || '已觸發立即找隊長組隊'), j?.run?.ok === false ? 'warn' : 'ok', 4200);
+    };
+  }
+  if ($('btn-ap-stop')) {
+    $('btn-ap-stop').onclick = async () => {
+      const j = await postAutoParty({ action: 'stop', disableAuto: true });
+      if (j?.ok) showToast('⏹ ' + (j.msg || '已停止自動找隊'));
+      else showToast('⚠ 停止自動找隊失敗：' + (j?.error || '中樞無回應'), 'err');
     };
   }
   $('btn-acct-close-x').onclick = closeAcctModal;

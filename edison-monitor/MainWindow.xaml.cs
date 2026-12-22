@@ -43,6 +43,9 @@ public partial class MainWindow : Window
     private Dictionary<string, object?>? _savedGroupNativeAutoPatch;
     private string _humanProfile = "natural";
     private bool _syncingHumanCombo;
+    private MonitorAutoPartyState _autoParty = new();
+    private bool _syncingAutoPartyUi;
+    private string _apLeaderSig = "";
     private FindSpottedEvent? _latestFindSpotted;
     private long _lastFindSpottedAtShown;
     private int _findSightingCount;
@@ -475,6 +478,11 @@ public partial class MainWindow : Window
             _humanProfile = snap.HumanProfile.Profile;
             SyncHumanProfileComboUi(_humanProfile);
         }
+        if (snap.AutoParty != null)
+        {
+            _autoParty = snap.AutoParty;
+        }
+        SyncAutoPartyUi();
         if (_savedGroupNativeAutoPatch == null && snap.GroupAutoActive.HasValue && snap.GroupAutoActive.Value.ValueKind == JsonValueKind.Object)
         {
             try
@@ -2265,6 +2273,188 @@ public partial class MainWindow : Window
         var lbl = p switch { "fast" => "⚡緊急快速", "stealth" => "🥷深度防偵測", "off" => "🔓關閉錯峰", _ => "🧑標準擬人" };
         await RunBulkActionAsync("squad-human-profile", $"同步組隊擬人節奏 [{lbl}]", new { profile = p });
     }, "同步組隊擬人");
+
+    private void SyncAutoPartyUi()
+    {
+        if (ApLeaderCombo == null || ApEnabledToggle == null) return;
+        _syncingAutoPartyUi = true;
+        try
+        {
+            var opts = new List<AutoPartyLeaderOption>
+            {
+                new() { Key = "auto", Display = "👑 自動偵測組隊隊長" }
+            };
+            var sorted = _latestChars
+                .OrderBy(c => c.SquadRole == "leader" ? 0 : (c.PartyIsLeader ? 1 : 2))
+                .ThenBy(c => c.Server, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(c => c.CharName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var seen = new HashSet<string>(StringComparer.Ordinal) { "auto" };
+            foreach (var c in sorted)
+            {
+                var key = string.IsNullOrWhiteSpace(c.CharKey) ? c.TabId : c.CharKey;
+                if (string.IsNullOrWhiteSpace(key) || !seen.Add(key)) continue;
+                var srv = string.IsNullOrWhiteSpace(c.Server) ? "S2" : c.Server.ToUpperInvariant();
+                var ptStr = c.InParty ? $"隊伍 {Math.Max(1, c.PartyCount)}/8" : (c.Online ? "單人" : "離線");
+                var roleIco = c.SquadRole == "leader" ? "👑 " : "";
+                opts.Add(new AutoPartyLeaderOption { Key = key, Display = $"[{srv}] {roleIco}{c.CharName} ({ptStr})" });
+            }
+            var curKey = string.IsNullOrWhiteSpace(_autoParty.LeaderCharKey) ? "auto" : _autoParty.LeaderCharKey;
+            if (!seen.Contains(curKey))
+            {
+                var fallbackName = !string.IsNullOrWhiteSpace(_autoParty.ResolvedLeaderDisplay) ? _autoParty.ResolvedLeaderDisplay : curKey;
+                opts.Add(new AutoPartyLeaderOption { Key = curKey, Display = $"👑 {fallbackName} (離線)" });
+            }
+            var sig = string.Join("|", opts.Select(o => o.Key + "=" + o.Display));
+            if (sig != _apLeaderSig)
+            {
+                _apLeaderSig = sig;
+                ApLeaderCombo.ItemsSource = opts;
+            }
+            var match = opts.FirstOrDefault(o => string.Equals(o.Key, curKey, StringComparison.Ordinal)) ?? opts[0];
+            if (!Equals(ApLeaderCombo.SelectedItem, match)) ApLeaderCombo.SelectedItem = match;
+
+            if (ApEnabledToggle.IsChecked != _autoParty.Enabled) ApEnabledToggle.IsChecked = _autoParty.Enabled;
+            ApEnabledToggle.Content = _autoParty.Enabled ? "🟢 自動找隊長組隊：開" : "🤝 沒組隊自動找隊長";
+            if (ApPreferRecruitCheck != null && ApPreferRecruitCheck.IsChecked != _autoParty.PreferRecruit)
+                ApPreferRecruitCheck.IsChecked = _autoParty.PreferRecruit;
+            if (ApResumeAutoCheck != null && ApResumeAutoCheck.IsChecked != _autoParty.ResumeAutoAfterJoin)
+                ApResumeAutoCheck.IsChecked = _autoParty.ResumeAutoAfterJoin;
+
+            if (ApStatusText != null)
+            {
+                var stTxt = string.IsNullOrWhiteSpace(_autoParty.StatusText) ? (_autoParty.Enabled ? "🟢 監控中" : "⏸ 未啟用") : _autoParty.StatusText;
+                ApStatusText.Text = stTxt;
+                if (ApStatusBadge != null)
+                {
+                    if (_autoParty.Enabled && _autoParty.LeaderReady)
+                    {
+                        ApStatusBadge.Background = Fmt.BrushOf("#113128");
+                        ApStatusBadge.BorderBrush = Fmt.BrushOf("#34D399");
+                        ApStatusText.Foreground = Fmt.BrushOf("#A7F3D0");
+                    }
+                    else if (_autoParty.Enabled)
+                    {
+                        ApStatusBadge.Background = Fmt.BrushOf("#32230E");
+                        ApStatusBadge.BorderBrush = Fmt.BrushOf("#F59E0B");
+                        ApStatusText.Foreground = Fmt.BrushOf("#FDE68A");
+                    }
+                    else
+                    {
+                        ApStatusBadge.Background = Fmt.BrushOf("#152236");
+                        ApStatusBadge.BorderBrush = Fmt.BrushOf("#2D4A75");
+                        ApStatusText.Foreground = Fmt.BrushOf("#94A9C7");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _syncingAutoPartyUi = false;
+        }
+    }
+
+    private async Task<JsonDocument?> PostAutoPartyAsync(object payload)
+    {
+        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+        if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return null; }
+        var url = $"http://127.0.0.1:{_port}/api/monitor/auto-party?tk={Uri.EscapeDataString(_token)}";
+        var json = JsonSerializer.Serialize(payload);
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        using var resp = await _http.PostAsync(url, content, _cts.Token);
+        var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
+        var doc = JsonDocument.Parse(txt);
+        if (doc.RootElement.TryGetProperty("autoParty", out var apEl) && apEl.ValueKind == JsonValueKind.Object)
+        {
+            var parsed = JsonSerializer.Deserialize<MonitorAutoPartyState>(apEl.GetRawText(), JsonOpts);
+            if (parsed != null)
+            {
+                _autoParty = parsed;
+                SyncAutoPartyUi();
+            }
+        }
+        return doc;
+    }
+
+    private object BuildAutoPartySavePayload(string action, List<string>? targets = null)
+    {
+        var leaderKey = (ApLeaderCombo?.SelectedItem as AutoPartyLeaderOption)?.Key ?? _autoParty.LeaderCharKey ?? "auto";
+        var enabled = ApEnabledToggle?.IsChecked == true;
+        var preferRecruit = ApPreferRecruitCheck?.IsChecked != false;
+        var resumeAuto = ApResumeAutoCheck?.IsChecked != false;
+        if (targets != null && targets.Count > 0)
+            return new { action, enabled, leaderCharKey = leaderKey, preferRecruit, resumeAutoAfterJoin = resumeAuto, targets };
+        return new { action, enabled, leaderCharKey = leaderKey, preferRecruit, resumeAutoAfterJoin = resumeAuto };
+    }
+
+    private async void ApLeaderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingAutoPartyUi || !IsLoaded) return;
+        await SafeUiAsync(async () =>
+        {
+            using var doc = await PostAutoPartyAsync(BuildAutoPartySavePayload("save"));
+            if (doc != null && doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+            {
+                var lbl = (ApLeaderCombo?.SelectedItem as AutoPartyLeaderOption)?.Display ?? "自動偵測";
+                ShowToast($"👑 已設定自動組隊隊長：{lbl}", 3.5);
+            }
+        }, "設定自動組隊隊長");
+    }
+
+    private async void ApEnabledToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingAutoPartyUi || !IsLoaded) return;
+        await SafeUiAsync(async () =>
+        {
+            var on = ApEnabledToggle?.IsChecked == true;
+            using var doc = await PostAutoPartyAsync(BuildAutoPartySavePayload("save"));
+            if (doc != null && doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+                ShowToast(on ? $"🤝 已開啟「沒組隊自動找隊長」：{_autoParty.StatusText}" : "⏸ 已關閉自動找隊長組隊", 4.2);
+            else
+                ShowToast("⚠ 更新自動找隊開關失敗", 4);
+        }, "切換自動組隊開關");
+    }
+
+    private async void ApOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingAutoPartyUi || !IsLoaded) return;
+        await SafeUiAsync(async () =>
+        {
+            using var doc = await PostAutoPartyAsync(BuildAutoPartySavePayload("save"));
+            if (doc != null && doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+                ShowToast("⚙ 已儲存自動組隊選項", 2.5);
+        }, "更新自動組隊選項");
+    }
+
+    private async void ApRunNowBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        List<string>? targetIds = null;
+        var checkedChars = GetCheckedLiveChars();
+        if (OnlyCheckedToggle?.IsChecked == true && checkedChars.Count == 0)
+        {
+            ShowToast("🔒 已開啟「僅對勾選做動」，請先勾選至少 1 個帳號（或取消此鎖定）", 4.5);
+            return;
+        }
+        if (checkedChars.Count > 0)
+        {
+            targetIds = checkedChars.Select(c => c.TabId).Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+        }
+        using var doc = await PostAutoPartyAsync(BuildAutoPartySavePayload("run-now", targetIds));
+        if (doc == null) return;
+        var msg = "";
+        if (doc.RootElement.TryGetProperty("run", out var runEl) && runEl.ValueKind == JsonValueKind.Object && runEl.TryGetProperty("msg", out var mEl))
+            msg = mEl.GetString() ?? "";
+        ShowToast(string.IsNullOrWhiteSpace(msg) ? $"🤝 已觸發立即找隊長組隊（{_autoParty.StatusText}）" : $"🤝 {msg}", 4.5);
+    }, "立即找隊長組隊");
+
+    private async void ApStopBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        using var doc = await PostAutoPartyAsync(new { action = "stop", disableAuto = true });
+        if (doc != null && doc.RootElement.TryGetProperty("msg", out var mEl))
+            ShowToast($"⏹ {mEl.GetString()}", 4);
+        else
+            ShowToast("⏹ 已停止所有自動找隊任務", 3.5);
+    }, "停止自動找隊");
 
     private async Task<string?> FetchDebugBundleJsonAsync()
     {

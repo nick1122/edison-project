@@ -145,6 +145,33 @@ public sealed class MonitorHumanProfileState
     [JsonPropertyName("updatedAt")] public long UpdatedAt { get; set; }
 }
 
+public sealed class MonitorAutoPartyState
+{
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; }
+    [JsonPropertyName("leaderCharKey")] public string LeaderCharKey { get; set; } = "auto";
+    [JsonPropertyName("resolvedLeaderKey")] public string ResolvedLeaderKey { get; set; } = "";
+    [JsonPropertyName("resolvedLeaderName")] public string ResolvedLeaderName { get; set; } = "";
+    [JsonPropertyName("resolvedLeaderDisplay")] public string ResolvedLeaderDisplay { get; set; } = "";
+    [JsonPropertyName("resolvedLeaderServer")] public string ResolvedLeaderServer { get; set; } = "";
+    [JsonPropertyName("leaderReady")] public bool LeaderReady { get; set; }
+    [JsonPropertyName("leaderPartyCount")] public int LeaderPartyCount { get; set; }
+    [JsonPropertyName("leaderRecruitOpen")] public bool LeaderRecruitOpen { get; set; }
+    [JsonPropertyName("preferRecruit")] public bool PreferRecruit { get; set; } = true;
+    [JsonPropertyName("resumeAutoAfterJoin")] public bool ResumeAutoAfterJoin { get; set; } = true;
+    [JsonPropertyName("needJoinCount")] public int NeedJoinCount { get; set; }
+    [JsonPropertyName("seekingCount")] public int SeekingCount { get; set; }
+    [JsonPropertyName("statusText")] public string StatusText { get; set; } = "";
+    [JsonPropertyName("lastNote")] public string LastNote { get; set; } = "";
+    [JsonPropertyName("updatedAt")] public long UpdatedAt { get; set; }
+}
+
+public sealed class AutoPartyLeaderOption
+{
+    public string Key { get; init; } = "auto";
+    public string Display { get; init; } = "";
+    public override string ToString() => Display;
+}
+
 public sealed class MonitorSnapshot
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
@@ -162,6 +189,7 @@ public sealed class MonitorSnapshot
     [JsonPropertyName("findSightings")] public List<FindSpottedEvent>? FindSightings { get; set; }
     [JsonPropertyName("accountFilter")] public AccountFilterConfig? AccountFilter { get; set; }
     [JsonPropertyName("humanProfile")] public MonitorHumanProfileState? HumanProfile { get; set; }
+    [JsonPropertyName("autoParty")] public MonitorAutoPartyState? AutoParty { get; set; }
 }
 
 public sealed class MonitorSummary
@@ -328,6 +356,14 @@ public sealed class CharacterTelemetry
     [JsonPropertyName("groupHuntTarget")] public string GroupHuntTarget { get; set; } = "";
     [JsonPropertyName("groupFindStage")] public string GroupFindStage { get; set; } = "";
     [JsonPropertyName("groupFindTarget")] public string GroupFindTarget { get; set; } = "";
+    [JsonPropertyName("inParty")] public bool InParty { get; set; }
+    [JsonPropertyName("partyIsLeader")] public bool PartyIsLeader { get; set; }
+    [JsonPropertyName("partyLeaderId")] public long PartyLeaderId { get; set; }
+    [JsonPropertyName("partyLeaderName")] public string PartyLeaderName { get; set; } = "";
+    [JsonPropertyName("partyCount")] public int PartyCount { get; set; }
+    [JsonPropertyName("partyRecruitOpen")] public bool PartyRecruitOpen { get; set; }
+    [JsonPropertyName("autoPartyStage")] public string AutoPartyStage { get; set; } = "";
+    [JsonPropertyName("autoPartyStatus")] public string AutoPartyStatus { get; set; } = "";
     [JsonPropertyName("nativeAuto")] public JsonElement? NativeAuto { get; set; }
     [JsonPropertyName("squadHumanProfile")] public string SquadHumanProfile { get; set; } = "";
     [JsonPropertyName("remoteNodeId")] public string RemoteNodeId { get; set; } = "";
@@ -570,6 +606,8 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
     public string SquadPendingText { get; private set; } = "—";
     public string SquadBlockerText { get; private set; } = "";
     public SolidColorBrush SquadBlockerBrush { get; private set; } = CMuted;
+    public string PartyBadgeText { get; private set; } = "";
+    public SolidColorBrush PartyBadgeBrush { get; private set; } = CMuted;
 
     public string AutoBadge { get; private set; } = "⏸ 未啟動";
     public SolidColorBrush AutoBrush { get; private set; } = CMuted;
@@ -712,6 +750,30 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             : (SquadBlockerText.StartsWith("⚠") ? COrange
             : (SquadBlockerText.StartsWith("👑") ? CGold : CGreen));
 
+        if (!string.IsNullOrEmpty(t.AutoPartyStage))
+        {
+            PartyBadgeText = $"🤝 尋隊中 ({t.AutoPartyStage})";
+            PartyBadgeBrush = CGold;
+        }
+        else if (t.InParty)
+        {
+            var cnt = Math.Max(1, t.PartyCount);
+            PartyBadgeText = t.PartyIsLeader
+                ? $"👑 遊戲隊長 ({cnt}/8)" + (t.PartyRecruitOpen ? "·招募" : "")
+                : $"👥 遊戲隊伍 ({cnt}/8)";
+            PartyBadgeBrush = t.PartyIsLeader ? CGold : CGreen;
+        }
+        else if (t.InWorld)
+        {
+            PartyBadgeText = t.PartyRecruitOpen ? "📡 單人招募中" : "👤 未組隊";
+            PartyBadgeBrush = t.PartyRecruitOpen ? CTeal : CMuted;
+        }
+        else
+        {
+            PartyBadgeText = "";
+            PartyBadgeBrush = CMuted;
+        }
+
         if (t.GameAutoOn)
         {
             AutoBadge = IsPathHuntActive ? "🤖 遊戲 AUTO · 🗺路徑" : "🤖 遊戲 AUTO";
@@ -743,6 +805,12 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             AutoBadge = "🔎 全隊尋人中";
             AutoBrush = COrange;
             AutoDetailText = !string.IsNullOrWhiteSpace(t.GroupFindTarget) ? $"尋找：{t.GroupFindTarget}" : "正在前往指定座標尋人…";
+        }
+        else if (!string.IsNullOrEmpty(t.AutoPartyStage))
+        {
+            AutoBadge = "🤝 自動找隊長組隊";
+            AutoBrush = CGold;
+            AutoDetailText = !string.IsNullOrWhiteSpace(t.AutoPartyStatus) ? t.AutoPartyStatus : $"尋隊階段：{t.AutoPartyStage}";
         }
         else
         {

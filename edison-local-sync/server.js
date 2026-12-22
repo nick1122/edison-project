@@ -672,7 +672,7 @@ function startServer(opts = {}) {
   const MONITOR_STALE_MS = 18000;
   const MONITOR_EXPIRE_MS = 180000; // keep frozen/stale tabs visible 3m for 60s auto-rescue; closed tabs vanish instantly via telemetry-bye
   const MONITOR_CMD_TTL_MS = 25000;
-  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'native-auto-settings']);
+  const MONITOR_VALID_ACTIONS = new Set(['reload', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'native-auto-settings', 'auto-party-join', 'auto-party-leader', 'auto-party-stop']);
   const MONITOR_HUMAN_PROFILES = {
     fast: { id: 'fast', label: '⚡ 緊急快速', mult: 0.55, lo: 95, hi: 250, emergLo: 55, emergHi: 150, pauseProb: 0.06, capMs: 6500 },
     natural: { id: 'natural', label: '🧑 標準擬人', mult: 1.00, lo: 200, hi: 540, emergLo: 95, emergHi: 245, pauseProb: 0.18, capMs: 14000 },
@@ -696,6 +696,44 @@ function startServer(opts = {}) {
       return true;
     } catch (_) { return false; }
   };
+  const monitorAutoPartyFile = path.join(paths.dataDir, 'monitor-auto-party.json');
+  const loadMonitorAutoParty = () => {
+    try {
+      if (!fs.existsSync(monitorAutoPartyFile)) return { enabled: false, leaderCharKey: 'auto', preferRecruit: true, resumeAutoAfterJoin: true, updatedAt: 0 };
+      const raw = JSON.parse(fs.readFileSync(monitorAutoPartyFile, 'utf8'));
+      return {
+        enabled: !!raw?.enabled,
+        leaderCharKey: String(raw?.leaderCharKey || 'auto').trim().slice(0, 128) || 'auto',
+        preferRecruit: raw?.preferRecruit !== false,
+        resumeAutoAfterJoin: raw?.resumeAutoAfterJoin !== false,
+        updatedAt: Number(raw?.updatedAt) || 0
+      };
+    } catch (_) {
+      return { enabled: false, leaderCharKey: 'auto', preferRecruit: true, resumeAutoAfterJoin: true, updatedAt: 0 };
+    }
+  };
+  let monitorAutoParty = loadMonitorAutoParty();
+  const saveMonitorAutoParty = () => {
+    try {
+      ensureDirs(paths);
+      atomicWriteFile(monitorAutoPartyFile, JSON.stringify({
+        version: 1,
+        enabled: !!monitorAutoParty.enabled,
+        leaderCharKey: monitorAutoParty.leaderCharKey || 'auto',
+        preferRecruit: monitorAutoParty.preferRecruit !== false,
+        resumeAutoAfterJoin: monitorAutoParty.resumeAutoAfterJoin !== false,
+        updatedAt: monitorAutoParty.updatedAt || Date.now()
+      }, null, 2) + '\n');
+      return true;
+    } catch (_) { return false; }
+  };
+  const autoPartyMemberLastAt = new Map();
+  const autoPartyLeaderInviteAt = new Map();
+  let autoPartyLeaderRecruitAt = 0;
+  let autoPartyLastRunAt = 0;
+  let autoPartyRunning = false;
+  let autoPartyLastNote = '';
+  const stripRemoteCharTag = (name) => String(name || '').replace(/^\[☁[^\]]+\]\s*/, '').trim();
   const monitorTabPersonas = new Map();
   const monitorTabBusyUntil = new Map();
   const getMonitorTabPersona = (tabId, now) => {
@@ -724,7 +762,7 @@ function startServer(opts = {}) {
     if (Math.random() < pauseProb) step += Math.round(Math.max(40, hi - lo) * (0.30 + Math.random() * 0.46));
     return Math.max(lo, step);
   };
-  const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'native-auto-settings']);
+  const STAGGER_GAME_ACTS = new Set(['game-auto', 'edison-auto', 'town-recall', 'squad-duty', 'squad-heal', 'squad-stop-all', 'squad-leader-cmd', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'native-auto-settings', 'auto-party-join', 'auto-party-leader', 'auto-party-stop']);
   const EMERG_STAGGER_ACTS = new Set(['town-recall', 'squad-stop-all', 'group-find-converge']);
   const resolveHumanProfileCfg = (reqBody) => {
     const reqP = String(reqBody?._humanProfile || reqBody?.humanProfile || '').trim();
@@ -1075,7 +1113,7 @@ function startServer(opts = {}) {
         if (!wsSendText(mc.socket, payload)) monitorWsClients.delete(mc);
       }
     }
-    if (msg.action === 'game-auto' || msg.action === 'edison-auto' || msg.action === 'town-recall' || msg.action === 'group-hunt' || msg.action === 'group-hunt-stop' || msg.action === 'group-find' || msg.action === 'group-find-stop' || msg.action === 'group-find-converge' || msg.action === 'native-auto-settings' || msg.action === 'squad-human-profile') {
+    if (msg.action === 'game-auto' || msg.action === 'edison-auto' || msg.action === 'town-recall' || msg.action === 'group-hunt' || msg.action === 'group-hunt-stop' || msg.action === 'group-find' || msg.action === 'group-find-stop' || msg.action === 'group-find-converge' || msg.action === 'native-auto-settings' || msg.action === 'squad-human-profile' || msg.action === 'auto-party-join' || msg.action === 'auto-party-leader' || msg.action === 'auto-party-stop') {
       scheduleMonitorBroadcast(true);
     }
   };
@@ -1761,6 +1799,14 @@ function startServer(opts = {}) {
           pkReason: '',
           tripStage: '',
           deathReturnStage: '',
+          inParty: false,
+          partyIsLeader: false,
+          partyLeaderId: 0,
+          partyLeaderName: '',
+          partyCount: 0,
+          partyRecruitOpen: false,
+          autoPartyStage: '',
+          autoPartyStatus: '',
           stateSummary: m.dead ? '💀 角色死亡' : (m.pkEnabled ? ('⚔ PK中' + (m.pkTargetName ? (' · ' + m.pkTargetName) : '')) : (m.gameAutoOn ? '🤖 遊戲AUTO' : (m.autoOn ? '⚙ 修改器AUTO' : '🛡 待命中'))),
           tabTitle: '',
           controlCapable: false,
@@ -1972,8 +2018,229 @@ function startServer(opts = {}) {
         profile: monitorHumanProfileState.profile,
         label: (MONITOR_HUMAN_PROFILES[monitorHumanProfileState.profile] || MONITOR_HUMAN_PROFILES.natural).label,
         updatedAt: monitorHumanProfileState.updatedAt || 0
-      }
+      },
+      autoParty: buildAutoPartyView(characters)
     };
+  };
+
+  const resolveAutoPartyContext = (allChars) => {
+    const list = Array.isArray(allChars) ? allChars : [];
+    const visSet = monitorAccountFilter.enabled ? new Set((monitorAccountFilter.keys || []).map(x => String(x || '').trim()).filter(Boolean)) : null;
+    const visible = visSet ? list.filter(c => visSet.has(String(c?.charKey || c?.tabId || '').trim())) : list;
+    const wantKey = String(monitorAutoParty.leaderCharKey || 'auto').trim();
+    let leader = null;
+    if (wantKey && wantKey !== 'auto') {
+      leader = visible.find(c => c && (c.charKey === wantKey || c.tabId === wantKey))
+        || list.find(c => c && (c.charKey === wantKey || c.tabId === wantKey))
+        || null;
+    } else {
+      leader = visible.find(c => c && c.online && c.inWorld && !c.dead && c.squadRole === 'leader')
+        || visible.find(c => c && c.online && c.inWorld && !c.dead && c.partyIsLeader)
+        || visible.find(c => c && c.squadRole === 'leader')
+        || null;
+    }
+    const leaderReady = !!(leader && leader.online && leader.inWorld && !leader.stale && !leader.dead && !leader.reconnecting && !leader.pkEnabled && leader.controlCapable && !leader.basicOnly);
+    const leaderSrv = leader ? String(leader.server || 's2') : '';
+    const leaderPartyCount = leader ? (leader.inParty ? Math.max(1, Math.min(8, Number(leader.partyCount) || 1)) : 1) : 0;
+    const sameSrvMembers = leader
+      ? visible.filter(c => c && c.tabId !== leader.tabId && c.charKey !== leader.charKey && String(c.server || 's2') === leaderSrv)
+      : [];
+    const needJoin = sameSrvMembers.filter(c => c.online && c.inWorld && !c.stale && !c.dead && !c.reconnecting && !c.pkEnabled && c.controlCapable && !c.basicOnly && !c.inParty && !c.tripStage && !c.deathReturnStage);
+    const seeking = sameSrvMembers.filter(c => !!c.autoPartyStage);
+    const inPartyCount = sameSrvMembers.filter(c => c.inParty).length + (leader && leader.inParty ? 1 : 0);
+    return { visible, leader, leaderReady, leaderSrv, leaderPartyCount, sameSrvMembers, needJoin, seeking, inPartyCount };
+  };
+
+  const buildAutoPartyView = (allChars) => {
+    const ctx = resolveAutoPartyContext(allChars);
+    const lName = ctx.leader ? stripRemoteCharTag(ctx.leader.charName) : '';
+    let statusText = '';
+    if (!ctx.leader) {
+      statusText = monitorAutoParty.enabled ? '⚠ 等待選擇／偵測組隊隊長' : '未選擇隊長';
+    } else if (!ctx.leaderReady) {
+      statusText = '⚠ 隊長「' + lName + '」目前離線／未就緒';
+    } else if (ctx.leaderPartyCount >= 8) {
+      statusText = '👑 隊長「' + lName + '」隊伍已滿 (8/8)';
+    } else if (!monitorAutoParty.enabled) {
+      statusText = '⏸ 未啟用 · 隊長「' + lName + '」(' + ctx.leaderPartyCount + '/8)' + (ctx.needJoin.length > 0 ? (' · ' + ctx.needJoin.length + '隻未組隊') : ' · 全員已組');
+    } else if (ctx.seeking.length > 0) {
+      statusText = '🤝 尋隊中 ' + ctx.seeking.length + ' 隻 → 👑 ' + lName + ' (' + ctx.leaderPartyCount + '/8)';
+    } else if (ctx.needJoin.length > 0) {
+      statusText = '🔍 偵測 ' + ctx.needJoin.length + ' 隻未組隊 → 👑 ' + lName + ' (' + ctx.leaderPartyCount + '/8)';
+    } else {
+      statusText = '✅ 全員已組隊 · 👑 ' + lName + ' (' + ctx.leaderPartyCount + '/8)';
+    }
+    return {
+      enabled: !!monitorAutoParty.enabled,
+      leaderCharKey: monitorAutoParty.leaderCharKey || 'auto',
+      resolvedLeaderKey: ctx.leader ? String(ctx.leader.charKey || ctx.leader.tabId || '') : '',
+      resolvedLeaderName: lName,
+      resolvedLeaderDisplay: ctx.leader ? String(ctx.leader.charName || lName) : '',
+      resolvedLeaderServer: ctx.leaderSrv,
+      leaderReady: ctx.leaderReady,
+      leaderPartyCount: ctx.leaderPartyCount,
+      leaderRecruitOpen: !!(ctx.leader && ctx.leader.partyRecruitOpen),
+      preferRecruit: monitorAutoParty.preferRecruit !== false,
+      resumeAutoAfterJoin: monitorAutoParty.resumeAutoAfterJoin !== false,
+      needJoinCount: ctx.needJoin.length,
+      seekingCount: ctx.seeking.length,
+      statusText,
+      lastNote: autoPartyLastNote,
+      updatedAt: monitorAutoParty.updatedAt || 0
+    };
+  };
+
+  const runAutoPartyCoordinator = async (opts = {}) => {
+    const forceNow = !!opts?.forceNow;
+    const memberKeys = Array.isArray(opts?.memberKeys) && opts.memberKeys.length ? new Set(opts.memberKeys.map(x => String(x || '').trim()).filter(Boolean)) : null;
+    if (autoPartyRunning && !forceNow) return { ok: true, busy: true };
+    autoPartyRunning = true;
+    const now = Date.now();
+    autoPartyLastRunAt = now;
+    try {
+      const snap = buildMonitorSnapshot(now);
+      const ctx = resolveAutoPartyContext(snap.characters || []);
+      if (!ctx.leader) {
+        autoPartyLastNote = '尚未指定或偵測到可用隊長';
+        return { ok: false, error: 'NO_LEADER', msg: autoPartyLastNote, autoParty: buildAutoPartyView(snap.characters || []) };
+      }
+      if (!ctx.leaderReady) {
+        autoPartyLastNote = '隊長「' + stripRemoteCharTag(ctx.leader.charName) + '」目前離線、死亡、PK中或未就緒';
+        return { ok: false, error: 'LEADER_NOT_READY', msg: autoPartyLastNote, autoParty: buildAutoPartyView(snap.characters || []) };
+      }
+      const rawLeaderName = stripRemoteCharTag(ctx.leader.charName);
+      const leaderCharId = Math.round(Number(ctx.leader.charId) || 0);
+      const slotsLeft = Math.max(0, 8 - ctx.leaderPartyCount);
+      if (slotsLeft <= 0) {
+        autoPartyLastNote = '隊長「' + rawLeaderName + '」隊伍已滿 (8/8)';
+        return { ok: true, full: true, dispatchedJoin: 0, dispatchedInvite: 0, msg: autoPartyLastNote, autoParty: buildAutoPartyView(snap.characters || []) };
+      }
+      let candidates = ctx.needJoin;
+      if (memberKeys) {
+        candidates = candidates.filter(c => memberKeys.has(String(c.tabId || '')) || memberKeys.has(String(c.charKey || '')));
+      }
+      if (!candidates.length) {
+        autoPartyLastNote = '同服目標帳號皆已在隊伍中（或暫時不可尋隊）';
+        return { ok: true, dispatchedJoin: 0, dispatchedInvite: 0, msg: autoPartyLastNote, autoParty: buildAutoPartyView(snap.characters || []) };
+      }
+      const selected = candidates.slice(0, slotsLeft);
+      const preferRecruit = monitorAutoParty.preferRecruit !== false;
+      const resumeAutoAfterJoin = monitorAutoParty.resumeAutoAfterJoin !== false;
+      let enabledRecruit = false;
+      if (preferRecruit && !ctx.leader.partyRecruitOpen && (forceNow || (now - autoPartyLeaderRecruitAt) >= 8000)) {
+        autoPartyLeaderRecruitAt = now;
+        try {
+          const rr = await dispatchMonitorControl({
+            action: 'auto-party-leader',
+            targets: [ctx.leader.tabId],
+            payload: { action: 'enable-recruit' },
+            skipPk: true,
+            humanStagger: false
+          });
+          if (rr?.ok && rr.dispatchedCount > 0) enabledRecruit = true;
+        } catch (_) {}
+      }
+      const joinTargets = [];
+      const adjacentMembers = [];
+      for (const c of selected) {
+        const sameMap = (c.mapId != null && ctx.leader.mapId != null && Number(c.mapId) === Number(ctx.leader.mapId));
+        const dist = (sameMap && c.x != null && c.y != null && ctx.leader.x != null && ctx.leader.y != null)
+          ? Math.max(Math.abs(Number(c.x) - Number(ctx.leader.x)), Math.abs(Number(c.y) - Number(ctx.leader.y)))
+          : Infinity;
+        if (sameMap && dist <= 6 && Number(c.charId) > 0) {
+          const lastInv = autoPartyLeaderInviteAt.get(c.tabId) || 0;
+          if (forceNow || (now - lastInv) >= 6000) {
+            adjacentMembers.push(c);
+          }
+          continue;
+        }
+        const lastMem = autoPartyMemberLastAt.get(c.tabId) || 0;
+        const activelyMoving = !!c.autoPartyStage && ['warp', 'toi-warp', 'toi-climb', 'walk', 'recruit-ask', 'recruit-wait'].includes(c.autoPartyStage);
+        if (!forceNow && activelyMoving && (now - lastMem) < 12000) continue;
+        if (!forceNow && (now - lastMem) < 10000) continue;
+        // If we just asked leader to open recruit for the first time on a background tick, wait 1 tick unless forced
+        if (enabledRecruit && !forceNow && !ctx.leader.partyRecruitOpen) continue;
+        joinTargets.push(c.tabId);
+        autoPartyMemberLastAt.set(c.tabId, now);
+      }
+
+      let dispatchedInvite = 0;
+      if (adjacentMembers.length) {
+        const armIds = adjacentMembers.map(c => c.tabId);
+        try {
+          await dispatchMonitorControl({
+            action: 'auto-party-join',
+            targets: armIds,
+            payload: { armOnly: true, leaderCharId, leaderName: rawLeaderName },
+            skipPk: true,
+            humanStagger: false
+          });
+        } catch (_) {}
+        for (const c of adjacentMembers) {
+          autoPartyLeaderInviteAt.set(c.tabId, now);
+          try {
+            const ir = await dispatchMonitorControl({
+              action: 'auto-party-leader',
+              targets: [ctx.leader.tabId],
+              payload: { action: 'invite', targetCharId: Number(c.charId), targetName: stripRemoteCharTag(c.charName) },
+              skipPk: true,
+              humanStagger: false
+            });
+            if (ir?.ok && ir.dispatchedCount > 0) dispatchedInvite++;
+          } catch (_) {}
+        }
+      }
+
+      let dispatchedJoin = 0;
+      if (joinTargets.length) {
+        const jr = await dispatchMonitorControl({
+          action: 'auto-party-join',
+          targets: joinTargets,
+          payload: {
+            leaderCharKey: ctx.leader.charKey,
+            leaderTabId: ctx.leader.tabId,
+            leaderCharId,
+            leaderName: rawLeaderName,
+            leaderMapId: ctx.leader.mapId,
+            leaderX: ctx.leader.x,
+            leaderY: ctx.leader.y,
+            leaderRecruitOpen: !!(ctx.leader.partyRecruitOpen || enabledRecruit),
+            preferRecruit,
+            resumeAutoAfterJoin
+          },
+          skipPk: true,
+          humanStagger: true
+        });
+        if (jr?.ok) dispatchedJoin = Number(jr.dispatchedCount) || 0;
+      }
+
+      // Prune stale cooldown entries
+      if (autoPartyMemberLastAt.size > 200) {
+        for (const [k, ts] of autoPartyMemberLastAt) if (now - ts > 120000) autoPartyMemberLastAt.delete(k);
+      }
+      if (autoPartyLeaderInviteAt.size > 200) {
+        for (const [k, ts] of autoPartyLeaderInviteAt) if (now - ts > 120000) autoPartyLeaderInviteAt.delete(k);
+      }
+
+      const parts = [];
+      if (enabledRecruit) parts.push('已開啟隊長自由招募');
+      if (dispatchedInvite > 0) parts.push('近距邀請 ' + dispatchedInvite + ' 隻');
+      if (dispatchedJoin > 0) parts.push('派發尋隊 ' + dispatchedJoin + ' 隻');
+      autoPartyLastNote = parts.length ? ('👑 ' + rawLeaderName + '：' + parts.join(' · ')) : ('等待冷卻／成員尋隊中 (' + selected.length + ' 隻)');
+      if (parts.length) scheduleMonitorBroadcast(true);
+      return {
+        ok: true,
+        leaderName: rawLeaderName,
+        enabledRecruit,
+        dispatchedInvite,
+        dispatchedJoin,
+        needJoinCount: candidates.length,
+        msg: autoPartyLastNote,
+        autoParty: buildAutoPartyView(snap.characters || [])
+      };
+    } finally {
+      autoPartyRunning = false;
+    }
   };
 
   const broadcastMonitorSnapshotNow = () => {
@@ -2007,6 +2274,9 @@ function startServer(opts = {}) {
   const monitorKeepaliveTimer = setInterval(() => {
     if (monitorWsClients.size) broadcastMonitorSnapshotNow();
     const now = Date.now();
+    if (monitorAutoParty.enabled && !autoPartyRunning && (now - autoPartyLastRunAt) >= 4000) {
+      Promise.resolve().then(() => runAutoPartyCoordinator({ forceNow: false })).catch(() => {});
+    }
     if (now - lastSquadHousekeepAt >= 15000) {
       lastSquadHousekeepAt = now;
       for (const [qTid, q] of monitorCmdQueues) {
@@ -2177,6 +2447,14 @@ function startServer(opts = {}) {
       groupHuntTarget: String(raw.groupHuntTarget || '').slice(0, 64),
       groupFindStage: String(raw.groupFindStage || '').slice(0, 24),
       groupFindTarget: String(raw.groupFindTarget || '').slice(0, 64),
+      inParty: !!raw.inParty,
+      partyIsLeader: !!raw.partyIsLeader,
+      partyLeaderId: Math.max(0, Math.round(Number(raw.partyLeaderId) || 0)),
+      partyLeaderName: String(raw.partyLeaderName || '').slice(0, 48),
+      partyCount: Math.max(0, Math.min(16, Math.round(Number(raw.partyCount) || 0))),
+      partyRecruitOpen: !!raw.partyRecruitOpen,
+      autoPartyStage: String(raw.autoPartyStage || '').slice(0, 24),
+      autoPartyStatus: String(raw.autoPartyStatus || '').slice(0, 96),
       nativeAuto: (raw.nativeAuto && typeof raw.nativeAuto === 'object' && !Array.isArray(raw.nativeAuto)) ? raw.nativeAuto : (prev?.nativeAuto || null),
       stateSummary: String(raw.stateSummary || '').slice(0, 80),
       tabTitle: String(raw.tabTitle || '').slice(0, 96),
@@ -2205,7 +2483,7 @@ function startServer(opts = {}) {
       }
       if (cleanCat.length) monitorHuntCatalogBySrv.set(srv, cleanCat);
     }
-    const urgentChange = !prev || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage || prev.groupHuntStage !== rec.groupHuntStage || prev.groupFindStage !== rec.groupFindStage;
+    const urgentChange = !prev || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage || prev.groupHuntStage !== rec.groupHuntStage || prev.groupFindStage !== rec.groupFindStage || prev.inParty !== rec.inParty || prev.partyCount !== rec.partyCount || prev.partyRecruitOpen !== rec.partyRecruitOpen || prev.autoPartyStage !== rec.autoPartyStage;
     monitorTabs.set(tabId, rec);
     scheduleMonitorBroadcast(urgentChange);
     const commands = via === 'http' ? drainMonitorCmds(tabId, now) : [];
@@ -3189,7 +3467,7 @@ function startServer(opts = {}) {
       });
     }
 
-    const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle' || urlPath === '/api/monitor/auto-presets' || urlPath === '/api/monitor/visible-accounts' || urlPath === '/api/monitor/human-profile';
+    const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle' || urlPath === '/api/monitor/auto-presets' || urlPath === '/api/monitor/visible-accounts' || urlPath === '/api/monitor/human-profile' || urlPath === '/api/monitor/auto-party';
     const isSquadQueryAuthPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || isMonitorUiPath || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/find-spotted';
     if (isMonitorUiPath && originHdr) {
       const originOk = isExtOrEmptyOrigin || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(originHdr) || /^https:\/\/([a-z0-9-]+\.)?webl1\.com$/i.test(originHdr);
@@ -3354,6 +3632,53 @@ function startServer(opts = {}) {
       scheduleMonitorBroadcast(true);
       const cfg = MONITOR_HUMAN_PROFILES[p];
       return sendJson(res, 200, { ok: true, humanProfile: { profile: cfg.id, label: cfg.label, updatedAt: monitorHumanProfileState.updatedAt } });
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/monitor/auto-party') {
+      const liveChars = buildMonitorSnapshot(Date.now()).characters || [];
+      return sendJson(res, 200, { ok: true, autoParty: buildAutoPartyView(liveChars) });
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/monitor/auto-party') {
+      let body;
+      try {
+        body = await readJsonBody(req, 32768);
+      } catch (err) {
+        return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message });
+      }
+      const action = String(body?.action || 'save').trim();
+      if (action === 'stop') {
+        if (body?.disableAuto !== false) {
+          monitorAutoParty = { ...monitorAutoParty, enabled: false, updatedAt: Date.now() };
+          saveMonitorAutoParty();
+        }
+        const liveChars = buildMonitorSnapshot(Date.now()).characters || [];
+        const seekingIds = liveChars.filter(c => c && c.autoPartyStage && c.controlCapable && !c.basicOnly).map(c => c.tabId);
+        let stoppedCount = 0;
+        if (seekingIds.length) {
+          const sr = await dispatchMonitorControl({ action: 'auto-party-stop', targets: seekingIds, payload: {}, skipPk: false, humanStagger: false });
+          if (sr?.ok) stoppedCount = Number(sr.dispatchedCount) || 0;
+        }
+        autoPartyLastNote = stoppedCount > 0 ? ('已停止 ' + stoppedCount + ' 隻角色自動找隊') : '已停止自動組隊監控';
+        scheduleMonitorBroadcast(true);
+        return sendJson(res, 200, { ok: true, stoppedCount, msg: autoPartyLastNote, autoParty: buildAutoPartyView(liveChars) });
+      }
+      const next = { ...monitorAutoParty };
+      if (body?.enabled !== undefined && action !== 'run-now') next.enabled = !!body.enabled;
+      if (body?.leaderCharKey !== undefined) next.leaderCharKey = String(body.leaderCharKey || 'auto').trim().slice(0, 128) || 'auto';
+      if (body?.preferRecruit !== undefined) next.preferRecruit = !!body.preferRecruit;
+      if (body?.resumeAutoAfterJoin !== undefined) next.resumeAutoAfterJoin = !!body.resumeAutoAfterJoin;
+      next.updatedAt = Date.now();
+      monitorAutoParty = next;
+      saveMonitorAutoParty();
+      scheduleMonitorBroadcast(true);
+      if (action === 'run-now' || monitorAutoParty.enabled) {
+        const memberKeys = Array.isArray(body?.targets) && body.targets.length ? body.targets : null;
+        const runRes = await runAutoPartyCoordinator({ forceNow: true, memberKeys });
+        return sendJson(res, 200, { ok: true, run: runRes, autoParty: runRes.autoParty || buildAutoPartyView(buildMonitorSnapshot(Date.now()).characters || []) });
+      }
+      const liveChars = buildMonitorSnapshot(Date.now()).characters || [];
+      return sendJson(res, 200, { ok: true, autoParty: buildAutoPartyView(liveChars) });
     }
 
     if (req.method === 'GET' && urlPath === '/api/monitor/auto-presets') {

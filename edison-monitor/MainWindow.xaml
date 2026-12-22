@@ -565,6 +565,31 @@
                                     <TextBlock x:Name="GfSpottedText" Text="🎯 尚未發現目標" Foreground="#FFEAA0" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 </DockPanel>
                             </Border>
+
+                            <!-- Row D: Auto Find & Join Party -->
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,7,0,0">
+                                <TextBlock Text="🤝 自動組隊：" FontSize="12" FontWeight="Bold" Foreground="#34D399" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="隊長" FontSize="11.5" Foreground="#A9C0DF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <ComboBox x:Name="ApLeaderCombo" Style="{StaticResource DarkCombo}" Width="228" Margin="0,0,8,0"
+                                          SelectionChanged="ApLeaderCombo_SelectionChanged"
+                                          ToolTip="選擇主控台內控制的哪一隻角色作為遊戲隊伍隊長（自動偵測會優先採用組隊角色為「隊長」的在線帳號）"/>
+                                <ToggleButton x:Name="ApEnabledToggle" Content="🤝 沒組隊自動找隊長" Style="{StaticResource DarkToggle}" Padding="9,3.5" Margin="0,0,8,0"
+                                              ToolTip="開啟後，當同服可見帳號未在遊戲隊伍中時，主控台將自動引導其加入上方指定隊長的隊伍"
+                                              Checked="ApEnabledToggle_Changed" Unchecked="ApEnabledToggle_Changed"/>
+                                <CheckBox x:Name="ApPreferRecruitCheck" Content="優先招募跨圖" IsChecked="True" Foreground="#A7F3D0" FontSize="11.5" VerticalAlignment="Center" Cursor="Hand" Margin="0,0,8,0"
+                                          ToolTip="優先開啟隊長的 WebL1 自由招募，讓成員無須走動即可跨地圖直接入隊；若招募無法入隊則自動改走近距邀請"
+                                          Checked="ApOption_Changed" Unchecked="ApOption_Changed"/>
+                                <CheckBox x:Name="ApResumeAutoCheck" Content="入隊恢復掛機" IsChecked="True" Foreground="#C8E6FF" FontSize="11.5" VerticalAlignment="Center" Cursor="Hand" Margin="0,0,8,0"
+                                          ToolTip="若成員需要暫停掛機走去找隊長，成功入隊後自動恢復原本的修改器／遊戲 AUTO"
+                                          Checked="ApOption_Changed" Unchecked="ApOption_Changed"/>
+                                <Button x:Name="ApRunNowBtn" Content="🤝 立即找隊" Style="{StaticResource PrimaryBtn}" Padding="9,4" Margin="0,0,5,0" Click="ApRunNowBtn_Click"
+                                        ToolTip="立即對勾選帳號（或全體同服未組隊帳號）執行一次找隊長入隊"/>
+                                <Button x:Name="ApStopBtn" Content="⏹ 停止尋隊" Style="{StaticResource DangerBtn}" Padding="8,4" Margin="0,0,8,0" Click="ApStopBtn_Click"
+                                        ToolTip="關閉自動找隊並停止目前所有尋隊移動"/>
+                                <Border x:Name="ApStatusBadge" Background="#122724" BorderBrush="#2A5E52" BorderThickness="1" CornerRadius="11" Padding="9,2.5" VerticalAlignment="Center">
+                                    <TextBlock x:Name="ApStatusText" Text="⏸ 未啟用" FontSize="11" FontWeight="SemiBold" Foreground="#9CE8D1"/>
+                                </Border>
+                            </WrapPanel>
                         </StackPanel>
                     </Border>
 
@@ -732,6 +757,13 @@
                                                 <StackPanel VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding SquadRoleText}" Foreground="{Binding SquadBrush}" FontSize="12.5" FontWeight="Bold"/>
                                                     <TextBlock Text="{Binding SquadDetailText}" Foreground="#98AECB" FontSize="11" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding PartyBadgeText}" Foreground="{Binding PartyBadgeBrush}" FontSize="10.5" FontWeight="SemiBold" Margin="0,2,0,0" TextTrimming="CharacterEllipsis">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
                                                 </StackPanel>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
