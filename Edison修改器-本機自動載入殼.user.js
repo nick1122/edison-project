@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         Edison修改器
 // @namespace    https://webl1.com/
-// @version      7.0.149-local-loader-v4
-// @description  自動載入本機最新 Edison 修改器＋本機硬碟角色檔／加密登入密碼雙向同步（免 file:// 權限、相容無 unsafe-eval CSP、0ms 快取秒開）
+// @version      7.0.151-local-loader-v6
+// @description  自動載入本機最新 Edison 修改器＋本機硬碟角色檔／加密登入密碼雙向同步（免 file:// 權限、相容無 unsafe-eval CSP、0ms 快取秒開、SHA-1 校驗與⚡免重整熱更新）
 // @match        https://s2.webl1.com/*
 // @match        https://*.webl1.com/*
+// @noframes
 // @run-at       document-start
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -31,6 +32,9 @@
   const CFG_KEY = '__edison_loader_cfg_v2';
   const RELOAD_GUARD_KEY = '__edison_loader_reloaded_sha';
   const LOADER_GUARD_SYM = Symbol.for('edison.loader.claimed.v1');
+  const LOADER_API_SYM = Symbol.for('edison.loader.api.v1');
+  const ACTIVE_RT_SYM = Symbol.for('__w_rt_active_runtime_v1');
+  const CORE_ARGS_SYM = Symbol.for('__w_rt_core_args_v1');
   const LOADER_PRIVATE_PREFIXES = ['__edison_gh_loader_', '__edison_loader_'];
   const SCRIPT_INTEGRITY_RE = /EDISON_VERSION\s*=/;
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
@@ -73,17 +77,27 @@
   let bannerHost = null;
   let bannerRoot = null;
   let retryTimer = 0;
+  let hideTimer = 0;
+  let retryFailCount = 0;
+  let userDismissedBanner = false;
   let booted = false;
 
   function hideBannerOnly() {
+    userDismissedBanner = true;
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
     try { bannerHost?.remove?.(); } catch (_) {}
     bannerHost = null;
     bannerRoot = null;
   }
 
   function removeBanner() {
-    if (retryTimer) { clearInterval(retryTimer); retryTimer = 0; }
-    hideBannerOnly();
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = 0; }
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+    retryFailCount = 0;
+    userDismissedBanner = false;
+    try { bannerHost?.remove?.(); } catch (_) {}
+    bannerHost = null;
+    bannerRoot = null;
   }
 
   function showBanner(opts) {
@@ -126,6 +140,7 @@
         }
         wrap.appendChild(bar);
       }
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
       if (bannerRoot.replaceChildren) {
         bannerRoot.replaceChildren(wrap);
       } else {
@@ -133,7 +148,7 @@
         bannerRoot.appendChild(wrap);
       }
       if (opts.autoHideMs > 0) {
-        setTimeout(() => { if (bannerHost) removeBanner(); }, opts.autoHideMs);
+        hideTimer = setTimeout(() => { hideTimer = 0; if (bannerHost) removeBanner(); }, opts.autoHideMs);
       }
     };
     mount();
@@ -181,30 +196,75 @@
     throw new Error('inline script 編譯握手未完成（可能頁面停用 inline script 或腳本語法異常）');
   }
 
-  function runEdison(code, syncCfg) {
-    const fn = compileViaInlineScript(code);
-    const scopedGet = typeof GM_getValue === 'function'
-      ? (k, d) => (isLoaderPrivateKey(k) ? d : GM_getValue(k, d))
-      : undefined;
-    const scopedSet = typeof GM_setValue === 'function'
-      ? (k, v) => { if (!isLoaderPrivateKey(k)) return GM_setValue(k, v); }
-      : undefined;
-    const scopedDel = typeof GM_deleteValue === 'function'
-      ? (k) => { if (!isLoaderPrivateKey(k)) return GM_deleteValue(k); }
-      : undefined;
-    const scopedWatch = typeof GM_addValueChangeListener === 'function'
-      ? (k, cb) => (isLoaderPrivateKey(k) ? 0 : GM_addValueChangeListener(k, cb))
-      : undefined;
-    fn(
+  const isAllowedLocalXhrUrl = (u) => {
+    try {
+      const parsed = new URL(String(u || ''), BASE_URL);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]');
+    } catch (_) { return false; }
+  };
+
+  async function computeSha1Hex(text) {
+    try {
+      if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder === 'function') {
+        const bytes = new TextEncoder().encode(String(text || ''));
+        const hashBuf = await crypto.subtle.digest('SHA-1', bytes);
+        return Array.from(new Uint8Array(hashBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  const scopedGet = typeof GM_getValue === 'function'
+    ? (k, d) => (isLoaderPrivateKey(k) ? d : GM_getValue(k, d))
+    : undefined;
+  const scopedSet = typeof GM_setValue === 'function'
+    ? (k, v) => { if (!isLoaderPrivateKey(k)) return GM_setValue(k, v); }
+    : undefined;
+  const scopedDel = typeof GM_deleteValue === 'function'
+    ? (k) => { if (!isLoaderPrivateKey(k)) return GM_deleteValue(k); }
+    : undefined;
+  const scopedWatch = typeof GM_addValueChangeListener === 'function'
+    ? (k, cb) => (isLoaderPrivateKey(k) ? 0 : GM_addValueChangeListener(k, cb))
+    : undefined;
+  const scopedXhr = typeof GM_xmlhttpRequest === 'function'
+    ? (details) => {
+        if (!details || typeof details !== 'object' || !isAllowedLocalXhrUrl(details.url)) {
+          try { details?.onerror?.(new Error('BLOCKED_NON_LOCAL_XHR')); } catch (_) {}
+          return { abort() {} };
+        }
+        return GM_xmlhttpRequest(details);
+      }
+    : undefined;
+
+  function invokeCompiledEdison(fn, syncCfg) {
+    return fn(
       scopedGet,
       scopedSet,
       scopedDel,
       scopedWatch,
-      typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : undefined,
+      scopedXhr,
       pageWin,
       syncCfg || null
     );
+  }
+
+  function runEdison(code, syncCfg) {
+    if (booted) return;
+    let fn;
+    try {
+      fn = compileViaInlineScript(code);
+    } catch (compileErr) {
+      compileErr._edisonCompileError = true;
+      throw compileErr;
+    }
     booted = true;
+    try {
+      invokeCompiledEdison(fn, syncCfg);
+    } catch (runErr) {
+      runErr._edisonRuntimeError = true;
+      throw runErr;
+    }
   }
 
   function gmFetch(path, timeoutMs) {
@@ -235,9 +295,18 @@
 
   function reloadOnceForSha(sha, msg) {
     let lastSha = '';
-    try { lastSha = sessionStorage.getItem(RELOAD_GUARD_KEY) || ''; } catch (_) {}
+    let ssOk = false;
+    try { lastSha = sessionStorage.getItem(RELOAD_GUARD_KEY) || ''; ssOk = true; } catch (_) {}
+    if (!ssOk) {
+      const rec = readJson(RELOAD_GUARD_KEY);
+      if (rec && rec.sha === sha && (Date.now() - (Number(rec.at) || 0)) < 120000) lastSha = rec.sha;
+    }
     if (sha && lastSha === sha) return false;
-    try { if (sha) sessionStorage.setItem(RELOAD_GUARD_KEY, sha); } catch (_) {}
+    if (ssOk) {
+      try { if (sha) sessionStorage.setItem(RELOAD_GUARD_KEY, sha); } catch (_) {}
+    } else if (sha) {
+      gmSet(RELOAD_GUARD_KEY, JSON.stringify({ sha, at: Date.now() }));
+    }
     showBanner({ tone: 'ok', title: '⚡ Edison 本機自動更新', message: msg });
     setTimeout(() => { try { location.reload(); } catch (_) {} }, 350);
     return true;
@@ -248,19 +317,84 @@
   let cachedMeta = readJson(META_KEY);
   let cachedCfg = readJson(CFG_KEY);
 
+  try {
+    Object.defineProperty(pageWin, LOADER_API_SYM, {
+      value: {
+        loader: 'local',
+        version: '7.0.151-local-loader-v6',
+        compile: compileViaInlineScript,
+        invokeCompiled: (fn, syncCfg) => invokeCompiledEdison(fn, syncCfg || cachedCfg),
+        saveCache: (code, meta) => {
+          if (typeof code === 'string' && code.length > 50000 && SCRIPT_INTEGRITY_RE.test(code)) {
+            gmSet(CODE_KEY, code);
+            if (meta && typeof meta === 'object') {
+              cachedMeta = meta;
+              gmSet(META_KEY, JSON.stringify(meta));
+            }
+          }
+        },
+        fetchLatest: async () => {
+          const metaRaw = await gmFetch('/script/meta?t=' + Date.now(), 4000);
+          const meta = JSON.parse(metaRaw);
+          if (!meta || meta.ok !== true || !meta.sha1) return { ok: false, error: '伺服器回傳格式無效' };
+          if (meta.syncCfg && typeof meta.syncCfg === 'object') {
+            cachedCfg = meta.syncCfg;
+            gmSet(CFG_KEY, JSON.stringify(cachedCfg));
+          }
+          const code = await gmFetch('/script/latest.js?sha=' + encodeURIComponent(meta.sha1) + '&t=' + Date.now(), 10000);
+          if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
+            return { ok: false, error: '下載腳本不完整' };
+          }
+          const actualSha = await computeSha1Hex(code);
+          if (actualSha && actualSha !== String(meta.sha1).toLowerCase()) {
+            return { ok: false, error: '腳本 SHA-1 校驗不符' };
+          }
+          return {
+            ok: true,
+            code,
+            meta: {
+              version: String(meta.version || 'latest'),
+              sha1: String(meta.sha1),
+              coreAbi: String(meta.coreAbi || ''),
+              size: code.length,
+              syncCfg: meta.syncCfg || cachedCfg || null
+            }
+          };
+        },
+        hotUpdate: (opts) => {
+          const rt = pageWin[ACTIVE_RT_SYM];
+          if (!rt || typeof rt.hotUpdate !== 'function') {
+            return Promise.resolve({ ok: false, needsReload: true, detail: '目前腳本版本尚未支援免重整熱更新' });
+          }
+          return rt.hotUpdate(opts || {});
+        }
+      },
+      configurable: true,
+      enumerable: false,
+      writable: true
+    });
+  } catch (_) {}
+
   if (typeof cachedCode === 'string' && cachedCode.length > 50000 && SCRIPT_INTEGRITY_RE.test(cachedCode)) {
-    try {
-      runEdison(cachedCode, cachedCfg);
-    } catch (err) {
-      console.error('[Edison Loader] 快取執行失敗，清除快取並重新下載：', err);
-      cachedMeta = null;
-      gmSet(CODE_KEY, '');
-      gmSet(META_KEY, '');
-      showBanner({
-        tone: 'err',
-        title: '⚠ Edison 快取載入異常，正在重新同步…',
-        message: String(err?.message || err)
-      });
+    const mountReady = !!(document.documentElement || document.head || document.body);
+    if (mountReady) {
+      try {
+        runEdison(cachedCode, cachedCfg);
+      } catch (err) {
+        if (err && err._edisonCompileError) {
+          console.error('[Edison Loader] 快取編譯失敗，清除快取並重新下載：', err);
+          cachedMeta = null;
+          gmSet(CODE_KEY, '');
+          gmSet(META_KEY, '');
+          showBanner({
+            tone: 'err',
+            title: '⚠ Edison 快取語法異常，正在重新同步…',
+            message: String(err?.message || err)
+          });
+        } else {
+          console.error('[Edison Loader] 執行期錯誤（保留快取以防重複執行）：', err);
+        }
+      }
     }
   }
 
@@ -275,8 +409,16 @@
       if (!meta || meta.ok !== true || !meta.sha1) throw new Error('伺服器回傳格式無效');
 
       if (meta.syncCfg && typeof meta.syncCfg === 'object') {
+        const prevCfgStr = JSON.stringify(cachedCfg || null);
+        const nextCfgStr = JSON.stringify(meta.syncCfg);
         cachedCfg = meta.syncCfg;
-        gmSet(CFG_KEY, JSON.stringify(cachedCfg));
+        if (prevCfgStr !== nextCfgStr) {
+          gmSet(CFG_KEY, nextCfgStr);
+          try {
+            const __r0Ref = pageWin[Symbol.for('__w_rt_state_v1')] || pageWin.__edisonR0;
+            __r0Ref?.__L1_localSyncApplyCfg?.(cachedCfg);
+          } catch (_) {}
+        }
       }
 
       if (booted && cachedMeta && cachedMeta.sha1 === meta.sha1) {
@@ -287,6 +429,10 @@
       const code = await gmFetch('/script/latest.js?sha=' + encodeURIComponent(meta.sha1), 8000);
       if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
         throw new Error('下載的腳本內容不完整（長度 ' + (code ? code.length : 0) + '）');
+      }
+      const actualSha = await computeSha1Hex(code);
+      if (actualSha && actualSha !== String(meta.sha1).toLowerCase()) {
+        throw new Error('腳本 SHA-1 校驗不符（預期 ' + String(meta.sha1).slice(0, 8) + '，實得 ' + actualSha.slice(0, 8) + '）');
       }
 
       const nextMeta = {
@@ -306,7 +452,8 @@
           try {
             runEdison(code, cachedCfg);
             setTimeout(() => {
-              const coreOk = !!(pageWin.__edisonR0 && pageWin.__edisonR0.__L1_edisonCoreBoot);
+              const __r0Ref = pageWin[Symbol.for('__w_rt_state_v1')] || pageWin.__edisonR0;
+              const coreOk = !!(__r0Ref && __r0Ref.__L1_edisonCoreBoot);
               const hasMain = !!(document.querySelector && document.querySelector('script[src*="/js/main"]'));
               if (!coreOk && hasMain) {
                 reloadOnceForSha(nextMeta.sha1, '已同步 Edison v' + nextMeta.version + '，自動重整以接管遊戲核心…');
@@ -326,42 +473,78 @@
           }
         }
       } else {
-        const inWorld = !!(pageWin.__edisonR0 && pageWin.__edisonR0.G && pageWin.__edisonR0.G.inWorld);
+        const __r0Ref = pageWin[Symbol.for('__w_rt_state_v1')] || pageWin.__edisonR0;
+        const inWorld = !!(__r0Ref && __r0Ref.G && __r0Ref.G.inWorld);
         if (!inWorld) {
           reloadOnceForSha(nextMeta.sha1, '✨ 偵測到本機新版 Edison v' + nextMeta.version + '，自動重整套用中…');
         } else {
+          const rt = pageWin[ACTIVE_RT_SYM];
+          const cSlot = pageWin[CORE_ARGS_SYM];
+          const newAbi = (/EDISON_CORE_ABI\s*=\s*['"]([^'"]+)['"]/.exec(code) || [])[1] || '';
+          const canHot = !!(rt && typeof rt.hotUpdate === 'function' && cSlot && newAbi && cSlot.coreAbi === newAbi);
+          const acts = [];
+          if (canHot) {
+            acts.push({
+              label: '⚡ 免重整熱更新',
+              onClick: async () => {
+                removeBanner();
+                try {
+                  const r = await rt.hotUpdate({ codeOverride: code, metaOverride: nextMeta, force: true, via: 'local-loader-banner' });
+                  if (r && !r.swapped && !r.ok) {
+                    showBanner({ tone: 'warn', title: '⚠ 熱更新未套用', message: r.detail || '請改用重整套用', autoHideMs: 8000, actions: [{ label: '↻ 立即重整', onClick: () => { try { location.reload(); } catch (_) {} } }, { label: '✕ 關閉', onClick: removeBanner }] });
+                  }
+                } catch (e) {
+                  showBanner({ tone: 'err', title: '✗ 熱更新異常', message: String(e?.message || e), autoHideMs: 8000 });
+                }
+              }
+            });
+          }
+          acts.push({ label: '↻ 立即重整套用', onClick: () => { try { location.reload(); } catch (_) {} } });
+          acts.push({ label: '✕ 稍後再說', onClick: removeBanner });
           showBanner({
             tone: 'ok',
             title: '✨ 已背景下載新版 Edison v' + nextMeta.version,
-            message: '目前正在遊戲中不中斷連線，按 F5 或點下方按鈕即可立即切換至最新版。',
-            autoHideMs: 15000,
-            actions: [
-              { label: '↻ 立即重整套用', onClick: () => { try { location.reload(); } catch (_) {} } },
-              { label: '✕ 稍後再說', onClick: removeBanner }
-            ]
+            message: canHot
+              ? '目前正在遊戲中，可點「⚡ 免重整熱更新」秒速套用（不斷線、不重登）。'
+              : '目前正在遊戲中不中斷連線，按 F5 或點下方按鈕即可立即切換至最新版。',
+            autoHideMs: 18000,
+            actions: acts
           });
         }
       }
     } catch (err) {
       if (!booted) {
+        retryFailCount++;
         const detail = String(err?.message || err);
-        showBanner({
-          tone: 'warn',
-          title: '⚠ Edison 自動載入殼：未連上本機服務',
-          message: '原因：' + detail + '\n\n首次載入請先啟動本機服務：\nE:\\edisonProject\\edison-local-sync\\啟動同步服務.bat\n（或 背景靜默啟動.vbs）\n\n啟動後會自動下載並快取，無須重新貼上腳本。',
-          actions: [
-            { label: '↻ 立即重試', onClick: () => { checkAndSync(); } },
-            { label: '✕ 隱藏', onClick: hideBannerOnly }
-          ]
-        });
+        if (!userDismissedBanner) {
+          showBanner({
+            tone: 'warn',
+            title: '⚠ Edison 自動載入殼：未連上本機服務',
+            message: '原因：' + detail + '\n\n首次載入請先啟動本機服務：\nE:\\edisonProject\\edison-local-sync\\啟動同步服務.bat\n（或 背景靜默啟動.vbs）\n\n啟動後會自動下載並快取，無須重新貼上腳本。',
+            actions: [
+              { label: '↻ 立即重試', onClick: () => { userDismissedBanner = false; retryFailCount = 0; checkAndSync(); } },
+              { label: '✕ 隱藏', onClick: hideBannerOnly }
+            ]
+          });
+        }
         if (!retryTimer) {
-          retryTimer = setInterval(() => { if (!booted) checkAndSync(); else removeBanner(); }, 3000);
+          const delayMs = retryFailCount <= 2 ? 3000 : (retryFailCount <= 5 ? 10000 : 30000);
+          retryTimer = setTimeout(() => {
+            retryTimer = 0;
+            if (booted) { removeBanner(); return; }
+            if (document.hidden) return;
+            checkAndSync();
+          }, delayMs);
         }
       }
     } finally {
       checking = false;
     }
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !booted && !checking) checkAndSync();
+  });
 
   checkAndSync();
 })();

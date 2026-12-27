@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -31,7 +32,11 @@ public sealed class OsControlResult
 
 public static class ChromiumController
 {
-    private static readonly HttpClient CdpHttp = new() { Timeout = TimeSpan.FromMilliseconds(260) };
+    private static readonly HttpClient CdpHttp = new(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+    }) { Timeout = TimeSpan.FromMilliseconds(260) };
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
 
     private static readonly HashSet<string> ChromiumProcs = new(StringComparer.OrdinalIgnoreCase)
@@ -116,24 +121,42 @@ public static class ChromiumController
         public nint dwExtraInfo;
     }
 
-    private static void WriteDiagLog(string line)
+    private sealed class DiagLog : IDisposable
     {
-        try
+        private readonly StringBuilder _sb = new(2048);
+
+        public DiagLog(string header)
         {
-            var path = Path.Combine(Path.GetTempPath(), "EdisonMonitor-uia.log");
-            File.AppendAllText(path, $"[{DateTime.Now:HH:mm:ss.fff}] {line}\n", Encoding.UTF8);
+            _sb.Append("=== ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append(' ').Append(header).Append(" ===\n");
         }
-        catch { }
+
+        public void Line(string line)
+        {
+            _sb.Append('[').Append(DateTime.Now.ToString("HH:mm:ss.fff")).Append("] ").Append(line).Append('\n');
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                var path = Path.Combine(Path.GetTempPath(), "EdisonMonitor-uia.log");
+                File.WriteAllText(path, _sb.ToString(), Encoding.UTF8);
+            }
+            catch { }
+        }
     }
 
-    private static void ResetDiagLog(string header)
+    private static bool SleepCancelable(int ms, CancellationToken ct) =>
+        ms > 0 && ct.WaitHandle.WaitOne(ms);
+
+    private sealed class WalkedBrowserWindow
     {
-        try
-        {
-            var path = Path.Combine(Path.GetTempPath(), "EdisonMonitor-uia.log");
-            File.WriteAllText(path, $"=== {DateTime.Now:yyyy-MM-dd HH:mm:ss} {header} ===\n", Encoding.UTF8);
-        }
-        catch { }
+        public BrowserWindowInfo Win { get; init; } = null!;
+        public bool WasMinimized { get; init; }
+        public List<AutomationElement> Tabs { get; init; } = new();
+        public List<AutomationElement> Buttons { get; init; } = new();
+        public List<AutomationElement> Edits { get; init; } = new();
+        public string ActiveAddr { get; init; } = "";
     }
 
     // =========================================================================
@@ -142,9 +165,24 @@ public static class ChromiumController
 
     public static async Task<List<CdpTargetInfo>> DiscoverCdpGameTargetsAsync(CancellationToken ct = default)
     {
-        var ports = Enumerable.Range(9222, 9); // 9222..9230
+        IEnumerable<int> ports;
+        try
+        {
+            var listening = new HashSet<int>();
+            foreach (var ep in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners())
+            {
+                if (ep.Port >= 9222 && ep.Port <= 9230) listening.Add(ep.Port);
+            }
+            if (listening.Count == 0) return new List<CdpTargetInfo>();
+            ports = listening;
+        }
+        catch
+        {
+            ports = Enumerable.Range(9222, 9); // 9222..9230 fallback
+        }
+
         var tasks = ports.Select(p => QueryCdpPortAsync(p, ct)).ToArray();
-        var results = await Task.WhenAll(tasks);
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
         var list = new List<CdpTargetInfo>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var batch in results)
@@ -241,11 +279,11 @@ public static class ChromiumController
         IReadOnlyCollection<string> knownCharNames,
         CancellationToken ct = default)
     {
-        ResetDiagLog("InspectAllChromiumTabsAsync");
+        using var diag = new DiagLog("InspectAllChromiumTabsAsync");
         var result = new List<ChromiumTabRow>();
 
-        var cdpTargets = await DiscoverCdpGameTargetsAsync(ct);
-        WriteDiagLog($"CDP targets found: {cdpTargets.Count}");
+        var cdpTargets = await DiscoverCdpGameTargetsAsync(ct).ConfigureAwait(false);
+        diag.Line($"CDP targets found: {cdpTargets.Count}");
         foreach (var t in cdpTargets)
         {
             var matchedChar = knownCharNames.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n) && t.Title.Contains(n, StringComparison.OrdinalIgnoreCase)) ?? "—";
@@ -268,43 +306,39 @@ public static class ChromiumController
         {
             var rows = new List<ChromiumTabRow>();
             var wins = EnumChromiumWindows();
-            WriteDiagLog($"UIA Chromium windows found: {wins.Count}");
-            var learnedTitles = LearnGameTitlesFromWindows(wins);
-            foreach (var w in wins)
+            diag.Line($"UIA Chromium windows found: {wins.Count}");
+            var (walked, learnedTitles) = WalkWindowsAndLearnTitles(wins, ct, diag);
+            foreach (var item in walked)
             {
                 if (ct.IsCancellationRequested) break;
-                try
+                var w = item.Win;
+                diag.Line($"  Win [{w.ProcName}] HWND={w.Handle} tabs={item.Tabs.Count} addr='{item.ActiveAddr}' title='{w.Title}'");
+                foreach (var tab in item.Tabs)
                 {
-                    var (tabs, _, edits) = WalkBrowserChromeWithRetry(w.Handle);
-                    var activeUrl = ReadAddressBarUrl(edits);
-                    WriteDiagLog($"  Win [{w.ProcName}] HWND={w.Handle} tabs={tabs.Count} addr='{activeUrl}' title='{w.Title}'");
-                    foreach (var tab in tabs)
+                    string tn;
+                    try { tn = tab.Current.Name ?? ""; } catch { continue; }
+                    if (string.IsNullOrWhiteSpace(tn)) continue;
+                    var isSel = IsTabSelected(tab);
+                    var isGame = IsGameTabTitle(tn, knownCharNames, learnedTitles)
+                                 || (isSel && item.ActiveAddr.Contains("webl1.com", StringComparison.OrdinalIgnoreCase));
+                    var matchedChar = knownCharNames.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n) && n.Length >= 2 && tn.Contains(n, StringComparison.OrdinalIgnoreCase)) ?? "—";
+                    rows.Add(new ChromiumTabRow
                     {
-                        string tn;
-                        try { tn = tab.Current.Name ?? ""; } catch { continue; }
-                        if (string.IsNullOrWhiteSpace(tn)) continue;
-                        var isGame = IsGameTabTitle(tn, knownCharNames, learnedTitles)
-                                     || (IsTabSelected(tab) && activeUrl.Contains("webl1.com", StringComparison.OrdinalIgnoreCase));
-                        var matchedChar = knownCharNames.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n) && n.Length >= 2 && tn.Contains(n, StringComparison.OrdinalIgnoreCase)) ?? "—";
-                        rows.Add(new ChromiumTabRow
-                        {
-                            IsSelected = isGame,
-                            Via = "UIA",
-                            ProcName = w.ProcName,
-                            WindowHandle = w.Handle,
-                            WindowTitle = w.Title,
-                            RuntimeIdKey = GetElementRuntimeIdKey(tab),
-                            TabTitle = tn,
-                            Url = IsTabSelected(tab) ? activeUrl : "",
-                            IsGameTab = isGame,
-                            MatchedCharName = matchedChar
-                        });
-                    }
+                        IsSelected = isGame,
+                        Via = "UIA",
+                        ProcName = w.ProcName,
+                        WindowHandle = w.Handle,
+                        WindowTitle = w.Title,
+                        RuntimeIdKey = GetElementRuntimeIdKey(tab),
+                        TabTitle = tn,
+                        Url = isSel ? item.ActiveAddr : "",
+                        IsGameTab = isGame,
+                        MatchedCharName = matchedChar
+                    });
                 }
-                catch (Exception ex) { WriteDiagLog($"  Win err: {ex.Message}"); }
             }
             return rows;
-        }, ct);
+        }, ct).ConfigureAwait(false);
 
         result.AddRange(uiaRows);
         return result;
@@ -362,16 +396,16 @@ public static class ChromiumController
         if (selected.Count == 0)
             return new OsControlResult { Ok = false, Message = "⚠ 請先勾選至少 1 個分頁" };
 
-        ResetDiagLog($"ReloadInspectorTabsAsync count={selected.Count}");
+        using var diag = new DiagLog($"ReloadInspectorTabsAsync count={selected.Count}");
         int reloaded = 0;
         var cdpList = selected.Where(r => r.Via == "CDP" && !string.IsNullOrEmpty(r.CdpWsUrl)).ToList();
         foreach (var r in cdpList)
         {
             if (ct.IsCancellationRequested) break;
-            if (await SendCdpCommandAsync(r.CdpWsUrl, "{\"id\":1,\"method\":\"Page.reload\",\"params\":{\"ignoreCache\":false}}", ct))
+            if (await SendCdpCommandAsync(r.CdpWsUrl, "{\"id\":1,\"method\":\"Page.reload\",\"params\":{\"ignoreCache\":false}}", ct).ConfigureAwait(false))
             {
                 reloaded++;
-                if (staggerMs > 0) await Task.Delay(staggerMs, ct);
+                if (staggerMs > 0) await Task.Delay(staggerMs, ct).ConfigureAwait(false);
             }
         }
 
@@ -391,7 +425,7 @@ public static class ChromiumController
                         {
                             var hWnd = grp.Key;
                             ForceForegroundWindow(hWnd);
-                            Thread.Sleep(120);
+                            if (SleepCancelable(120, ct)) break;
                             var (tabs, btns, _) = WalkBrowserChromeWithRetry(hWnd);
                             var origSel = tabs.FirstOrDefault(IsTabSelected);
 
@@ -414,23 +448,24 @@ public static class ChromiumController
                                     }
                                     catch { return false; }
                                 });
-                                if (hit == null) continue;
+                                if (hit == null || !string.Equals(hit.Current.Name, item.TabTitle, StringComparison.OrdinalIgnoreCase)) continue;
                                 var hitRid = GetElementRuntimeIdKey(hit);
                                 if (!string.IsNullOrEmpty(hitRid)) usedRids.Add(hitRid);
                                 SelectTabItem(hit);
-                                Thread.Sleep(130);
+                                if (SleepCancelable(130, ct)) break;
+                                if (!IsTabSelected(hit) || !string.Equals(hit.Current.Name, item.TabTitle, StringComparison.OrdinalIgnoreCase)) continue;
                                 var (_, curBtns, _) = WalkBrowserChrome(hWnd);
                                 var via = TriggerReloadOnWindow(hWnd, curBtns.Count > 0 ? curBtns : btns);
-                                WriteDiagLog($"  Inspector reload '{item.TabTitle}' -> {via}");
+                                diag.Line($"  Inspector reload '{item.TabTitle}' -> {via}");
                                 if (!string.IsNullOrEmpty(via))
                                 {
                                     cnt++;
-                                    if (staggerMs > 0) Thread.Sleep(staggerMs);
+                                    if (SleepCancelable(staggerMs, ct)) break;
                                 }
                             }
                             if (origSel != null) try { SelectTabItem(origSel); } catch { }
                         }
-                        catch (Exception ex) { WriteDiagLog($"  Inspector err: {ex.Message}"); }
+                        catch (Exception ex) { diag.Line($"  Inspector err: {ex.Message}"); }
                     }
                 }
                 finally
@@ -438,7 +473,7 @@ public static class ChromiumController
                     if (prevFg != IntPtr.Zero) try { ForceForegroundWindow(prevFg); } catch { }
                 }
                 return cnt;
-            }, ct);
+            }, ct).ConfigureAwait(false);
         }
 
         return new OsControlResult
@@ -480,10 +515,13 @@ public static class ChromiumController
         int staggerMs = 350,
         CancellationToken ct = default)
     {
-        var skipSet = new HashSet<string>(skipCharNames ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+        var userSkipSet = new HashSet<string>(
+            (skipCharNames ?? Array.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)),
+            StringComparer.OrdinalIgnoreCase);
+        var cdpHandledExactTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Try CDP first (handles CDP windows silently in background)
-        var cdpTargets = await DiscoverCdpGameTargetsAsync(ct);
+        var cdpTargets = await DiscoverCdpGameTargetsAsync(ct).ConfigureAwait(false);
         var cdpReloaded = 0;
         var cdpSkipped = 0;
         var details = new List<string>();
@@ -491,25 +529,27 @@ public static class ChromiumController
         {
             foreach (var t in cdpTargets)
             {
+                if (ct.IsCancellationRequested) break;
                 var cleanT = CleanTabName(t.Title);
-                if (!string.IsNullOrWhiteSpace(cleanT)) skipSet.Add(cleanT);
-                if (skipSet.Any(sn => !string.IsNullOrWhiteSpace(sn) && !string.Equals(sn, cleanT, StringComparison.OrdinalIgnoreCase) && t.Title.Contains(sn, StringComparison.OrdinalIgnoreCase)))
+                if (userSkipSet.Any(sn => t.Title.Contains(sn, StringComparison.OrdinalIgnoreCase)))
                 {
+                    if (!string.IsNullOrWhiteSpace(cleanT)) cdpHandledExactTitles.Add(cleanT);
                     cdpSkipped++;
                     details.Add($"跳過：{t.Title}");
                     continue;
                 }
-                if (await SendCdpCommandAsync(t.WebSocketDebuggerUrl, "{\"id\":1,\"method\":\"Page.reload\",\"params\":{\"ignoreCache\":false}}", ct))
+                if (await SendCdpCommandAsync(t.WebSocketDebuggerUrl, "{\"id\":1,\"method\":\"Page.reload\",\"params\":{\"ignoreCache\":false}}", ct).ConfigureAwait(false))
                 {
+                    if (!string.IsNullOrWhiteSpace(cleanT)) cdpHandledExactTitles.Add(cleanT);
                     cdpReloaded++;
                     details.Add($"CDP F5：{t.Title}");
-                    if (staggerMs > 0) await Task.Delay(staggerMs, ct);
+                    if (staggerMs > 0) await Task.Delay(staggerMs, ct).ConfigureAwait(false);
                 }
             }
         }
 
-        // 2. Also scan non-CDP Chrome / Chromium windows via UIA (all CDP targets are already in skipSet so CDP windows are not touched or focused!)
-        var uiaRes = await Task.Run(() => ReloadTabsViaUia(knownCharNames, onlyCharName: null, onlyTabTitle: null, onlySrvTag: null, skipSet, staggerMs, ct), ct);
+        // 2. Also scan non-CDP Chrome / Chromium windows via UIA (exact CDP-handled titles are isolated from userSkipSet so PK skip & generic titles cannot poison each other)
+        var uiaRes = await Task.Run(() => ReloadTabsViaUia(knownCharNames, onlyCharName: null, onlyTabTitle: null, onlySrvTag: null, userSkipSet, staggerMs, ct, cdpHandledExactTitles), ct).ConfigureAwait(false);
         if (cdpTargets.Count > 0)
         {
             var totalReloaded = cdpReloaded + uiaRes.ReloadedCount;
@@ -550,6 +590,8 @@ public static class ChromiumController
         string? server,
         CancellationToken ct = default)
     {
+        if (string.IsNullOrWhiteSpace(charName))
+            return new OsControlResult { Ok = false, Message = "缺少角色名稱，未重整分頁" };
         var srvTag = string.IsNullOrWhiteSpace(server) ? "" : $"[{server.Trim().ToUpperInvariant()}]";
 
         var cdpTargets = await DiscoverCdpGameTargetsAsync(ct);
@@ -755,32 +797,52 @@ public static class ChromiumController
     }
 
     /// <summary>
-    /// Auto-discovers the real game tab title from any open window whose active Address Bar URL contains webl1.com!
+    /// Walks each Chromium window ONCE and auto-discovers real game tab titles from windows whose active Address Bar URL contains webl1.com.
     /// </summary>
-    private static HashSet<string> LearnGameTitlesFromWindows(List<BrowserWindowInfo> wins)
+    private static (List<WalkedBrowserWindow> walked, HashSet<string> learnedTitles) WalkWindowsAndLearnTitles(
+        List<BrowserWindowInfo> wins,
+        CancellationToken ct,
+        DiagLog? diag)
     {
+        var walked = new List<WalkedBrowserWindow>(wins.Count);
         var learned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var w in wins)
         {
+            if (ct.IsCancellationRequested) break;
             try
             {
-                var (tabs, _, edits) = WalkBrowserChromeWithRetry(w.Handle);
+                var wasMin = IsIconic(w.Handle);
+                var (tabs, btns, edits) = WalkBrowserChromeWithRetry(w.Handle);
                 var addr = ReadAddressBarUrl(edits);
-                if (!addr.Contains("webl1.com", StringComparison.OrdinalIgnoreCase)) continue;
-                var selTab = tabs.FirstOrDefault(IsTabSelected);
-                if (selTab != null)
+                walked.Add(new WalkedBrowserWindow
                 {
-                    var tn = CleanTabName(selTab.Current.Name ?? "");
-                    if (tn.Length >= 2)
+                    Win = w,
+                    WasMinimized = wasMin,
+                    Tabs = tabs,
+                    Buttons = btns,
+                    Edits = edits,
+                    ActiveAddr = addr
+                });
+                if (addr.Contains("webl1.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    var selTab = tabs.FirstOrDefault(IsTabSelected);
+                    if (selTab != null)
                     {
-                        learned.Add(tn);
-                        WriteDiagLog($"  Auto-learned game tab title from URL '{addr}': '{tn}'");
+                        var tn = CleanTabName(selTab.Current.Name ?? "");
+                        if (tn.Length >= 2)
+                        {
+                            learned.Add(tn);
+                            diag?.Line($"  Auto-learned game tab title from URL '{addr}': '{tn}'");
+                        }
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                diag?.Line($"  Walk win err [{w.ProcName}] HWND={w.Handle}: {ex.Message}");
+            }
         }
-        return learned;
+        return (walked, learned);
     }
 
     private static string CleanTabName(string raw)
@@ -1047,11 +1109,12 @@ public static class ChromiumController
         string? onlySrvTag,
         HashSet<string> skipCharNames,
         int staggerMs,
-        CancellationToken ct)
+        CancellationToken ct,
+        HashSet<string>? cdpHandledExactTitles = null)
     {
-        ResetDiagLog($"ReloadTabsViaUia onlyChar='{onlyCharName ?? ""}' known={knownCharNames.Count}");
+        using var diag = new DiagLog($"ReloadTabsViaUia onlyChar='{onlyCharName ?? ""}' known={knownCharNames.Count}");
         var wins = EnumChromiumWindows();
-        WriteDiagLog($"Chromium windows found: {wins.Count}");
+        diag.Line($"Chromium windows found: {wins.Count}");
         if (wins.Count == 0)
         {
             return new OsControlResult
@@ -1062,23 +1125,25 @@ public static class ChromiumController
             };
         }
 
-        var learnedTitles = LearnGameTitlesFromWindows(wins);
+        var (walkedWindows, learnedTitles) = WalkWindowsAndLearnTitles(wins, ct, diag);
         var prevFg = GetForegroundWindow();
         int totalTabsScanned = 0, matched = 0, reloaded = 0;
         var details = new List<string>();
 
         try
         {
-            foreach (var w in wins)
+            foreach (var item in walkedWindows)
             {
                 if (ct.IsCancellationRequested) break;
+                var w = item.Win;
                 try
                 {
-                    var wasMinimized = IsIconic(w.Handle);
-                    var (tabs, btns, edits) = WalkBrowserChromeWithRetry(w.Handle);
-                    var activeAddr = ReadAddressBarUrl(edits);
+                    var wasMinimized = item.WasMinimized;
+                    var tabs = item.Tabs;
+                    var btns = item.Buttons;
+                    var activeAddr = item.ActiveAddr;
                     totalTabsScanned += tabs.Count;
-                    WriteDiagLog($"Win [{w.ProcName}] HWND={w.Handle} min={wasMinimized} tabs={tabs.Count} btns={btns.Count} addr='{activeAddr}' title='{w.Title}'");
+                    diag.Line($"Win [{w.ProcName}] HWND={w.Handle} min={wasMinimized} tabs={tabs.Count} btns={btns.Count} addr='{activeAddr}' title='{w.Title}'");
 
                     var targets = new List<(AutomationElement tab, string name)>();
                     if (!string.IsNullOrWhiteSpace(onlyCharName))
@@ -1103,8 +1168,13 @@ public static class ChromiumController
                             try { tn = tab.Current.Name ?? ""; } catch { continue; }
                             var byTitle = IsGameTabTitle(tn, knownCharNames, learnedTitles);
                             var byActiveUrl = IsTabSelected(tab) && activeAddr.Contains("webl1.com", StringComparison.OrdinalIgnoreCase);
-                            WriteDiagLog($"   Tab '{tn}' byTitle={byTitle} byActiveUrl={byActiveUrl}");
+                            diag.Line($"   Tab '{tn}' byTitle={byTitle} byActiveUrl={byActiveUrl}");
                             if (!byTitle && !byActiveUrl) continue;
+                            var cleanTn = CleanTabName(tn);
+                            if (cdpHandledExactTitles != null && !string.IsNullOrWhiteSpace(cleanTn) && cdpHandledExactTitles.Contains(cleanTn))
+                            {
+                                continue;
+                            }
                             if (skipCharNames.Any(sn => !string.IsNullOrWhiteSpace(sn) && tn.Contains(sn, StringComparison.OrdinalIgnoreCase)))
                             {
                                 details.Add($"跳過：[{w.ProcName}] {tn}");
@@ -1119,7 +1189,7 @@ public static class ChromiumController
 
                     // Bring Chromium window forward so toolbar InvokePattern & Ctrl+R work reliably even if minimized/occluded
                     ForceForegroundWindow(w.Handle);
-                    Thread.Sleep(wasMinimized ? 180 : 90);
+                    if (SleepCancelable(wasMinimized ? 180 : 90, ct)) break;
 
                     var origSelected = tabs.FirstOrDefault(IsTabSelected);
 
@@ -1127,7 +1197,7 @@ public static class ChromiumController
                     {
                         if (ct.IsCancellationRequested) break;
                         SelectTabItem(tab);
-                        Thread.Sleep(130);
+                        if (SleepCancelable(130, ct)) break;
 
                         var (_, curBtns, curEdits) = WalkBrowserChrome(w.Handle);
                         var addr = ReadAddressBarUrl(curEdits);
@@ -1135,18 +1205,18 @@ public static class ChromiumController
                             (addr.Contains('.') || addr.StartsWith("http", StringComparison.OrdinalIgnoreCase) || addr.StartsWith("chrome", StringComparison.OrdinalIgnoreCase)) &&
                             !addr.Contains("webl1.com", StringComparison.OrdinalIgnoreCase))
                         {
-                            WriteDiagLog($"   SKIP non-game addr='{addr}' for tab '{tn}'");
+                            diag.Line($"   SKIP non-game addr='{addr}' for tab '{tn}'");
                             details.Add($"安全略過非遊戲網址：{addr}");
                             continue;
                         }
 
                         var via = TriggerReloadOnWindow(w.Handle, curBtns.Count > 0 ? curBtns : btns);
-                        WriteDiagLog($"   RELOAD tab '{tn}' addr='{addr}' via='{via}'");
+                        diag.Line($"   RELOAD tab '{tn}' addr='{addr}' via='{via}'");
                         if (!string.IsNullOrEmpty(via))
                         {
                             reloaded++;
                             details.Add($"[{w.ProcName}] {via}：{tn}");
-                            if (staggerMs > 0) Thread.Sleep(staggerMs);
+                            if (SleepCancelable(staggerMs, ct)) break;
                         }
                     }
 
@@ -1155,7 +1225,7 @@ public static class ChromiumController
                         try { SelectTabItem(origSelected); } catch { }
                     }
                 }
-                catch (Exception ex) { WriteDiagLog($"Win loop err: {ex.Message}"); }
+                catch (Exception ex) { diag.Line($"Win loop err: {ex.Message}"); }
             }
         }
         finally

@@ -5,24 +5,24 @@
         Width="1120" Height="780"
         MinWidth="920" MinHeight="620"
         WindowStartupLocation="CenterOwner"
-        Background="#09101E"
-        Foreground="#EEF5FF"
+        Background="#07090F"
+        Foreground="#F3F6FC"
         FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
         Loaded="Window_Loaded">
     <Window.Resources>
         <Style x:Key="NaCard" TargetType="Border">
-            <Setter Property="Background" Value="#111C30"/>
-            <Setter Property="BorderBrush" Value="#243A5E"/>
+            <Setter Property="Background" Value="#0E121C"/>
+            <Setter Property="BorderBrush" Value="#1D2434"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="10"/>
             <Setter Property="Padding" Value="12,10"/>
             <Setter Property="Margin" Value="5"/>
         </Style>
         <Style x:Key="NaInp" TargetType="TextBox">
-            <Setter Property="Background" Value="#0A1324"/>
-            <Setter Property="Foreground" Value="#EEF5FF"/>
-            <Setter Property="CaretBrush" Value="#3EE0CF"/>
-            <Setter Property="BorderBrush" Value="#2B446C"/>
+            <Setter Property="Background" Value="#090C14"/>
+            <Setter Property="Foreground" Value="#F3F6FC"/>
+            <Setter Property="CaretBrush" Value="#2DD4BF"/>
+            <Setter Property="BorderBrush" Value="#252E42"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="5,3"/>
             <Setter Property="FontSize" Value="12"/>
@@ -54,6 +54,13 @@
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Margin" Value="4,0,6,0"/>
+            <Setter Property="ItemsPanel">
+                <Setter.Value>
+                    <ItemsPanelTemplate>
+                        <VirtualizingStackPanel VirtualizationMode="Recycling"/>
+                    </ItemsPanelTemplate>
+                </Setter.Value>
+            </Setter>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ComboBox">
@@ -88,8 +95,8 @@
                                    AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
                                 <Border Background="#111C30" BorderBrush="#32507D" BorderThickness="1" CornerRadius="6"
                                         MinWidth="{TemplateBinding ActualWidth}" Margin="0,2,0,0" Padding="2">
-                                    <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
-                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    <ScrollViewer MaxHeight="260" CanContentScroll="True" VerticalScrollBarVisibility="Auto">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
                                     </ScrollViewer>
                                 </Border>
                             </Popup>
@@ -217,7 +224,7 @@
                             <CheckBox x:Name="SecHunt" Content="⚔ 1. 狩獵與巡邏" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
                         </Border>
                         <WrapPanel Margin="0,0,0,7" VerticalAlignment="Center">
-                            <CheckBox x:Name="ChkRoamOn" Content="啟用巡邏範圍" Style="{StaticResource NaChk}" IsChecked="True" Checked="RoamOn_Changed"/>
+                            <CheckBox x:Name="ChkRoamOn" Content="啟用巡邏範圍" Style="{StaticResource NaChk}" IsChecked="True" Checked="RoamOn_Changed" Unchecked="RoamOn_Changed"/>
                             <TextBox x:Name="TxtRoamRange" Style="{StaticResource NaInp}" Text="20"/>
                             <TextBlock Text="格（0=原地站著打，1～60）" Foreground="#94AECB" FontSize="11.5" VerticalAlignment="Center"/>
                         </WrapPanel>
@@ -225,7 +232,7 @@
                             <TextBlock Text="打法：" Foreground="#C6DAFA" FontSize="12" VerticalAlignment="Center"/>
                             <ComboBox x:Name="CmbChase" Style="{StaticResource NaCmb}" Width="210" SelectedIndex="0" SelectionChanged="CmbChase_SelectionChanged">
                                 <ComboBoxItem Content="原本（打得多、會跑遠）" Tag="0"/>
-                                <ComboBoxItem Content="不追怪（不跑遠、自動開巡邏）" Tag="1"/>
+                                <ComboBoxItem Content="不追怪（不跑遠·選取時自動開巡邏）" Tag="1"/>
                             </ComboBox>
                         </WrapPanel>
                         <WrapPanel Margin="0,0,0,7">
@@ -486,13 +493,41 @@
                             <TextBox x:Name="TxtConvGap" Style="{StaticResource NaInp}" Width="40" Text="0"/>
                             <TextBlock Text="秒" Foreground="#C6DAFA" VerticalAlignment="Center"/>
                         </WrapPanel>
-                        <WrapPanel VerticalAlignment="Center">
+                        <WrapPanel VerticalAlignment="Center" Margin="0,0,0,7">
                             <CheckBox x:Name="ChkImmuneOn" Content="被怪圍才放聖結界" Style="{StaticResource NaChk}"/>
                             <TextBlock Text="周圍≥" Foreground="#C6DAFA" VerticalAlignment="Center"/>
                             <TextBox x:Name="TxtImmuneN" Style="{StaticResource NaInp}" Width="40" Text="3"/>
                             <TextBlock Text="隻" Foreground="#C6DAFA" VerticalAlignment="Center" Margin="0,0,10,0"/>
                             <CheckBox x:Name="ChkMagicHelmOn" Content="用魔法頭盔放輔助" Style="{StaticResource NaChk}"/>
                         </WrapPanel>
+                        <Border BorderBrush="#1F3457" BorderThickness="0,1,0,0" Padding="0,7,0,0">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,5">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="BtnBuffsAll" Content="全選" Style="{StaticResource DarkBtn}" Padding="7,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnBuffsAll_Click"/>
+                                        <Button x:Name="BtnBuffsNone" Content="全不選" Style="{StaticResource DarkBtn}" Padding="7,2" FontSize="10.5" Click="BtnBuffsNone_Click"/>
+                                    </StackPanel>
+                                    <WrapPanel VerticalAlignment="Center">
+                                        <TextBlock Text="✨ 輔助魔法(Buffs)：" Foreground="#E4C8FF" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <ComboBox x:Name="CmbBuffsMode" Style="{StaticResource NaCmb}" Width="126" SelectedIndex="0"
+                                                  ToolTip="控制遊戲內建 AUTO 自動施放的輔助魔法清單（會自動依各角色已學技能安全過濾）">
+                                            <ComboBoxItem Content="維持原設" Tag="keep"/>
+                                            <ComboBoxItem Content="套用下方勾選" Tag="set"/>
+                                            <ComboBoxItem Content="已學輔助全開" Tag="all"/>
+                                            <ComboBoxItem Content="全部關閉清空" Tag="clear"/>
+                                            <ComboBoxItem Content="追加下方勾選" Tag="add"/>
+                                            <ComboBoxItem Content="移除下方勾選" Tag="remove"/>
+                                        </ComboBox>
+                                        <TextBlock x:Name="TxtBuffsCount" Text="已勾選 0 項" Foreground="#93C5FD" FontSize="11" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                                    </WrapPanel>
+                                </DockPanel>
+                                <Border Background="#0B1528" BorderBrush="#1E3357" BorderThickness="1" CornerRadius="6" Padding="7,5">
+                                    <ScrollViewer MaxHeight="116" VerticalScrollBarVisibility="Auto">
+                                        <WrapPanel x:Name="BuffsWrapPanel"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </Border>
 

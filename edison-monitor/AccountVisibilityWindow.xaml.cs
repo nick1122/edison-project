@@ -49,6 +49,8 @@ public partial class AccountVisibilityWindow : Window
     private readonly ObservableCollection<AccountVisibilityRow> _viewRows = new();
     private readonly Func<bool, List<string>, string?, Task<AccountFilterConfig?>> _onSaveAsync;
     private bool _filterEnabled;
+    private bool _isBusy;
+    private bool _isClosing;
 
     public AccountFilterConfig? ResultFilter { get; private set; }
 
@@ -58,6 +60,7 @@ public partial class AccountVisibilityWindow : Window
         Func<bool, List<string>, string?, Task<AccountFilterConfig?>> onSaveAsync)
     {
         InitializeComponent();
+        Closing += (_, _) => _isClosing = true;
         _onSaveAsync = onSaveAsync;
         _filterEnabled = currentFilter.Enabled;
         AccountsGrid.ItemsSource = _viewRows;
@@ -235,67 +238,95 @@ public partial class AccountVisibilityWindow : Window
 
     private async void PruneOfflineBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy || _isClosing) return;
         SetBusy(true);
         try
         {
             var keys = _allRows.Where(r => r.IsChecked).Select(r => r.CharKey).ToList();
             var updated = await _onSaveAsync(_filterEnabled, keys, "prune-offline");
+            if (_isClosing) return;
             if (updated != null)
             {
-                var keepSet = new HashSet<string>((updated.Known ?? new List<KnownAccountItem>()).Select(x => x.CharKey), StringComparer.Ordinal);
+                var keepSet = new HashSet<string>((updated.Known ?? new List<KnownAccountItem>()).Select(x => x.CharKey ?? ""), StringComparer.Ordinal);
                 _allRows.RemoveAll(r => !r.IsOnline && !r.IsChecked && !keepSet.Contains(r.CharKey));
                 RefreshView();
                 StatusMsgText.Text = "🧹 已清理未勾選的離線歷史帳號";
             }
             else StatusMsgText.Text = "⚠ 清理失敗，請確認本機同步服務已連線";
         }
-        finally { SetBusy(false); }
+        catch (Exception ex)
+        {
+            if (!_isClosing) StatusMsgText.Text = $"⚠ 清理異常：{ex.Message}";
+        }
+        finally
+        {
+            if (!_isClosing) SetBusy(false);
+        }
     }
 
     private async void ShowAllBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy || _isClosing) return;
         SetBusy(true);
         try
         {
             var keys = _allRows.Where(r => r.IsChecked).Select(r => r.CharKey).ToList();
             var updated = await _onSaveAsync(false, keys, null);
+            if (_isClosing) return;
             if (updated != null)
             {
                 ResultFilter = updated;
-                DialogResult = true;
+                try { DialogResult = true; } catch (InvalidOperationException) { }
                 Close();
             }
             else StatusMsgText.Text = "⚠ 儲存失敗，請確認本機同步服務已連線";
         }
-        finally { SetBusy(false); }
+        catch (Exception ex)
+        {
+            if (!_isClosing) StatusMsgText.Text = $"⚠ 儲存異常：{ex.Message}";
+        }
+        finally
+        {
+            if (!_isClosing) SetBusy(false);
+        }
     }
 
     private async void SaveApplyBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy || _isClosing) return;
         SetBusy(true);
         try
         {
             var keys = _allRows.Where(r => r.IsChecked).Select(r => r.CharKey).ToList();
             var updated = await _onSaveAsync(true, keys, null);
+            if (_isClosing) return;
             if (updated != null)
             {
                 ResultFilter = updated;
-                DialogResult = true;
+                try { DialogResult = true; } catch (InvalidOperationException) { }
                 Close();
             }
             else StatusMsgText.Text = "⚠ 儲存失敗，請確認本機同步服務已連線";
         }
-        finally { SetBusy(false); }
+        catch (Exception ex)
+        {
+            if (!_isClosing) StatusMsgText.Text = $"⚠ 儲存異常：{ex.Message}";
+        }
+        finally
+        {
+            if (!_isClosing) SetBusy(false);
+        }
     }
 
     private void CancelBtn_Click(object sender, RoutedEventArgs e)
     {
-        DialogResult = false;
+        try { DialogResult = false; } catch (InvalidOperationException) { }
         Close();
     }
 
     private void SetBusy(bool busy)
     {
+        _isBusy = busy;
         SaveApplyBtn.IsEnabled = !busy;
         ShowAllBtn.IsEnabled = !busy;
         PruneOfflineBtn.IsEnabled = !busy;

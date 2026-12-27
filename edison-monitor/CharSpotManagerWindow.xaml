@@ -1,0 +1,229 @@
+<Window x:Class="EdisonMonitor.CharSpotManagerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="🗺 全艦隊各角色練功點總控中心"
+        Width="1120" Height="740"
+        MinWidth="900" MinHeight="560"
+        WindowStartupLocation="CenterOwner"
+        Background="#07090F"
+        Foreground="#F3F6FC"
+        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif">
+    <Window.Resources>
+        <Style x:Key="CmBtn" TargetType="Button">
+            <Setter Property="Background" Value="#151B27"/>
+            <Setter Property="Foreground" Value="#D8E1EE"/>
+            <Setter Property="BorderBrush" Value="#252E42"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,4.5"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#1F3457"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#3EE0CF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CmPriBtn" TargetType="Button" BasedOn="{StaticResource CmBtn}">
+            <Setter Property="Background" Value="#13424E"/>
+            <Setter Property="BorderBrush" Value="#3EE0CF"/>
+            <Setter Property="Foreground" Value="#9EFBF0"/>
+        </Style>
+        <Style x:Key="CmGoldBtn" TargetType="Button" BasedOn="{StaticResource CmBtn}">
+            <Setter Property="Background" Value="#3A2C0E"/>
+            <Setter Property="BorderBrush" Value="#D6A432"/>
+            <Setter Property="Foreground" Value="#FFE694"/>
+        </Style>
+        <Style x:Key="CmPurBtn" TargetType="Button" BasedOn="{StaticResource CmBtn}">
+            <Setter Property="Background" Value="#2B1B4D"/>
+            <Setter Property="BorderBrush" Value="#8B5CF6"/>
+            <Setter Property="Foreground" Value="#DDD6FE"/>
+        </Style>
+        <Style x:Key="CmInp" TargetType="TextBox">
+            <Setter Property="Background" Value="#090C14"/>
+            <Setter Property="Foreground" Value="#F3F6FC"/>
+            <Setter Property="CaretBrush" Value="#2DD4BF"/>
+            <Setter Property="BorderBrush" Value="#252E42"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="6,3.5"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="DataGridColumnHeader">
+            <Setter Property="Background" Value="#121E34"/>
+            <Setter Property="Foreground" Value="#8DA2C0"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="BorderBrush" Value="#1E304E"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="14,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#0F2622" BorderBrush="#266B5B" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,8">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="🗺 全艦隊各角色練功點總控中心" FontSize="15" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center"/>
+                    <Border Background="#123830" BorderBrush="#267963" BorderThickness="1" CornerRadius="8" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="SummaryText" Text="—" FontSize="11" Foreground="#A7F3D0"/>
+                    </Border>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="📤 匯出 JSON" Style="{StaticResource CmBtn}" Margin="0,0,6,0" Click="ExportJson_Click"/>
+                    <Button Content="📥 匯入 JSON" Style="{StaticResource CmBtn}" Margin="0,0,6,0" Click="ImportJson_Click"/>
+                    <Button Content="✕ 關閉" Style="{StaticResource CmBtn}" Click="CloseBtn_Click"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Global Auto-Hunting Settings -->
+        <Border Grid.Row="1" Background="#0B1322" BorderBrush="#1F2A40" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,7">
+            <WrapPanel VerticalAlignment="Center">
+                <TextBlock Text="🤖 自動練功系統：" Foreground="#6EE7B7" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <CheckBox x:Name="CfgGuardChk" Content="啟用自動練功管理" Foreground="#E2E8F0" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <CheckBox x:Name="CfgAutoBootChk" Content="🚀 進圖自動前往" IsChecked="True" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="角色剛登入進圖、重連或重載後自動前往各自練功點"/>
+                <TextBlock Text="進圖緩" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgBootDelayBox" Style="{StaticResource CmInp}" Width="38" Text="4" Margin="0,0,7,0" ToolTip="進圖後等待幾秒再出發"/>
+                <TextBlock Text="返場緩" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgTownDelayBox" Style="{StaticResource CmInp}" Width="38" Text="6" Margin="0,0,7,0" ToolTip="城鎮安全區整備幾秒後返場"/>
+                <TextBlock Text="偏離" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgDriftBox" Style="{StaticResource CmInp}" Width="42" Text="28" Margin="0,0,7,0"/>
+                <TextBlock Text="上限次" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgMaxRetBox" Style="{StaticResource CmInp}" Width="38" Text="3" Margin="0,0,7,0"/>
+                <TextBlock Text="視窗分" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgWinBox" Style="{StaticResource CmInp}" Width="42" Text="60" Margin="0,0,7,0"/>
+                <TextBlock Text="回點秒" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgDelayBox" Style="{StaticResource CmInp}" Width="38" Text="8" Margin="0,0,7,0"/>
+                <TextBlock Text="受阻次" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgMaxFailsBox" Style="{StaticResource CmInp}" Width="36" Text="5" Margin="0,0,8,0" ToolTip="連續出發失敗幾次後標記受阻"/>
+                <CheckBox x:Name="CfgEnsureChk" Content="補AUTO" IsChecked="True" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                <CheckBox x:Name="CfgSkipPkChk" Content="跳PK" IsChecked="True" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                <CheckBox x:Name="CfgReviveChk" Content="自動復活" IsChecked="True" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <Button Content="💾 儲存全域設定" Style="{StaticResource CmPriBtn}" Click="SaveCfg_Click"/>
+            </WrapPanel>
+        </Border>
+
+        <!-- Batch Assign -->
+        <Border Grid.Row="2" Background="#0C1428" BorderBrush="#393A78" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,7">
+            <WrapPanel VerticalAlignment="Center">
+                <Button Content="☑ 全選" Style="{StaticResource CmBtn}" Padding="7,3.5" FontSize="11" Margin="0,0,4,0" Click="SelectAllRows_Click" ToolTip="全選下方列表中的所有角色"/>
+                <Button Content="☐ 全不選" Style="{StaticResource CmBtn}" Padding="7,3.5" FontSize="11" Margin="0,0,8,0" Click="ClearRows_Click" ToolTip="取消所有勾選"/>
+                <TextBlock Text="🧩 批次指派（勾選/全體）：" Foreground="#C4B5FD" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <ComboBox x:Name="BatchSpotCombo" Width="250" Margin="0,0,6,0"/>
+                <ComboBox x:Name="BatchSlotCombo" Width="88" SelectedIndex="0" Margin="0,0,6,0">
+                    <ComboBoxItem Content="設為主點" Tag="primary"/>
+                    <ComboBoxItem Content="設為備用點" Tag="backup"/>
+                </ComboBox>
+                <ComboBox x:Name="BatchAutoCombo" Width="114" SelectedIndex="0" Margin="0,0,6,0">
+                    <ComboBoxItem Content="🤖 內建AUTO" Tag="game"/>
+                    <ComboBoxItem Content="⚙ 修改AUTO" Tag="edison"/>
+                    <ComboBoxItem Content="🗺 路徑掛機" Tag="path"/>
+                    <ComboBoxItem Content="⏹ 僅待命" Tag="none"/>
+                </ComboBox>
+                <TextBlock Text="散點半徑" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                <ComboBox x:Name="BatchSpreadCombo" Width="62" SelectedIndex="1" Margin="0,0,8,0">
+                    <ComboBoxItem Content="0 格" Tag="0"/>
+                    <ComboBoxItem Content="2 格" Tag="2"/>
+                    <ComboBoxItem Content="3 格" Tag="3"/>
+                    <ComboBoxItem Content="4 格" Tag="4"/>
+                </ComboBox>
+                <Button Content="🧩 套用指派" Style="{StaticResource CmPurBtn}" Margin="0,0,5,0" Click="BatchAssign_Click"/>
+                <Button Content="🚀 指派並出發" Style="{StaticResource CmPriBtn}" Margin="0,0,5,0" Click="BatchAssignGo_Click"/>
+                <Button Content="▶ 啟動／繼續" Tag="start-auto-hunt" Style="{StaticResource CmPriBtn}" Margin="0,0,5,0" Click="ControlSelected_Click" ToolTip="依各角色的排程與條件啟動練功。未勾選時沿用主畫面範圍"/>
+                <Button Content="⏸ 暫停" Tag="pause-auto-hunt" Style="{StaticResource CmGoldBtn}" Margin="0,0,5,0" Click="ControlSelected_Click" ToolTip="暫停練功並保留進度。未勾選時沿用主畫面範圍"/>
+                <Button Content="■ 停止" Tag="stop-auto-hunt" Style="{StaticResource CmBtn}" Background="#3A1520" BorderBrush="#9B2C43" Foreground="#FDA4AF" Margin="0,0,5,0" Click="ControlSelected_Click" ToolTip="停止練功並保留設定。未勾選時沿用主畫面範圍"/>
+                <Button Content="↺ 重置喚醒" Style="{StaticResource CmBtn}" Click="ResetAll_Click"/>
+            </WrapPanel>
+        </Border>
+
+        <!-- Fleet Plans -->
+        <Border Grid.Row="3" Background="#0B111E" BorderBrush="#1F2A40" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,8">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                    <TextBlock Text="🗂 艦隊點位方案：" Foreground="#FCD34D" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="NewPlanNameBox" Style="{StaticResource CmInp}" Width="180" Margin="0,0,6,0"/>
+                    <Button Content="⭐ 存為方案" Style="{StaticResource CmGoldBtn}" Click="SavePlan_Click"/>
+                </StackPanel>
+                <WrapPanel x:Name="PlansWrap" Orientation="Horizontal" VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+
+        <!-- All Characters Matrix -->
+        <DataGrid x:Name="FleetGrid" Grid.Row="4" AutoGenerateColumns="False" IsReadOnly="False" CanUserAddRows="False"
+                  FrozenColumnCount="1"
+                  Background="#0A101C" Foreground="#F3F6FC" RowBackground="#0C1322" AlternatingRowBackground="#10192C"
+                  BorderBrush="#1F2A40" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#192338"
+                  HeadersVisibility="Column" RowHeight="43">
+            <DataGrid.Columns>
+                <DataGridTemplateColumn Width="42" CanUserResize="False" CanUserReorder="False">
+                    <DataGridTemplateColumn.Header>
+                        <CheckBox x:Name="FleetHeaderCheckAll" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  Click="FleetHeaderCheckAll_Click" ToolTip="全選／取消全選所有角色"/>
+                    </DataGridTemplateColumn.Header>
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="角色 / 主機" Binding="{Binding CharHost}" Width="1.2*" MinWidth="150" IsReadOnly="True"/>
+                <DataGridTextColumn Header="目前位置" Binding="{Binding CurrentLoc}" Width="1.15*" MinWidth="145" IsReadOnly="True"/>
+                <DataGridTextColumn Header="主練功點 / AUTO" Binding="{Binding PrimarySummary}" Width="1.55*" MinWidth="190" IsReadOnly="True"/>
+                <DataGridTextColumn Header="備用點 / 上限" Binding="{Binding BackupSummary}" Width="1.15*" MinWidth="140" IsReadOnly="True"/>
+                <DataGridTemplateColumn Header="練功狀態與診斷" Width="1.4*" MinWidth="158" SortMemberPath="StatusLabel" IsReadOnly="True">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <StackPanel VerticalAlignment="Center" Margin="4,0" ToolTip="{Binding ProgressText}">
+                                <TextBlock Text="{Binding StatusLabel}" Foreground="{Binding StateColor}" FontWeight="SemiBold" FontSize="11.5" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding ProgressText}" Foreground="#AEC1DC" FontSize="10.5" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="優先/分組" Binding="{Binding MetaTag}" Width="0.7*" MinWidth="84" IsReadOnly="True"/>
+                <DataGridTemplateColumn Header="操作" Width="178">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="🎯 編輯" Style="{StaticResource CmPriBtn}" Padding="6,2.5" FontSize="11" Margin="0,0,4,0" Click="RowEdit_Click"/>
+                                <Button Content="🚀 出發" Style="{StaticResource CmGoldBtn}" Padding="6,2.5" FontSize="11" Margin="0,0,4,0" Visibility="{Binding GoVis}" Click="RowGo_Click"/>
+                                <Button Content="📌 鎖現位" Style="{StaticResource CmBtn}" Padding="6,2.5" FontSize="11" Click="RowLock_Click"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <!-- Footer -->
+        <Border Grid.Row="5" Background="#0D1422" BorderBrush="#1F2A40" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,8,0,0">
+            <DockPanel LastChildFill="False">
+                <TextBlock x:Name="FooterStatusText" DockPanel.Dock="Left" Text="勾選角色以操作練功。未勾選時沿用主畫面範圍。" FontSize="11.5" Foreground="#ADC1DE" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="440"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="📌 全體鎖現位" Style="{StaticResource CmGoldBtn}" Margin="0,0,6,0" Click="CaptureAll_Click"/>
+                    <Button Content="🧭 僅派未到位" Style="{StaticResource CmBtn}" Margin="0,0,6,0" Click="GoMissing_Click"/>
+                    <Button Content="🚀 全體各自出發" Style="{StaticResource CmPriBtn}" Click="GoAll_Click"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

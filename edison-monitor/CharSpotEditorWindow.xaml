@@ -1,0 +1,229 @@
+<Window x:Class="EdisonMonitor.CharSpotEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="🎯 設定角色專屬練功點"
+        Width="900" Height="710"
+        MinWidth="760" MinHeight="560"
+        WindowStartupLocation="CenterOwner"
+        Background="#07090F"
+        Foreground="#F3F6FC"
+        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif">
+    <Window.Resources>
+        <Style x:Key="CsBtn" TargetType="Button">
+            <Setter Property="Background" Value="#151B27"/>
+            <Setter Property="Foreground" Value="#D8E1EE"/>
+            <Setter Property="BorderBrush" Value="#252E42"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,4.5"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#1F3457"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#3EE0CF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CsPriBtn" TargetType="Button" BasedOn="{StaticResource CsBtn}">
+            <Setter Property="Background" Value="#13424E"/>
+            <Setter Property="BorderBrush" Value="#3EE0CF"/>
+            <Setter Property="Foreground" Value="#9EFBF0"/>
+        </Style>
+        <Style x:Key="CsGoldBtn" TargetType="Button" BasedOn="{StaticResource CsBtn}">
+            <Setter Property="Background" Value="#3A2C0E"/>
+            <Setter Property="BorderBrush" Value="#D6A432"/>
+            <Setter Property="Foreground" Value="#FFE694"/>
+        </Style>
+        <Style x:Key="CsDangerBtn" TargetType="Button" BasedOn="{StaticResource CsBtn}">
+            <Setter Property="Background" Value="#3D1622"/>
+            <Setter Property="BorderBrush" Value="#B03A52"/>
+            <Setter Property="Foreground" Value="#FFA3B2"/>
+        </Style>
+        <Style x:Key="CsInp" TargetType="TextBox">
+            <Setter Property="Background" Value="#090C14"/>
+            <Setter Property="Foreground" Value="#F3F6FC"/>
+            <Setter Property="CaretBrush" Value="#2DD4BF"/>
+            <Setter Property="BorderBrush" Value="#252E42"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="6,4"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="CsLbl" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#94A3B8"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,4,0"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="14,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#0F2622" BorderBrush="#266B5B" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,10">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="TitleText" Text="🎯 設定角色專屬練功點" FontSize="14.5" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center"/>
+                    <Border Background="#123830" BorderBrush="#267963" BorderThickness="1" CornerRadius="8" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="CharMetaText" Text="—" FontSize="11" Foreground="#A7F3D0"/>
+                    </Border>
+                    <Border Background="#121E34" BorderBrush="#2C3E5E" BorderThickness="1" CornerRadius="8" Padding="8,2" Margin="6,0,0,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="LivePosText" Text="現位：—" FontSize="11" Foreground="#CBD5E1"/>
+                    </Border>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <CheckBox x:Name="ChkEnabled" Content="啟用此角色專屬點" IsChecked="True" Foreground="#A7F3D0" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <Button Content="✕ 關閉" Style="{StaticResource CsBtn}" Click="CloseBtn_Click"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Body -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <!-- Favorites Bar -->
+                <Border Background="#0A111F" BorderBrush="#1F2A40" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,9">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" Text="⭐ 此角常用點：" Foreground="#FCD34D" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <Button DockPanel.Dock="Right" Content="＋ 存入常用" Style="{StaticResource CsBtn}" Padding="7,3" FontSize="11" Click="AddFavBtn_Click"/>
+                        <WrapPanel x:Name="FavsWrap" Orientation="Horizontal" VerticalAlignment="Center"/>
+                    </DockPanel>
+                </Border>
+
+                <!-- Primary Spot Card -->
+                <Border Background="#0B1322" BorderBrush="#256D65" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,9">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock DockPanel.Dock="Left" Text="🎯 主練功點（Primary Spot）" FontSize="12.5" FontWeight="Bold" Foreground="#6EE7B7" VerticalAlignment="Center"/>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="📍 帶入角色目前位置" Style="{StaticResource CsGoldBtn}" Margin="0,0,6,0" Click="UseCurPrimary_Click"/>
+                                <Button Content="⇄ 主備互換" Style="{StaticResource CsBtn}" Click="SwapPB_Click"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <Grid Margin="0,0,0,7">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="175"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="PrimarySearchBox" Grid.Column="0" Style="{StaticResource CsInp}" ToolTip="輸入關鍵字篩選傳送點／常用點／傲慢樓層" TextChanged="PrimarySearchBox_TextChanged"/>
+                            <ComboBox x:Name="PrimaryPickerCombo" Grid.Column="2" SelectionChanged="PrimaryPickerCombo_SelectionChanged"/>
+                        </Grid>
+                        <WrapPanel Margin="0,0,0,7">
+                            <TextBlock Text="名稱" Style="{StaticResource CsLbl}"/><TextBox x:Name="PNameBox" Style="{StaticResource CsInp}" Width="165" Margin="0,0,8,0"/>
+                            <TextBlock Text="地圖ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="PMapBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
+                            <TextBlock Text="X" Style="{StaticResource CsLbl}"/><TextBox x:Name="PXBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
+                            <TextBlock Text="Y" Style="{StaticResource CsLbl}"/><TextBox x:Name="PYBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
+                            <TextBlock Text="傳送ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="PTpBox" Style="{StaticResource CsInp}" Width="68" Text="0" Margin="0,0,8,0"/>
+                            <TextBlock Text="傲慢樓" Style="{StaticResource CsLbl}"/><TextBox x:Name="PToiBox" Style="{StaticResource CsInp}" Width="52" Text="0"/>
+                        </WrapPanel>
+                        <WrapPanel>
+                            <TextBlock Text="抵達後AUTO" Style="{StaticResource CsLbl}"/>
+                            <ComboBox x:Name="PAutoCombo" Width="132" Margin="0,0,8,0" SelectedIndex="0">
+                                <ComboBoxItem Content="🤖 遊戲內建 AUTO" Tag="game"/>
+                                <ComboBoxItem Content="⚙ 修改器 AUTO" Tag="edison"/>
+                                <ComboBoxItem Content="🗺 路徑掛機" Tag="path"/>
+                                <ComboBoxItem Content="⏹ 僅走到點待命" Tag="none"/>
+                            </ComboBox>
+                            <TextBlock Text="巡邏半徑" Style="{StaticResource CsLbl}"/><TextBox x:Name="PPatrolBox" Style="{StaticResource CsInp}" Width="48" Text="16" Margin="0,0,8,0"/>
+                            <TextBlock Text="抵達半徑" Style="{StaticResource CsLbl}"/><TextBox x:Name="PArriveBox" Style="{StaticResource CsInp}" Width="44" Text="2" Margin="0,0,8,0"/>
+                            <TextBlock Text="內建預設" Style="{StaticResource CsLbl}"/><ComboBox x:Name="PPresetCombo" Width="150" Margin="0,0,8,0"/>
+                            <CheckBox x:Name="PTightChk" Content="緊密疊點" Foreground="#CBD5E1" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Backup Spot Card -->
+                <Border Background="#0D1022" BorderBrush="#5B3FA6" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,9">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <CheckBox x:Name="ChkBackupEn" DockPanel.Dock="Left" Content="🔀 啟用備用練功點（主點遭打飛／偏離達上限時自動切往備用點續掛）" Foreground="#D8B4FE" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Checked="BackupToggle_Changed" Unchecked="BackupToggle_Changed"/>
+                            <Button DockPanel.Dock="Right" Content="📍 帶入現位為備用點" Style="{StaticResource CsBtn}" Click="UseCurBackup_Click"/>
+                        </DockPanel>
+                        <StackPanel x:Name="BackupFieldsPanel">
+                            <ComboBox x:Name="BackupPickerCombo" Margin="0,0,0,7" SelectionChanged="BackupPickerCombo_SelectionChanged"/>
+                            <WrapPanel Margin="0,0,0,7">
+                                <TextBlock Text="名稱" Style="{StaticResource CsLbl}"/><TextBox x:Name="BNameBox" Style="{StaticResource CsInp}" Width="165" Margin="0,0,8,0"/>
+                                <TextBlock Text="地圖ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="BMapBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
+                                <TextBlock Text="X" Style="{StaticResource CsLbl}"/><TextBox x:Name="BXBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
+                                <TextBlock Text="Y" Style="{StaticResource CsLbl}"/><TextBox x:Name="BYBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
+                                <TextBlock Text="傳送ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="BTpBox" Style="{StaticResource CsInp}" Width="68" Text="0"/>
+                            </WrapPanel>
+                            <WrapPanel>
+                                <TextBlock Text="備用AUTO" Style="{StaticResource CsLbl}"/>
+                                <ComboBox x:Name="BAutoCombo" Width="132" Margin="0,0,8,0" SelectedIndex="0">
+                                    <ComboBoxItem Content="🤖 遊戲內建 AUTO" Tag="game"/>
+                                    <ComboBoxItem Content="⚙ 修改器 AUTO" Tag="edison"/>
+                                    <ComboBoxItem Content="🗺 路徑掛機" Tag="path"/>
+                                    <ComboBoxItem Content="⏹ 僅走到點" Tag="none"/>
+                                </ComboBox>
+                                <TextBlock Text="巡邏半徑" Style="{StaticResource CsLbl}"/><TextBox x:Name="BPatrolBox" Style="{StaticResource CsInp}" Width="48" Text="16" Margin="0,0,8,0"/>
+                                <TextBlock Text="備用內建預設" Style="{StaticResource CsLbl}"/><ComboBox x:Name="BPresetCombo" Width="150"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Guard & Schedule Overrides -->
+                <Border Background="#0B111E" BorderBrush="#1F2A40" BorderThickness="1" CornerRadius="8" Padding="12,10">
+                    <StackPanel>
+                        <TextBlock Text="🛡 單角色守衛策略・排程・分組（數字留空沿用全域預設）" FontSize="12" FontWeight="Bold" Foreground="#93C5FD" Margin="0,0,0,8"/>
+                        <WrapPanel Margin="0,0,0,7">
+                            <TextBlock Text="達上限動作" Style="{StaticResource CsLbl}"/>
+                            <ComboBox x:Name="OnLimitCombo" Width="154" Margin="0,0,8,0" SelectedIndex="0">
+                                <ComboBoxItem Content="💤 回城安全休息" Tag="rest"/>
+                                <ComboBoxItem Content="🔀 自動切換備用點續掛" Tag="fallback"/>
+                                <ComboBoxItem Content="♾ 無限重返不休息" Tag="keep"/>
+                            </ComboBox>
+                            <TextBlock Text="偏離半徑" Style="{StaticResource CsLbl}"/><TextBox x:Name="DriftBox" Style="{StaticResource CsInp}" Width="54" Margin="0,0,8,0"/>
+                            <TextBlock Text="上限次數" Style="{StaticResource CsLbl}"/><TextBox x:Name="MaxRetBox" Style="{StaticResource CsInp}" Width="50" Margin="0,0,8,0"/>
+                            <TextBlock Text="回點等(秒)" Style="{StaticResource CsLbl}"/><TextBox x:Name="DelayBox" Style="{StaticResource CsInp}" Width="50" Margin="0,0,8,0"/>
+                            <TextBlock Text="回點血%" Style="{StaticResource CsLbl}"/><TextBox x:Name="MinHpBox" Style="{StaticResource CsInp}" Width="48" Text="60" Margin="0,0,8,0"/>
+                            <TextBlock Text="低金幣門檻" Style="{StaticResource CsLbl}"/><TextBox x:Name="MinGoldBox" Style="{StaticResource CsInp}" Width="78" Text="0"/>
+                        </WrapPanel>
+                        <WrapPanel>
+                            <CheckBox x:Name="ChkSched" Content="⏰ 啟用時段排程" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox x:Name="HoursBox" Style="{StaticResource CsInp}" Width="108" Text="00:00-24:00" Margin="0,0,10,0"/>
+                            <TextBlock Text="優先級(1-9)" Style="{StaticResource CsLbl}"/><TextBox x:Name="PrioBox" Style="{StaticResource CsInp}" Width="42" Text="5" Margin="0,0,10,0"/>
+                            <TextBlock Text="分組" Style="{StaticResource CsLbl}"/><TextBox x:Name="GroupBox" Style="{StaticResource CsInp}" Width="110" Margin="0,0,10,0"/>
+                            <TextBlock Text="備註" Style="{StaticResource CsLbl}"/><TextBox x:Name="NoteBox" Style="{StaticResource CsInp}" Width="210"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Footer -->
+        <Border Grid.Row="2" Background="#0D1422" BorderBrush="#1F2A40" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,10,0,0">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                    <Button Content="🗑 清除此角設點" Style="{StaticResource CsDangerBtn}" Margin="0,0,6,0" Click="ClearBtn_Click"/>
+                    <Button Content="↺ 重置守衛計數" Style="{StaticResource CsBtn}" Click="ResetTrackBtn_Click"/>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button x:Name="SaveOnlyBtn" Content="💾 僅儲存設點" Style="{StaticResource CsBtn}" Margin="0,0,8,0" Click="SaveOnlyBtn_Click"/>
+                    <Button x:Name="SaveGoBtn" Content="🚀 儲存並立即出發" Style="{StaticResource CsPriBtn}" Click="SaveGoBtn_Click"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

@@ -5,14 +5,14 @@
         Width="860" Height="640"
         MinWidth="720" MinHeight="480"
         WindowStartupLocation="CenterOwner"
-        Background="#09101E"
-        Foreground="#EEF5FF"
+        Background="#07090F"
+        Foreground="#F3F6FC"
         FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif">
     <Window.Resources>
         <Style x:Key="AvBtn" TargetType="Button">
-            <Setter Property="Background" Value="#16243D"/>
-            <Setter Property="Foreground" Value="#DCE9FC"/>
-            <Setter Property="BorderBrush" Value="#2A4268"/>
+            <Setter Property="Background" Value="#151B27"/>
+            <Setter Property="Foreground" Value="#D8E1EE"/>
+            <Setter Property="BorderBrush" Value="#252E42"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="10,5"/>
             <Setter Property="FontSize" Value="12"/>
@@ -52,10 +52,10 @@
         </Style>
 
         <Style x:Key="AvInp" TargetType="TextBox">
-            <Setter Property="Background" Value="#0A1324"/>
-            <Setter Property="Foreground" Value="#EEF5FF"/>
-            <Setter Property="CaretBrush" Value="#3EE0CF"/>
-            <Setter Property="BorderBrush" Value="#2B446C"/>
+            <Setter Property="Background" Value="#090C14"/>
+            <Setter Property="Foreground" Value="#F3F6FC"/>
+            <Setter Property="CaretBrush" Value="#2DD4BF"/>
+            <Setter Property="BorderBrush" Value="#252E42"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="8,5"/>
             <Setter Property="FontSize" Value="12"/>
@@ -134,6 +134,7 @@
                       CanUserResizeRows="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                       HorizontalGridLinesBrush="#1B2C47" Background="Transparent" BorderThickness="0"
                       SelectionMode="Single" SelectionUnit="FullRow"
+                      EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"
                       RowBackground="#111B2E" AlternatingRowBackground="#142038" Foreground="#EEF5FF"
                       MouseDoubleClick="AccountsGrid_MouseDoubleClick">
                 <DataGrid.Columns>
