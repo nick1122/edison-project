@@ -416,3 +416,100 @@ test('SSH retries an error without exit, keeps a healthy tunnel during WS failur
   assert.equal((await hub.status()).transport, 'ws');
   assert.equal(procs.length, 4);
 });
+
+// The upstream sends sparse row updates only after explicit negotiation.
+test('compact bridge rejects a gap and wrong identity, then accepts a fresh baseline', async t => {
+  const hub = await simulatedBridge(t, async () => new Response('{}'));
+  const ws = hub.sockets[0];
+  ws.open();
+  ws.receive({ ...frame(10, { _rev: 1, nativeAuto: { live: true }, loginStatus: 'ok' }), compact: 1 });
+  await hub.advance(20);
+  const delta = (base, extra = {}) => ({
+    type: 'snapshot', bootId: 'boot', now: Date.now(), compact: 1,
+    characters: [{ tabId: 'tab', charKey: 's2:1', hp: 2, _omit: 15, _base: base, _rev: base+1, ...extra }]
+  });
+  ws.receive(delta(1, { _drop: ['loginStatus'] }));
+  let c = (await hub.snapshot()).characters[0];
+  assert.equal(c.hp, 2);
+  assert.equal(c.loginStatus, undefined);
+  assert.deepEqual(c.nativeAuto, { live: true });
+  assert.equal(c._rev, undefined);
+  await hub.advance(20);
+  ws.receive(delta(3, { hp: 1 }));
+  ws.receive(delta(2, { hp: 1, charKey: 's2:2' }));
+  assert.equal(ws.sent.filter(s => s === 'refresh').length, 1);
+  assert.equal((await hub.snapshot()).characters[0].hp, 2);
+  ws.receive({ ...frame(90, { _rev: 1, charKey: 's2:2' }), compact: 1 });
+  c = (await hub.snapshot()).characters[0];
+  assert.equal(c.hp, 90);
+  assert.equal(c.nativeAuto, undefined);
+});
+
+test('compact bridge shrinks 18 unchanged rows, preserves updates and responds to refresh', async t => {
+  const a = await host(t, 'a');
+  const seed = Array.from({ length: 18 }, (_, i) => ({
+    tabId: 't' + i, charId: i + 1, reportSeq: 1, nativeAuto: { idx: i },
+    loginStage: 'in-world', loginCharName: 'hero'+i, inWorld: true
+  }));
+  await Promise.all(seed.map(s => a.report(s)));
+  const messages = [];
+  const socket = new WebSocket(a.cfg.url.replace('http:', 'ws:') + '/api/monitor/ws?tk=' + a.cfg.token + '&role=bridge&delta=1&compact=1');
+  t.after(() => socket.close());
+  socket.onmessage = e => { const s = JSON.parse(e.data); if (s.type === 'snapshot') messages.push(s); };
+  await waitUntil(() => messages, ms => ms.length);
+  const full = messages[0];
+  assert.equal(full.compact, 1);
+  assert.equal(full.characters.length, 18);
+  await a.report({ ...seed[0], reportSeq: 2, hp: 23, nativeAuto: { idx: 99 } });
+  await waitUntil(() => messages, ms => ms.some(m => m.characters.some(x => x.hp === 23)));
+  const delta = messages.find(m => m.characters.some(x => x.hp === 23));
+  assert.ok(JSON.stringify(delta).length < JSON.stringify(full).length * 0.4);
+  assert.equal(delta.characters.find(x => x.tabId === 't0').nativeAuto.idx, 99);
+  const num = messages.length;
+  socket.send('{"type":"refresh"}');
+  await waitUntil(() => messages, ms => ms.slice(num).some(m => m.characters.every(x => x._rev === 1)));
+  const hub = await host(t, 'hub', [a.cfg]);
+  await waitUntil(hub.snapshot, s => s.characters.length === 18);
+  await a.report({ ...seed[1], reportSeq: 2, hp: 42, loginStage: 'reconnecting' });
+  const s = await waitUntil(hub.snapshot, s => s.characters.some(c => c.hp === 42));
+  const c = s.characters.find(x => x.hp === 42);
+  assert.equal(c.loginCharName, 'hero1');
+  assert.equal(c.loginStage, 'reconnecting');
+  assert.equal(c.nativeAuto.idx, 1);
+  assert.equal(s.serverStats.remoteNodes[0].compact, true);
+  assert.equal(s.serverStats.remoteNodes[0].pid, process.pid);
+  assert.equal(s.serverStats.remoteNodes[0].bootId, full.bootId);
+});
+
+test('automatic rescue binds the live account, server and local tab, respecting pauses and cooldowns', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const eligible = require('node:vm').compileFunction(source.slice(source.indexOf('function recoveryTarget('),
+    source.indexOf('function makePaths(')) + '\nreturn recoveryTarget')();
+  const tab = { tabId:'remote:win:one', remoteNodeId:'win', loginStage:'login-screen', loginAccount:'only',
+    loginCharName:'hero', server:'s2', online:true, controlCapable:true, loginAutoOn:true };
+  const acct = {account:'only',server:'s2',charName:'hero',autoLoginOn:true,enabled:true};
+  assert.deepEqual(eligible(tab,acct), {autoRecovery:true,account:'only',server:'s2',targetTabId:'one',charName:'hero'});
+  for (const change of [{loginAccount:'other'},{loginCharName:'other'},{server:'s3'},{online:false},{stale:true},
+    {reconnecting:true},{loginQueuePos:0},{loginStage:'queued'},{loginStage:'logging-in'},{loginStage:'maint'},
+    {inWorld:true},{loginManualPause:true},{loginKicked:true},{loginBlocked:true},{loginRetryInSec:2},{loginAutoOn:false},
+    {pkEnabled:true},{remoteNodeId:'wrong'}]) assert.equal(eligible({...tab,...change},acct),null);
+  assert.equal(eligible(tab,{...acct,autoLoginOn:false},true),null);
+  assert.equal(eligible(tab,{...acct,enabled:false},true),null);
+  assert.ok(eligible({...tab,loginAutoOn:false},acct,true));
+});
+
+test('start and stop events match the authenticated health endpoint', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edison-audit-'));
+  const a = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(() => fs.rmSync(dir,{force:true,recursive:true}));
+  await once(a.server, 'listening');
+  const url = 'http://127.0.0.1:' + a.server.address().port + '/api/health';
+  const s = await (await request(url,{headers:{'X-Edison-Token':a.keys.token}})).json();
+  const plain = await (await request(url)).json();
+  await new Promise(done => a.shutdown(done));
+  assert.equal(plain.bootId, undefined);
+  assert.equal(plain.pid, undefined);
+  assert.equal(s.pid,process.pid);
+  const events = fs.readFileSync(path.join(dir,'monitor-events.log'),'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(events.filter(e=>e.message.includes(s.bootId)).map(e=>e.code),['startup','shutdown']);
+});

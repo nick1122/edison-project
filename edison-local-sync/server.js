@@ -119,6 +119,75 @@ async function deliverSpotSettings(post, route, payload) {
   return { ok: true, legacy: true, completed };
 }
 
+// Compact frames are negotiated only by direct bridge peers. The heavy
+// revisions and the row baseline are committed by the same socket write.
+const bridgeHeavyKeys = new Set(['bagInv', 'nativeAuto', 'petState', 'autoLootItems']);
+function compactBridgeRows(rows, sent, next) {
+  return rows.map(row => {
+    const state = next.get(row.tabId);
+    if (!state) return row;
+    const old = sent.get(row.tabId);
+    const base = old?.epoch === state.epoch && old?.wireKey === row.charKey ? old : null;
+    const keys = Object.create(null);
+    const patch = { tabId: row.tabId, charKey: row.charKey, _omit: row._omit || 0 };
+    for (const key of Object.keys(row)) {
+      const val = row[key];
+      if (key === '_omit' || val === undefined) continue;
+      if (bridgeHeavyKeys.has(key)) { patch[key] = val; continue; }
+      const sig = val && typeof val === 'object' ? JSON.stringify(val) : val;
+      // Retain a type tag for JSON strings such as "[]" versus real arrays.
+      keys[key] = typeof val === 'string' ? ':' + val : sig;
+      if (base?.wireFields?.[key] !== keys[key]) patch[key] = val;
+    }
+    state.wireFields = keys;
+    state.wireKey = row.charKey;
+    state.wireSeq = (base?.wireSeq || 0) + 1;
+    if (!base?.wireSeq) return { ...row, _rev: 1 };
+    const drop = Object.keys(base.wireFields).filter(k => !(k in keys));
+    if (drop.length) patch._drop = drop;
+    patch._base = base.wireSeq;
+    patch._rev = state.wireSeq;
+    return patch;
+  });
+}
+
+function expandBridgeRow(row, prev) {
+  if (!Number.isSafeInteger(row._rev) || row._rev <= 0) return null;
+  if (row._base === undefined) return row._rev === 1 ? row : null;
+  if (!prev?.light || row._base !== prev.rev || row._base + 1 !== row._rev ||
+      row.charKey !== prev.light.charKey || row.tabId !== prev.light.tabId) return null;
+  const expanded = { ...prev.light, ...row };
+  if (row._drop !== undefined) {
+    if (!Array.isArray(row._drop)) return null;
+    for (const key of row._drop) {
+      if (typeof key !== 'string' || key === 'tabId' || key === 'charKey' || key.startsWith('_')) return null;
+      delete expanded[key];
+    }
+  }
+  return expanded;
+}
+
+// Dispatched recoveries can wait behind commands for another tab. Bind them
+// to a verified live identity, and let the page recheck it at execution.
+function recoveryTarget(tab, acct, shortcut = false) {
+  if (!tab || !acct || acct.enabled === false || acct.autoLoginOn === false ||
+      !tab.controlCapable || tab.inWorld || tab.reconnecting || tab.pkEnabled ||
+      tab.stale || tab.online === false || tab.loginManualPause || tab.loginBlocked ||
+      tab.loginKicked || tab.loginRetryInSec > 0 || tab.loginQueuePos >= 0 ||
+      !['login-screen', 'idle', 'char-select', 'error'].includes(tab.loginStage)) return null;
+  if (!shortcut && (!tab.loginAutoOn || tab.online !== true)) return null;
+  const account = String(tab.loginAccount || '').trim();
+  const server = String(tab.server || '').trim().toLowerCase();
+  if (!account || !server || account.toLowerCase() !== String(acct.account || '').trim().toLowerCase() ||
+      (acct.server && String(acct.server).toLowerCase() !== server)) return null;
+  if (acct.charName && tab.loginCharName && acct.charName !== tab.loginCharName) return null;
+  const prefix = tab.remoteNodeId ? 'remote:' + tab.remoteNodeId + ':' : '';
+  const id = String(tab.tabId || '');
+  if (!id.startsWith(prefix) || !id.slice(prefix.length) || id.slice(prefix.length).startsWith('remote:')) return null;
+  return { autoRecovery: true, account, server, targetTabId: id.slice(prefix.length),
+    charName: acct.charName || tab.loginCharName || '' };
+}
+
 function makePaths(baseDataDir) {
   const dataDir = baseDataDir || DATA_DIR;
   return {
@@ -952,7 +1021,18 @@ function startServer(opts = {}) {
   };
   const errorLogFile = path.join(paths.dataDir, 'server-error.log');
   const eventLog = createMonitorLog(paths.dataDir);
-  eventLog.add('info', 'system', 'startup', '監控服務已啟動');
+  // Log only a successful bind. An extra invocation must not claim a boot
+  // or create a second set of SSH forwards for an already occupied port.
+  let listeningLogged = false, stopLogged = false;
+  const lifecycle = (code, reason) => {
+    if (code === 'startup') listeningLogged = true;
+    else if (!listeningLogged || stopLogged) return;
+    else stopLogged = true;
+    const id = 'PID ' + process.pid + ' · PPID ' + process.ppid + ' · boot ' + SERVER_BOOT_ID;
+    eventLog.add('info', 'system', code, (code === 'startup' ? '監控服務已啟動 ' : '監控服務已停止 ') + id, null,
+      { reason, elapsedMs: Math.max(0, Date.now() - serverBootAt) });
+    eventLog.flush();
+  };
   const recordServerError = (kind, err) => {
     eventLog.add('error', 'system', kind, '監控服務發生例外', null, { reason: err?.code || err?.name || 'Error' });
     const nowE = Date.now();
@@ -4883,9 +4963,14 @@ function startServer(opts = {}) {
     const token = nodeState.cfg.token || keys.token;
     const baseUrl = String(nodeState.cfg.url || ('http://127.0.0.1:' + nodeState.cfg.localPort)).replace(/\/+$/, '');
     const payloadStr = JSON.stringify({ ...reqBody, targets: remoteTargets, _localOnly: true });
+    // A delayed POST may already have run. Keep the entire RPC within one
+    // budget, retrying only confirmed pre-connect failures.
+    const deadline = Date.now() + 6000;
     for (let attempt = 0; attempt < 3; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return { ok: false, error: 'REMOTE_CONNECT_FAILED' };
       const ctrl = new AbortController();
-      const tmo = setTimeout(() => ctrl.abort(), 10000);
+      const tmo = setTimeout(() => ctrl.abort(), remaining);
       const t0 = Date.now();
       try {
         const resp = await fetch(baseUrl + '/api/monitor/control', {
@@ -4911,8 +4996,8 @@ function startServer(opts = {}) {
         return j;
       } catch (err) {
         const notSent = controlConnectFailed(err);
-        if (attempt < 2 && notSent) {
-          await new Promise(r => setTimeout(r, attempt === 0 ? 250 : 600));
+        if (attempt < 2 && notSent && deadline - Date.now() > 500) {
+          await new Promise(r => setTimeout(r, attempt === 0 ? 150 : 350));
           continue;
         }
         const errCode = notSent ? 'REMOTE_CONNECT_FAILED' : 'REMOTE_RESULT_UNKNOWN';
@@ -7730,6 +7815,9 @@ function startServer(opts = {}) {
           quality: nodeQuality,
           wsReconnects: ns.wsReconnects || 0,
           sshReconnects: ns.sshReconnects || 0,
+          pid: ns.serverStats?.pid || 0,
+          bootId: ns.snapshotBootId,
+          compact: !!ns.compact,
           lastSnapKb: ns.lastSnapBytes > 0 ? Math.round((ns.lastSnapBytes / 1024) * 10) / 10 : 0,
           connectedSinceAt: ns.connectedSinceAt || 0,
           lastError: String(ns.lastError || ns.peerSync?.lastError || '').slice(0, 140),
@@ -8008,6 +8096,10 @@ function startServer(opts = {}) {
         characters: bridgeChars,
         squadTraces: mergedTraces
       };
+      if (deltaMode && clientState.compact) {
+        bridgeRes.compact = 1;
+        bridgeRes.characters = compactBridgeRows(bridgeChars, clientState.sentHeavy, optsSnap.pendingCommit.sentHeavy);
+      }
       if (needTeleports && mergedTeleports.length) bridgeRes.huntTeleports = mergedTeleports;
       return bridgeRes;
     }
@@ -9205,11 +9297,41 @@ function startServer(opts = {}) {
       broadcastMonitorSnapshotNow();
     }, Math.max(0, due - Date.now()));
   };
+  const snapshotBlocked = socket => socket.writableNeedDrain || socket.writableLength > 262144;
+  const clearSnapshotWait = mc => {
+    if (!mc.snapshotWait) return;
+    const { resume, timer } = mc.snapshotWait;
+    mc.snapshotWait = null;
+    clearTimeout(timer);
+    mc.socket.removeListener('drain', resume);
+  };
+  // Hold one dirty flag, never a serialized frame or an uncommitted delta.
+  // Control messages still use their normal non-droppable path.
+  const deferSnapshot = mc => {
+    const socket = mc.socket;
+    mc.pending = Math.max(1, mc.pending || 0);
+    if (mc.snapshotWait) return;
+    const resume = () => {
+      clearSnapshotWait(mc);
+      if (monitorWsClients.has(mc) && !socket.destroyed && socket.writable && mc.pending) {
+        armMonitorPush(nextMonitorPushAt(mc));
+      }
+    };
+    const timer = setTimeout(() => {
+      if (!monitorWsClients.has(mc) || !snapshotBlocked(socket)) return resume();
+      clearSnapshotWait(mc);
+      monitorWsClients.delete(mc);
+      socket.destroy();
+    }, 10000);
+    timer.unref?.();
+    mc.snapshotWait = { resume, timer };
+    socket.once('drain', resume);
+  };
   const sendSnapshotToClient = (mc, frame, now, pendingCommit = null) => {
     const r = wsSendRawFrame(mc.socket, frame, { droppable: true });
     if (r === true) {
       mc.lastSentAt = now;
-      mc.bpSkips = 0;
+      mc.pending = 0;
       if (pendingCommit) {
         if (pendingCommit.sentHeavy) mc.sentHeavy = pendingCommit.sentHeavy;
         if (pendingCommit.huntTpRev !== undefined) mc.huntTpRev = pendingCommit.huntTpRev;
@@ -9219,11 +9341,7 @@ function startServer(opts = {}) {
       return true;
     }
     if (r === 'backpressure') {
-      mc.bpSkips = (mc.bpSkips || 0) + 1;
-      if (mc.bpSkips >= 45) {
-        monitorWsClients.delete(mc);
-        try { mc.socket.destroy(); } catch (_) {}
-      }
+      deferSnapshot(mc);
       return false;
     }
     monitorWsClients.delete(mc);
@@ -9295,8 +9413,10 @@ function startServer(opts = {}) {
     const uiDeltaClients = [];
     const bridgeClients = [];
     for (const mc of [...monitorWsClients]) {
-      if (!mc.socket || mc.socket.destroyed || !mc.socket.writable) {
+      if (!mc.socket || mc.socket.destroyed || !mc.socket.writable || mc.socket.writableLength > 4194304) {
+        clearSnapshotWait(mc);
         monitorWsClients.delete(mc);
+        if (mc.socket?.writableLength > 4194304) mc.socket.destroy();
         continue;
       }
       if (keepaliveOnly) {
@@ -9309,7 +9429,11 @@ function startServer(opts = {}) {
           continue;
         }
       }
-      mc.pending = 0;
+      if (snapshotBlocked(mc.socket)) {
+        deferSnapshot(mc);
+        continue;
+      }
+      clearSnapshotWait(mc);
       if (mc.isBridge) {
         bridgeClients.push(mc);
       } else {
@@ -9347,6 +9471,7 @@ function startServer(opts = {}) {
     for (const mc of monitorWsClients) {
       if (uiOnly && mc.isBridge) continue;
       mc.pending = Math.max(mc.pending || 0, immediate ? 2 : 1);
+      if (mc.snapshotWait) continue;
       due = Math.min(due, nextMonitorPushAt(mc));
     }
     armMonitorPush(due);
@@ -11023,15 +11148,17 @@ function startServer(opts = {}) {
       }
     }
     // Auto-handshake for per-account Desktop Chrome shortcuts (#ed_acct=...&ed_auto=1)
-    if (raw.loginUrlAuto && !rec.inWorld && rec.loginAccount && rec.controlCapable && (rec.loginStage === 'login-screen' || rec.loginStage === 'idle' || rec.loginStage === 'char-select')) {
+    if (raw.loginUrlAuto && (!rec.loginHasPassword || !rec.loginAutoOn) && !rec.inWorld && rec.loginAccount && rec.controlCapable && (rec.loginStage === 'login-screen' || rec.loginStage === 'idle' || rec.loginStage === 'char-select')) {
       const lastPush = monitorUrlAutoPushed.get(tabId) || 0;
-      if ((now - lastPush) >= 10000) {
+      if ((now - lastPush) >= 45000) {
         const acctLow = rec.loginAccount.toLowerCase();
-        const acctObj = monitorAccountsStore.items.find(x => x.account.toLowerCase() === acctLow && (!x.server || x.server.toLowerCase() === srv))
-          || monitorAccountsStore.items.find(x => x.account.toLowerCase() === acctLow)
-          || { account: rec.loginAccount, charName: rec.loginCharName || '', slot: rec.loginSlot || 1, autoMatchChar: true, stopOnKick: true, watchdogOn: true, postLoginAuto: monitorAccountsStore.config.defaultPostLoginAuto, rememberOnClient: true, autoLoginOn: true };
-        const sec = resolveServerSecretForAccount(acctObj);
-        if (sec.password) {
+        const matches = monitorAccountsStore.items.filter(x => x.account.toLowerCase() === acctLow);
+        const acctObj = matches.find(x => x.server && x.server.toLowerCase() === srv)
+          || matches.find(x => !x.server)
+          || (matches.length ? null : { account: rec.loginAccount, charName: rec.loginCharName || '', slot: rec.loginSlot || 1, autoMatchChar: true, stopOnKick: true, watchdogOn: true, postLoginAuto: monitorAccountsStore.config.defaultPostLoginAuto, rememberOnClient: true, autoLoginOn: true });
+        const target = recoveryTarget(rec, acctObj, true);
+        const sec = target && resolveServerSecretForAccount(acctObj);
+        if (sec?.password) {
           monitorUrlAutoPushed.set(tabId, now);
           if (monitorUrlAutoPushed.size > 200) {
             for (const [k, t] of monitorUrlAutoPushed) if ((now - t) > 120000) monitorUrlAutoPushed.delete(k);
@@ -11043,9 +11170,8 @@ function startServer(opts = {}) {
             delayMs: 0,
             payload: {
               sub: 'apply-login',
-              account: acctObj.account,
+              ...target,
               password: sec.password,
-              charName: rec.loginCharName || acctObj.charName || '',
               slot: rec.loginSlot || acctObj.slot || 1,
               autoMatchChar: acctObj.autoMatchChar !== false,
               stopOnKick: acctObj.stopOnKick !== false,
@@ -11135,7 +11261,7 @@ function startServer(opts = {}) {
       if (lootSigCur !== hv.lootSig) { hv.lootSig = lootSigCur; hv.lootRev = (hv.lootRev || 0) + 1; }
     }
     const anchorMovedUrgent = !!(prev && (rec.followAnchor || prev.followAnchor) && (prev.x !== rec.x || prev.y !== rec.y || prev.walking !== rec.walking || Number(prev.lastTransit?.at || 0) !== Number(rec.lastTransit?.at || 0)));
-    const urgentChange = anchorMovedUrgent || !prev || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage || prev.groupHuntStage !== rec.groupHuntStage || prev.groupHuntOutcome !== rec.groupHuntOutcome || prev.groupHuntReason !== rec.groupHuntReason || prev.followCharStage !== rec.followCharStage || prev.groupFindStage !== rec.groupFindStage || prev.inParty !== rec.inParty || prev.partyCount !== rec.partyCount || prev.partyRecruitOpen !== rec.partyRecruitOpen || prev.autoPartyStage !== rec.autoPartyStage || prev.aiExecStage !== rec.aiExecStage || prev.aiExecStepIdx !== rec.aiExecStepIdx || prev.aiExecDoneSteps !== rec.aiExecDoneSteps || prev.aiExecFailedSteps !== rec.aiExecFailedSteps || prev.autoLootCount !== rec.autoLootCount || prev.devSpecKey !== rec.devSpecKey || prev.devFp !== rec.devFp || prev.rawPublicIp !== rec.rawPublicIp;
+    const urgentChange = anchorMovedUrgent || !prev || prev.inWorld !== rec.inWorld || prev.loginStage !== rec.loginStage || prev.reconnecting !== rec.reconnecting || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage || prev.groupHuntStage !== rec.groupHuntStage || prev.groupHuntOutcome !== rec.groupHuntOutcome || prev.groupHuntReason !== rec.groupHuntReason || prev.followCharStage !== rec.followCharStage || prev.groupFindStage !== rec.groupFindStage || prev.inParty !== rec.inParty || prev.partyCount !== rec.partyCount || prev.partyRecruitOpen !== rec.partyRecruitOpen || prev.autoPartyStage !== rec.autoPartyStage || prev.aiExecStage !== rec.aiExecStage || prev.aiExecStepIdx !== rec.aiExecStepIdx || prev.aiExecDoneSteps !== rec.aiExecDoneSteps || prev.aiExecFailedSteps !== rec.aiExecFailedSteps || prev.autoLootCount !== rec.autoLootCount || prev.devSpecKey !== rec.devSpecKey || prev.devFp !== rec.devFp || prev.rawPublicIp !== rec.rawPublicIp;
     if (rec.aiExecStage && rec.aiExecTaskId) {
       syncCharTelemetryToAiRuns(rec, now);
     }
@@ -11735,17 +11861,22 @@ function startServer(opts = {}) {
       // A delta without its matching tab/character baseline must not inherit
       // another character's inventory. Request one full snapshot instead.
       const seen = new Set();
+      const compact = !fromHttp && msg.compact === 1;
+      const decoded = [];
       for (const c of msg.characters) {
         const tid = String(c?.tabId || '');
         if (!tid || tid.startsWith('remote:') || c.remoteNodeId || seen.has(tid)) return false;
         seen.add(tid);
-        if (c._omit && (newBoot || ns.prevHeavyByTab.get(tid)?.charKey !== String(c.charKey || tid))) {
+        const prev = newBoot ? null : ns.prevHeavyByTab.get(tid);
+        const row = compact ? expandBridgeRow(c, prev) : c;
+        if (!row || (row._omit && prev?.charKey !== String(row.charKey || tid))) {
           if (!fromHttp && !ns.refreshPending) {
             ns.refreshPending = true;
             try { ns.ws.send('{"type":"refresh"}'); } catch (_) {}
           }
           return false;
         }
+        decoded.push(row);
       }
       // Duplicate frames can carry a requested full baseline, but they
       // must not renew a stalled source or its characters.
@@ -11774,7 +11905,10 @@ function startServer(opts = {}) {
       ns.serverVersion = String(msg.serverVersion || ns.serverVersion || '');
       if (msg.serverStats) ns.serverStats = msg.serverStats;
       const incoming = [];
-      for (const rawC of msg.characters) {
+      ns.compact = compact;
+      for (const rawC of decoded) {
+        const rev = rawC._rev;
+        if (compact) { delete rawC._base; delete rawC._rev; delete rawC._drop; }
         const rtid = String(rawC.tabId);
         const key = String(rawC.charKey || rtid);
         const omit = Number(rawC._omit) || 0;
@@ -11789,7 +11923,10 @@ function startServer(opts = {}) {
           if ((omit & 8) && prevH && prevH.autoLootItems !== undefined) mergedC.autoLootItems = prevH.autoLootItems;
         }
         const prevKey = ns.prevHeavyByTab.get(rtid)?.charKey;
+        const light = compact ? { ...mergedC } : null;
+        if (light) for (const field of bridgeHeavyKeys) delete light[field];
         ns.prevHeavyByTab.set(rtid, {
+          light, rev: compact ? rev : 0,
           charKey: key,
           bagInv: mergedC.bagInv ?? null,
           nativeAuto: mergedC.nativeAuto ?? null,
@@ -11814,6 +11951,7 @@ function startServer(opts = {}) {
         for (const k of ns.prevHeavyByTab.keys()) if (!seen.has(k)) { ns.prevHeavyByTab.delete(k); ns.heavyRevByTab.delete(k); }
       }
       const prevCharCnt = ns.characters.length;
+      const prevFlags = new Map(ns.characters.map(c => [c.tabId, c]));
       if (incoming.length > 0) {
         ns.characters = incoming;
         ns.lastNonEmptyAt = now;
@@ -11874,7 +12012,11 @@ function startServer(opts = {}) {
           try { syncMoveAllCharTarget(now); } catch (_) {}
         }
       }
-      const urgentRemote = ns.characters.length !== prevCharCnt || ns.emptySnapStreak === 1 || fromHttp || incoming.some(rc => rc.dead || rc.pkEnabled);
+      const urgentRemote = ns.characters.length !== prevCharCnt || ns.emptySnapStreak === 1 || fromHttp || incoming.some(rc => {
+        const p = prevFlags.get(rc.tabId);
+        return !p || p.dead !== rc.dead || p.pkEnabled !== rc.pkEnabled || p.loginStage !== rc.loginStage ||
+          p.reconnecting !== rc.reconnecting || p.inWorld !== rc.inWorld;
+      });
       buildMonitorSnapshot._lastMergedChars = null;
       scheduleMonitorBroadcast(urgentRemote, true);
       return true;
@@ -12065,7 +12207,7 @@ function startServer(opts = {}) {
       resetSocket();
       const token = cfg.token || keys.token;
       const wsBase = cfg.url.replace(/^http(s?):\/\//i, 'ws$1://');
-      const wsUrl = wsBase + '/api/monitor/ws?tk=' + encodeURIComponent(token) + '&role=bridge&delta=1';
+      const wsUrl = wsBase + '/api/monitor/ws?tk=' + encodeURIComponent(token) + '&role=bridge&delta=1&compact=1';
       let sock;
       try { sock = new WebSocket(wsUrl); } catch (_) { pollRemoteHttpSnapshot(); scheduleWs(); return; }
       ns.ws = sock;
@@ -12103,7 +12245,7 @@ function startServer(opts = {}) {
         };
         ns.wsInitPingTimer = setTimeout(() => { ns.wsInitPingTimer = null; sendPingNow(); }, 900);
         if (ns.wsPingTimer) clearInterval(ns.wsPingTimer);
-        ns.wsPingTimer = setInterval(sendPingNow, 4500);
+        ns.wsPingTimer = setInterval(sendPingNow, 3000);
         scheduleMonitorBroadcast(true, true);
       };
       sock.onmessage = (ev) => {
@@ -12156,7 +12298,7 @@ function startServer(opts = {}) {
           let tunnelDead = !portOpen;
           if (!tunnelDead && ns.wsFailStreak >= 3) {
             try {
-              const pr = await ns.probeHealth();
+              const pr = await ns.probeHealth(1500);
               if (!pr || !pr.ok) tunnelDead = true;
             } catch (_) { tunnelDead = true; }
           }
@@ -12196,17 +12338,17 @@ function startServer(opts = {}) {
       scheduleMonitorBroadcast(true, true);
     };
 
-    ns.probeHealth = async () => {
+    ns.probeHealth = async (timeoutMs = 5000) => {
       const t0 = Date.now();
       const ac = typeof AbortController === 'function' ? new AbortController() : null;
-      const tm = ac ? setTimeout(() => { try { ac.abort(); } catch (_) {} }, 5000) : 0;
+      const tm = ac ? setTimeout(() => { try { ac.abort(); } catch (_) {} }, timeoutMs) : 0;
       try {
         const token = cfg.token || keys.token;
         const r = await fetch(cfg.url + '/api/health', {
           headers: { 'X-Edison-Token': token },
           ...(ac ? { signal: ac.signal } : {})
         });
-        await r?.body?.cancel();
+        await r?.arrayBuffer(); // Drain the small response so the connection can be reused.
         const rtt = Math.max(1, Date.now() - t0);
         if (r && r.ok) {
           recordRtt(rtt);
@@ -12251,13 +12393,15 @@ function startServer(opts = {}) {
   };
 
   const configuredRemoteNodes = loadRemoteNodeConfigs();
-  for (const rnCfg of configuredRemoteNodes) {
-    if (remoteNodeStates.has(rnCfg.id)) {
-      if (!opts.quiet) console.warn('[EdisonBridge] 忽略重複的節點 ID：' + rnCfg.id);
-      continue;
+  const startConfiguredBridges = () => {
+    for (const rnCfg of configuredRemoteNodes) {
+      if (remoteNodeStates.has(rnCfg.id)) {
+        if (!opts.quiet) console.warn('[EdisonBridge] 忽略重複的節點 ID：' + rnCfg.id);
+        continue;
+      }
+      startRemoteNodeBridge(rnCfg);
     }
-    startRemoteNodeBridge(rnCfg);
-  }
+  };
 
   const closeAllSquadWaiters = () => {
     stopAllRemoteBridges();
@@ -12270,6 +12414,7 @@ function startServer(opts = {}) {
     if (followCharSyncTimer) { clearInterval(followCharSyncTimer); followCharSyncTimer = null; }
     clearInterval(monitorKeepaliveTimer);
     for (const mc of [...monitorWsClients]) {
+      clearSnapshotWait(mc);
       monitorWsClients.delete(mc);
       try { mc.socket.destroy(); } catch (_) {}
     }
@@ -12519,7 +12664,8 @@ function startServer(opts = {}) {
       }
     }, 1500);
   };
-  if (peerSyncNodes().length) {
+  const startPeerSync = () => {
+    if (!peerSyncNodes().length) return;
     peerSyncStartupTimer = setTimeout(() => { peerSyncStartupTimer = null; for (const ns of peerSyncNodes()) runPeerProfileSync(ns, 'startup'); }, 4000);
     if (typeof peerSyncStartupTimer.unref === 'function') peerSyncStartupTimer.unref();
     peerSyncInterval = setInterval(() => {
@@ -12531,7 +12677,7 @@ function startServer(opts = {}) {
       }
     }, 12000);
     if (typeof peerSyncInterval.unref === 'function') peerSyncInterval.unref();
-  }
+  };
 
   const liveFpTabs = new Map();
   const LIVE_FP_TTL_MS = 35000;
@@ -12855,7 +13001,7 @@ function startServer(opts = {}) {
           const matchRows = viewNow.accounts.filter(row => {
             if (!row || !row.enabled || !row.matchedTabId) return false;
             if (lHostTag && row.hostLabel !== lHostTag && row.hostTag !== lHostTag) return false;
-            return lMode === 'retry-stuck' ? (row.kicked || row.loginStage === 'error' || !row.inWorld) : !row.inWorld;
+            return !!recoveryTarget(liveCharsNow.find(c => c.tabId === row.matchedTabId), row);
           });
           const tasks = [];
           const laneSlots = new Map();
@@ -12864,8 +13010,11 @@ function startServer(opts = {}) {
           const lgNow = Date.now();
           for (const row of matchRows) {
             const acctObj = monitorAccountsStore.items.find(x => x.id === row.id);
-            if (!acctObj) continue;
+            const tab = liveCharsNow.find(c => c.tabId === row.matchedTabId);
+            const target = recoveryTarget(tab, acctObj);
+            if (!target) continue;
             const sec = resolveServerSecretForAccount(acctObj);
+            if (!sec.password && !tab.loginHasPassword && tab.loginStage !== 'char-select') continue;
             const laneKey = row.exitIp || row.hostLabel || '本機';
             const lIdx = laneSlots.get(laneKey) || 0;
             laneSlots.set(laneKey, lIdx + 1);
@@ -12874,7 +13023,7 @@ function startServer(opts = {}) {
             const pl = lMode === 'retry-stuck'
               ? { sub: 'retry-now', account: acctObj.account, ...(sec.password ? { password: sec.password } : {}), charName: acctObj.charName, slot: acctObj.slot, triggerNow: true }
               : { sub: 'apply-login', account: acctObj.account, ...(sec.password ? { password: sec.password } : {}), charName: acctObj.charName, slot: acctObj.slot, autoMatchChar: acctObj.autoMatchChar, stopOnKick: acctObj.stopOnKick, watchdogOn: acctObj.watchdogOn, postLoginAuto: acctObj.postLoginAuto, remember: acctObj.rememberOnClient, loginAutoOn: true, triggerNow: true, forceSwitch: false };
-            tasks.push(dispatchMonitorControl({ action: 'login-control', targets: [row.matchedTabId], payload: pl, skipPk: false, humanStagger: false, staggerMs: 0, _staggerSlots: [Math.min(25000, dMs)] }).catch(() => null));
+            tasks.push(dispatchMonitorControl({ action: 'login-control', targets: [row.matchedTabId], payload: { ...pl, ...target }, skipPk: true, humanStagger: false, staggerMs: 0, _staggerSlots: [Math.min(25000, dMs)] }).catch(() => null));
           }
           if (tasks.length > 1 && sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy).humanizeAutoLoops && lgProf.id !== 'off') {
             monitorHumanAudit.autoLoopHumanized++;
@@ -12886,8 +13035,9 @@ function startServer(opts = {}) {
         } else if (typeof orchestrateMonitorLoginLaunch === 'function') {
           const lr = await orchestrateMonitorLoginLaunch({
             allOffline: true,
+            autoRecovery: true,
             turbo: lStep.turbo !== false,
-            force: lStep.force === true,
+            force: false,
             alsoDispatchOpen: true,
             ...(lHostTag ? { hostTag: lHostTag } : {})
           });
@@ -13587,6 +13737,7 @@ function startServer(opts = {}) {
     const byHostLaunch = new Map();
     const openTabLoginIds = [];
     for (const row of candidateRows) {
+      if (body.autoRecovery && (!row.enabled || !row.autoLoginOn || row.loginManualPause || row.loginKicked || row.loginBlocked)) continue;
       if (row.matchedTabId && !row.inWorld) {
         openTabLoginIds.push(row.id);
         if (!force) continue;
@@ -13648,7 +13799,11 @@ function startServer(opts = {}) {
             const row = view.accounts.find(r => r.id === aid);
             const acctObj = monitorAccountsStore.items.find(x => x.id === aid);
             if (!row || !acctObj || !row.matchedTabId) continue;
+            const tab = liveChars.find(c => c.tabId === row.matchedTabId);
+            const target = body.autoRecovery ? recoveryTarget(tab, acctObj) : {};
+            if (!target) continue;
             const sec = resolveServerSecretForAccount(acctObj);
+            if (body.autoRecovery && !sec.password && !tab.loginHasPassword && tab.loginStage !== 'char-select') continue;
             const laneKey = row.exitIp || row.hostLabel || '本機';
             const lIdx = laneSlots.get(laneKey) || 0;
             laneSlots.set(laneKey, lIdx + 1);
@@ -13669,7 +13824,7 @@ function startServer(opts = {}) {
               triggerNow: true,
               forceSwitch: false
             };
-            tasks.push(dispatchMonitorControl({ action: 'login-control', targets: [row.matchedTabId], payload: pl, skipPk: false, humanStagger: false, staggerMs: 0, _staggerSlots: [Math.min(25000, dMs)] }).catch(() => null));
+            tasks.push(dispatchMonitorControl({ action: 'login-control', targets: [row.matchedTabId], payload: { ...pl, ...target }, skipPk: true, humanStagger: false, staggerMs: 0, _staggerSlots: [Math.min(25000, dMs)] }).catch(() => null));
           }
           const resArr = await Promise.all(tasks);
           dispatchedOpenCount = resArr.filter(r => r?.ok && (Number(r.dispatchedCount) || 0) > 0).length;
@@ -14033,6 +14188,8 @@ function startServer(opts = {}) {
         service: 'edison-local-sync',
         version: 1,
         authed,
+        pid: authed ? process.pid : undefined,
+        bootId: authed ? SERVER_BOOT_ID : undefined,
         rev: authed ? globalRev : undefined
       });
     }
@@ -18156,6 +18313,7 @@ function startServer(opts = {}) {
         const useDelta = parsedUrl.searchParams.get('delta') === '1';
         const nowOpen = Date.now();
         const mc = { socket, openedAt: nowOpen, lastSeenAt: nowOpen, lastSentAt: 0, isBridge, useDelta, bpSkips: 0, huntTpRev: -1, bagCatRev: -1, petCatRev: -1, sentHeavy: new Map() };
+        mc.compact = isBridge && useDelta && parsedUrl.searchParams.get('compact') === '1';
         monitorWsClients.add(mc);
         const initOpts = isBridge ? { localOnly: true, bridge: true, delta: useDelta, clientState: mc, pendingCommit: null } : null;
         const rawInitSnap = buildMonitorSnapshot(nowOpen, initOpts);
@@ -18267,7 +18425,7 @@ function startServer(opts = {}) {
             }
           }
         };
-        const dropMon = () => { monitorWsClients.delete(mc); };
+        const dropMon = () => { clearSnapshotWait(mc); monitorWsClients.delete(mc); };
         socket.on('data', (chunk) => {
           if (mbuf.length + chunk.length > 131072) { try { socket.destroy(); } catch (_) {} return; }
           mbuf = mbuf.length ? Buffer.concat([mbuf, chunk]) : Buffer.from(chunk);
@@ -18530,17 +18688,19 @@ function startServer(opts = {}) {
   server.headersTimeout = 70000;
   server.on('close', closeAllSquadWaiters);
   server.on('close', eventLog.flush);
-  const shutdown = (cb) => {
+  const shutdown = (cb, reason = 'shutdown') => {
+    lifecycle('shutdown', reason);
     eventLog.flush();
     try { closeAllSquadWaiters(); } catch (_) {}
     try { if (typeof server.closeAllConnections === 'function') server.closeAllConnections(); } catch (_) {}
     return server.close(cb);
   };
-  const onSigClose = () => { try { shutdown(); } catch (_) {} process.exit(0); };
+  const onSigClose = signal => { try { shutdown(null, signal); } catch (_) {} process.exit(0); };
   if (require.main === module) {
     process.on('SIGINT', onSigClose);
     process.on('SIGTERM', onSigClose);
-    process.on('exit', () => {
+    process.on('exit', (code) => {
+      try { lifecycle('shutdown', 'exit-' + code); } catch (_) {}
       for (const ns of remoteNodeStates.values()) {
         if (ns.sshProc) { try { ns.sshProc.kill(); } catch (_) {} ns.sshProc = null; }
       }
@@ -18559,7 +18719,7 @@ function startServer(opts = {}) {
       stabilityState.recentUncaughtTs = stabilityState.recentUncaughtTs.filter(t => (nowU - t) <= 60000);
       const isFatal = !!(err && (err.code === 'ERR_OUT_OF_MEMORY' || err.code === 'EADDRINUSE')) || stabilityState.recentUncaughtTs.length > 12;
       if (isFatal) {
-        try { shutdown(); } catch (_) {}
+        try { shutdown(null, 'fatal-exception'); } catch (_) {}
         process.exit(1);
       }
     });
@@ -18575,6 +18735,10 @@ function startServer(opts = {}) {
   });
 
   server.listen(listenPort, HOST, () => {
+    const launch = process.env.EDISON_START_REASON;
+    lifecycle('startup', ['release', 'service', 'manual', 'rollback'].includes(launch) ? launch : 'unspecified');
+    startConfiguredBridges();
+    startPeerSync();
     const addr = server.address();
     if (!opts.quiet) {
       const snap = readScriptSnapshot(latestScriptFile, latestCache);
