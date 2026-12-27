@@ -349,3 +349,39 @@ test('no reload for uncertain identity, live links, queues, PK, safety stops or 
     assert.ok(!f.calls.includes('reload'),String(prevent));
   }
 });
+
+function legacySelection(){
+  const f=stuck();
+  Object.assign(f.st,{screen:'select',hasConn:true,reconnecting:false,selectReady:true,enterCap:false});
+  f.c.loginRemember=false;
+  return f;
+}
+test('old core selection: verify the same active identity for 15 seconds, then reload once',()=>{
+  const f=legacySelection();
+  f.tick(); f.step(9000); f.step(5999);
+  assert.deepEqual(f.calls,[]);
+  f.step(1); f.step(4000);
+  assert.deepEqual(f.calls,['reload']);
+  const next=legacySelection();
+  next.ctx.sessionStorage=f.ctx.sessionStorage;
+  next.tick();next.step(8000);next.step(8000);
+  assert.deepEqual(next.calls,[]);
+});
+test('legacy migration cannot cross an account, interrupted selection or a login safety stop',()=>{
+  for(const prevent of [
+    f=>f.st.account='',f=>f.st.chars.push({name:'A'}),f=>f.st.chars[0].name='B',
+    f=>f.pin.acct='other',f=>f.st.queuePaused=true,f=>f.st.linkMaint=true,
+    f=>f.ctx.loginPassword='',f=>f.c.loginWatchdogOn=false,f=>f.ctx.pk.enabled=true,
+    f=>f.flow.manualPause=true,f=>f.st.linkDup=true,f=>f.flow.kickedStop=true,
+    f=>f.ctx.readSessionSecretStore=()=>({map:{},profMap:{}}),f=>f.flow.blocked=true,
+    f=>f.ctx.sessionStorage.setItem=()=>{},f=>f.st.hasConn=false
+  ]){
+    const f=legacySelection();
+    f.tick();f.step(8000);prevent(f);f.step(8000);
+    assert.ok(!f.calls.includes('reload'),String(prevent));
+  }
+  const f=legacySelection();
+  f.tick(); f.step(8000); f.st.screen='unknown'; f.step(1000);
+  f.st.screen='select'; f.step(7000);
+  assert.ok(!f.calls.includes('reload'));
+});

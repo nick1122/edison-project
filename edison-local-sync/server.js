@@ -11846,7 +11846,7 @@ function startServer(opts = {}) {
       httpFallback: null,
       lastPollAt: 0,
       generation: 0,
-      peerSync: cfg.profileSync ? { busy: false, secrets: !!cfg.profileSyncSecrets, lastRemoteRev: -1, lastLocalRev: -1, lastSyncAt: 0, lastCheckAt: 0, lastOk: null, lastError: '', pullCount: 0, pushCount: 0, secretPulls: 0, secretPushes: 0, failStreak: 0 } : null
+      peerSync: cfg.profileSync ? { active: null, kickTimer: null, pendingKick: false, secrets: !!cfg.profileSyncSecrets, lastRemoteRev: -1, lastLocalRev: -1, lastSyncAt: 0, lastCheckAt: 0, lastOk: null, lastError: '', pullCount: 0, pushCount: 0, secretPulls: 0, secretPushes: 0, failStreak: 0 } : null
     };
     remoteNodeStates.set(cfg.id, ns);
 
@@ -12075,24 +12075,29 @@ function startServer(opts = {}) {
     ns.httpFallbackTimer = setInterval(() => { pollRemoteHttpSnapshot(); }, 3000);
     if (typeof ns.httpFallbackTimer.unref === 'function') ns.httpFallbackTimer.unref();
 
-    const waitLocalPortThenConnectWs = () => {
+    const waitLocalPortThenConnectWs = (attempt = 0) => {
       if (remoteBridgeStopped) return;
       if (ns.portProbeTimer) { clearTimeout(ns.portProbeTimer); ns.portProbeTimer = null; }
       const generation = ns.generation;
       const owner = ns.sshProc;
-      if (!owner) return;
+      if (!owner || ns.sshReady) return;
+      const stale = () => remoteBridgeStopped || generation !== ns.generation || owner !== ns.sshProc || owner.killed || ns.sshReady || ns.ws;
       probeLocalTcpPort(cfg.localPort, 450).then(ready => {
-        if (remoteBridgeStopped || generation !== ns.generation || owner !== ns.sshProc || ns.ws) return;
+        if (stale()) return;
         if (ready) {
           ns.sshReady = true;
           clearSshSetupTimer();
           connectWs();
+          if (ns.peerSync?.pendingKick) runPeerProfileSync(ns, 'kick');
           return;
         }
+        // Keep the first second responsive, then ease off on an unbound tunnel.
+        const wait = [250, 250, 250, 250, 500, 1000][attempt] || 2000;
         ns.portProbeTimer = setTimeout(() => {
+          if (stale()) return;
           ns.portProbeTimer = null;
-          waitLocalPortThenConnectWs();
-        }, 250);
+          waitLocalPortThenConnectWs(attempt + 1);
+        }, wait);
       });
     };
 
@@ -12105,6 +12110,7 @@ function startServer(opts = {}) {
       clearSshSetupTimer();
       resetSocket();
       cancelFallback();
+      pausePeerSync(ns);
       if (ns.sshTimer) { clearTimeout(ns.sshTimer); ns.sshTimer = null; }
       if (ns.sshProc) {
         const oldProc = ns.sshProc;
@@ -12165,6 +12171,7 @@ function startServer(opts = {}) {
           // successor is scheduled. A late probe must not cancel backoff.
           resetSocket();
           cancelFallback();
+          pausePeerSync(ns);
           ns.lastPollAt = 0;
           if (wasHealthy) scheduleMonitorBroadcast(true, true);
           const cleanErr = stderrTail.replace(/\s+/g, ' ').trim();
@@ -12177,9 +12184,10 @@ function startServer(opts = {}) {
             ns.resolvingIp = true;
             ns.lastIpResolveAt = Date.now();
             const previousHost = ns.activeHost;
+            const generation = ns.generation;
             resolveGcloudRunningIp(cfg.ssh, (nextIp) => {
               ns.resolvingIp = false;
-              if (remoteBridgeStopped || previousHost !== ns.activeHost || isRemoteNodeReachable(ns)) return;
+              if (remoteBridgeStopped || generation !== ns.generation || previousHost !== ns.activeHost || isRemoteNodeReachable(ns)) return;
               if (nextIp && nextIp !== ns.activeHost) {
                 console.log('[EdisonBridge] Auto-resolved ' + cfg.id + ' IP: ' + (ns.activeHost || '(none)') + ' -> ' + nextIp);
                 ns.activeHost = nextIp;
@@ -12419,6 +12427,7 @@ function startServer(opts = {}) {
     if (peerSyncKickTimer) { clearTimeout(peerSyncKickTimer); peerSyncKickTimer = null; }
     for (const ns of remoteNodeStates.values()) {
       ns.generation++;
+      pausePeerSync(ns);
       if (ns.sshSetupTimer) { clearTimeout(ns.sshSetupTimer); ns.sshSetupTimer = null; }
       ns.httpFallback?.abort();
       ns.httpFallback = null;
@@ -12534,24 +12543,41 @@ function startServer(opts = {}) {
   // =========================================================================
   // Host-to-Host Profile Sync (hub pulls/pushes profiles.json over SSH tunnel)
   // =========================================================================
-  const peerSyncFetchJson = async (url, opts = {}) => {
+  // A new SSH child may reuse the same port. Retire requests and queued work
+  // for the old child, then recheck current revisions once the new bind succeeds.
+  function pausePeerSync(ns) {
+    const ps = ns.peerSync;
+    if (!ps) return;
+    if (ps.kickTimer) clearTimeout(ps.kickTimer);
+    ps.kickTimer = null;
+    if (ps.active) {
+      const previous = ps.active;
+      ps.active = null;
+      ps.pendingKick = true;
+      previous.abort();
+    }
+  }
+
+  const peerSyncFetchJson = async (signal, url, opts = {}) => {
     const method = opts.method || 'GET';
     const maxAttempts = method === 'GET' ? 2 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      signal.throwIfAborted();
       try {
         const r = await fetch(url, {
           method,
           headers: opts.headers || {},
           body: opts.body,
-          signal: AbortSignal.timeout(opts.timeoutMs || 12000)
+          signal: AbortSignal.any([signal, AbortSignal.timeout(opts.timeoutMs || 12000)])
         });
         const txt = await r.text();
+        signal.throwIfAborted();
         let j = null;
         try { j = JSON.parse(txt); } catch (_) {}
         if (!r.ok || !j || j.ok === false) throw new Error((j && j.error) || ('HTTP_' + r.status));
         return j;
       } catch (err) {
-        if (attempt === 0 && maxAttempts > 1 && isTransientNetError(err)) {
+        if (!signal.aborted && attempt === 0 && maxAttempts > 1 && isTransientNetError(err)) {
           await new Promise(r => setTimeout(r, 300));
           continue;
         }
@@ -12577,12 +12603,24 @@ function startServer(opts = {}) {
   const runPeerProfileSync = async (ns, reason = 'poll') => {
     const ps = ns.peerSync;
     if (!ps || remoteBridgeStopped) return;
+    if (ns.cfg.ssh && ns.cfg.ssh.enabled !== false && (!ns.sshProc || !ns.sshReady)) {
+      ps.pendingKick = true;
+      ps.lastOk = null;
+      return;
+    }
     if (reason === 'poll' && !ns.connected && !ns.sshProc) return;
-    if (ps.busy) {
+    if (ps.active) {
       if (reason === 'kick') ps.pendingKick = true;
       return;
     }
-    ps.busy = true;
+    if (ps.kickTimer) {
+      if (reason !== 'kick') return;
+      clearTimeout(ps.kickTimer);
+      ps.kickTimer = null;
+    }
+    const controller = new AbortController();
+    ps.active = controller;
+    const { signal } = controller;
     ps.pendingKick = false;
     const hdr = { 'X-Edison-Token': ns.cfg.token || keys.token };
     try {
@@ -12590,7 +12628,7 @@ function startServer(opts = {}) {
       const localSnap = readScriptSnapshot(latestScriptFile, latestCache);
       if (localSnap && localSnap.version && ns.connected && ns.serverVersion && compareEdisonSemver(localSnap.version, ns.serverVersion) > 0 && ps.lastScriptPushVer !== localSnap.version) {
         try {
-          const spRes = await peerSyncFetchJson(ns.cfg.url + '/api/peer/script-sync', {
+          const spRes = await peerSyncFetchJson(signal, ns.cfg.url + '/api/peer/script-sync', {
             method: 'POST',
             headers: { ...hdr, 'Content-Type': 'application/json' },
             body: JSON.stringify({ version: localSnap.version, sha1: localSnap.sha1, content: localSnap.buf.toString('utf8') }),
@@ -12603,11 +12641,12 @@ function startServer(opts = {}) {
             scheduleMonitorBroadcast(true);
           }
         } catch (spErr) {
+          if (signal.aborted) return;
           // Remote server.js may be older than v7.0.266 (404/400); ignore quietly and continue profile sync
           if (String(spErr?.message || '').includes('HTTP_404')) ps.lastScriptPushVer = localSnap.version;
         }
       }
-      const revRes = await peerSyncFetchJson(ns.cfg.url + '/api/rev', { headers: hdr, timeoutMs: 6000 });
+      const revRes = await peerSyncFetchJson(signal, ns.cfg.url + '/api/rev', { headers: hdr, timeoutMs: 6000 });
       const rRev = Number(revRes.rev) || 0;
       if (reason === 'poll' && rRev === ps.lastRemoteRev && globalRev === ps.lastLocalRev) {
         ps.lastOk = true;
@@ -12615,7 +12654,7 @@ function startServer(opts = {}) {
         ps.failStreak = 0;
         return;
       }
-      const full = await peerSyncFetchJson(ns.cfg.url + '/api/sync', { headers: hdr, timeoutMs: 20000 });
+      const full = await peerSyncFetchJson(signal, ns.cfg.url + '/api/sync', { headers: hdr, timeoutMs: 20000 });
       const remoteP = full.profilesData;
       if (!remoteP || typeof remoteP !== 'object' || !remoteP.profiles || typeof remoteP.profiles !== 'object') {
         throw new Error('BAD_REMOTE_PROFILES');
@@ -12638,7 +12677,7 @@ function startServer(opts = {}) {
       const needPush = mergeProfilesState(remoteP, profilesState, now).changed;
       const needPushS = !!(remoteS && mergeSecretsState(remoteS, secretsState, now).changed);
       if (needPush || needPushS) {
-        const pushed = await peerSyncFetchJson(ns.cfg.url + '/api/sync', {
+        const pushed = await peerSyncFetchJson(signal, ns.cfg.url + '/api/sync', {
           method: 'POST',
           headers: { ...hdr, 'Content-Type': 'application/json' },
           body: JSON.stringify(needPushS ? { profilesData: profilesState, secretsData: secretsState, syncSecrets: true } : { profilesData: profilesState, syncSecrets: false }),
@@ -12670,17 +12709,24 @@ function startServer(opts = {}) {
         console.log('[EdisonPeerSync] ' + ns.cfg.id + ' 設定檔雙向同步完成（' + parts.join('＋') + '）· 本機 rev #' + globalRev + ' / 遠端 rev #' + afterRev);
       }
     } catch (err) {
+      if (signal.aborted) return;
       ps.lastOk = false;
       ps.failStreak = Math.min(20, ps.failStreak + 1);
       const msg = String(err?.message || err).slice(0, 120);
       if (msg !== ps.lastError && ps.failStreak <= 3) console.warn('[EdisonPeerSync] ' + ns.cfg.id + ' 同步失敗：' + msg);
       ps.lastError = msg;
     } finally {
-      ps.lastCheckAt = Date.now();
-      ps.busy = false;
-      if (ps.pendingKick && !remoteBridgeStopped) {
-        ps.pendingKick = false;
-        setTimeout(() => runPeerProfileSync(ns, 'kick'), 400);
+      if (ps.active === controller) {
+        ps.lastCheckAt = Date.now();
+        ps.active = null;
+        if (ps.pendingKick && !remoteBridgeStopped) {
+          const timer = setTimeout(() => {
+            if (ps.kickTimer !== timer) return;
+            ps.kickTimer = null;
+            runPeerProfileSync(ns, 'kick');
+          }, 400);
+          ps.kickTimer = timer;
+        }
       }
     }
   };

@@ -136,6 +136,9 @@ test('three hosts with identical tab and character IDs are isolated, including n
 // Exercise the real server and its timers while isolating the upstream link.
 // close() deliberately emits no event, like a half-open socket.
 async function simulatedBridge(t, upstream, config = {}) {
+  // Allow Undici to dispose the preceding loopback server's parser timers
+  // before Node's next mock timer queue starts reusing their positions.
+  for (let i = 0; i < 4; i++) await flush();
   const sockets = [];
   const RealWS = globalThis.WebSocket;
   class Socket {
@@ -514,7 +517,7 @@ test('start and stop events match the authenticated health endpoint', async t =>
   assert.deepEqual(events.filter(e=>e.message.includes(s.bootId)).map(e=>e.code),['startup','shutdown']);
 });
 
-async function simulatedSshTunnel(t, portReady) {
+async function simulatedSshTunnel(t, portReady, peerRequest = null) {
   const { EventEmitter } = require('node:events');
   const procs = [];
   t.mock.method(require('node:child_process'), 'spawn', command => {
@@ -531,11 +534,12 @@ async function simulatedSshTunnel(t, portReady) {
   t.mock.method(net, 'connect', function (options, ...args) {
     if (options?.port !== 38947) return connect.call(this, options, ...args);
     const socket = Object.assign(new EventEmitter(), {destroy() {}});
-    queueMicrotask(() => portReady ? socket.emit('connect') : socket.emit('error', new Error('not bound')));
+    const ready = typeof portReady === 'function' ? portReady() : portReady;
+    queueMicrotask(() => ready ? socket.emit('connect') : socket.emit('error', new Error('not bound')));
     return socket;
   });
-  const hub = await simulatedBridge(t, async () => { throw new Error('fixture offline'); },
-    {ssh: {host: 'fixture.invalid'}});
+  const hub = await simulatedBridge(t, peerRequest || (async () => { throw new Error('fixture offline'); }),
+    {ssh: {host: 'fixture.invalid'}, profileSync: !!peerRequest});
   await flush();
   assert.equal(procs.length, 1);
   return {hub, procs};
@@ -598,6 +602,87 @@ test('an SSH child that never binds is stopped once after its full handshake all
   await hub.advance(4500);
   assert.equal(procs.length, 2);
   assert.equal((await hub.status()).sshReconnects, 1);
+});
+
+const peerReply = (rev = 1) => new Response(JSON.stringify({ok: true, rev, profilesData: {profiles: {}}}));
+const peerRound = ['GET /api/rev', 'GET /api/sync', 'POST /api/sync'];
+
+test('SSH probes back off to two seconds and an unbound tunnel coalesces startup, poll and forced peer sync', async t => {
+  const probes = [], calls = [];
+  let bound = false;
+  const {hub} = await simulatedSshTunnel(t, () => {
+    probes.push(Date.now());
+    return bound;
+  }, async (url, opts) => {
+    calls.push(opts.method + ' ' + new URL(url).pathname);
+    return peerReply();
+  });
+  await hub.advance(16000);
+  const gaps = probes.slice(1).map((stamp, i) => stamp - probes[i]);
+  assert.deepEqual(gaps.slice(0, 4), [250, 250, 250, 250]);
+  assert.deepEqual(gaps.slice(-3), [2000, 2000, 2000]);
+  assert.ok(probes.length <= 14);
+  for (let i = 0; i < 2; i++) {
+    const forced = await hub.api('system/action', {action: 'force-peer-sync', nodeId: 'a'});
+    assert.equal(forced.synced, 0);
+    assert.equal(forced.total, 1);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await hub.status()).profileSync.lastCheckAt, 0);
+  bound = true;
+  await hub.advance(1750);
+  assert.equal(hub.sockets.length, 1);
+  assert.deepEqual(calls, peerRound);
+  assert.equal((await hub.status()).profileSync.ok, true);
+});
+
+test('an SSH exit during peer GET retry cancels the old attempt and resumes once on the next bind', async t => {
+  const calls = [];
+  const {hub, procs} = await simulatedSshTunnel(t, true, async (url, opts) => {
+    calls.push(opts.method + ' ' + new URL(url).pathname);
+    if (calls.length === 1) throw new Error('fetch failed');
+    return peerReply();
+  });
+  hub.sockets[0].open();
+  hub.sockets[0].receive(frame(70));
+  await hub.advance(4000);
+  assert.deepEqual(calls, ['GET /api/rev']);
+  procs[0].emit('exit', 255);
+  await hub.advance(400);
+  assert.deepEqual(calls, ['GET /api/rev'], 'no GET retry during SSH backoff');
+  await hub.advance(1100);
+  assert.equal(procs.length, 2);
+  assert.deepEqual(calls, ['GET /api/rev', ...peerRound]);
+  assert.equal((await hub.status()).profileSync.failStreak, 0);
+});
+
+test('a late peer body from the previous SSH child cannot overwrite a fresh sync or queue another one', async t => {
+  const calls = [];
+  let finish, signal;
+  const {hub, procs} = await simulatedSshTunnel(t, true, async (url, opts) => {
+    calls.push(opts.method + ' ' + new URL(url).pathname);
+    if (calls.length === 2) {
+      signal = opts.signal;
+      return {ok: true, text: () => new Promise(resolve => { finish = resolve; })};
+    }
+    return peerReply(2);
+  });
+  hub.sockets[0].open();
+  hub.sockets[0].receive(frame(70));
+  await hub.advance(4000);
+  assert.equal(signal.aborted, false);
+  await hub.api('system/action', {action: 'force-peer-sync', nodeId: 'a'});
+  procs[0].emit('exit', 255);
+  assert.equal(signal.aborted, true);
+  await hub.advance(1500);
+  hub.sockets[1].open();
+  hub.sockets[1].receive(frame(75));
+  assert.equal((await hub.status()).profileSync.remoteRev, 2);
+  finish(await peerReply(1).text());
+  await flush();
+  await hub.advance(500);
+  assert.equal((await hub.status()).profileSync.remoteRev, 2);
+  assert.deepEqual(calls, ['GET /api/rev', 'GET /api/sync', ...peerRound]);
 });
 
 test('reload readiness is positive-only and never inherited across reports or character changes', async t => {
