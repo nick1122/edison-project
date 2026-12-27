@@ -599,3 +599,15 @@ test('an SSH child that never binds is stopped once after its full handshake all
   assert.equal(procs.length, 2);
   assert.equal((await hub.status()).sshReconnects, 1);
 });
+
+test('reload readiness is positive-only and never inherited across reports or character changes', async t => {
+  const a=await host(t,'node');
+  const status=async()=>{const c=(await a.snapshot()).characters[0];return [c.loginEnterCap,c.loginReloadReady,c.loginSessionReady]};
+  await a.report({reportSeq:1, inWorld:false, loginEnterCap:true,loginReloadReady:true,loginSessionReady:true});
+  assert.deepEqual(await status(),[true,true,true]);
+  await a.report({reportSeq:2, inWorld:false});
+  assert.deepEqual(await status(),[false,false,false]);
+  await a.report({reportSeq:3, loginEnterCap:true,loginReloadReady:true});
+  await a.report({reportSeq:4, charId:2,loginSessionReady:'true',loginReloadReady:1});
+  assert.deepEqual(await status(),[false,false,false]);
+});

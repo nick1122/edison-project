@@ -11091,6 +11091,11 @@ function startServer(opts = {}) {
       loginWatchdogOn: raw.loginWatchdogOn !== undefined ? !!raw.loginWatchdogOn : (prev?.loginWatchdogOn !== false),
       loginPostAuto: ['none', 'game', 'edison', 'path'].includes(raw.loginPostAuto) ? raw.loginPostAuto : (prev?.loginPostAuto || 'none'),
       loginHasPassword: raw.loginHasPassword !== undefined ? !!raw.loginHasPassword : !!prev?.loginHasPassword,
+      // Never inherit a previous tab's permission to reload. The page
+      // verifies the account and the available local storage on each report.
+      loginEnterCap: raw.loginEnterCap === true,
+      loginReloadReady: raw.loginReloadReady === true,
+      loginSessionReady: raw.loginSessionReady === true,
       loginScreen: String(raw.loginScreen || '').slice(0, 24),
       loginStage: String(raw.loginStage || (raw.inWorld ? 'in-world' : '')).slice(0, 20),
       loginStatus: String(raw.loginStatus || '').slice(0, 140),

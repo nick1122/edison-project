@@ -22,8 +22,29 @@ const script = new vm.Script([
   "function run(pl){const act='login-control',cid='test';",
   cut("if(act==='login-control'){try{const c=", 'return false;};if(__monDelayMs'),
   '}',
-  '({flow:loginFlow,tick:loginTick,stage:loginComputeStage,run})'
+  '({flow:loginFlow,tick:loginTick,stage:loginComputeStage,run,ready:loginReloadState})'
 ].join('\n'));
+const bridge = new vm.Script([
+  'const In=__r0.G, bo=In, zn={ready:true}, __lgNorm=v=>String(v||"").normalize("NFKC").trim().toLocaleLowerCase();',
+  'let __lgQueuePos=-1,__lgQueueAt=0,__lgMaint=false,__lgKickedAt=0,__lgLastMsg="",__lgLastMsgAt=0;',
+  'const __lgReadRelinkQueue=()=>"";',
+  cut('const __lgCanEnter=', '};}catch(_){};try{__r0.G=In;'),
+  '};'
+].join('\n'));
+const getter = new vm.Script('({' + cut('get nativeEnter(){', ',get so(){') + '})');
+function attach(f,fresh=true) {
+  Object.assign(f.st,{screen:'select',inWorld:false,hasMe:false,acct:'test',reconnecting:true,relogWanted:true});
+  const lv={relogIdx:1,En:{},Ln:{},qn:1,Dn:[{name:'A'}],relogCancel:()=>f.calls.push('cancel')};
+  if(fresh){
+    // The injected module has its own lexical scope. The outer script must
+    // call the getter, not a free variable with the same name.
+    const mod=getter.runInNewContext({__edisonNativeEnter:target=>f.calls.push(['enter',target.name])});
+    Object.defineProperty(lv,'nativeEnter',Object.getOwnPropertyDescriptor(mod,'nativeEnter'));
+  }
+  Object.assign(f.ctx,{__lv:lv,performance:{now:f.now},Js:()=>f.calls.push('submit')});
+  bridge.runInContext(f.ctx);
+  return lv;
+}
 function fixture() {
   let time = 1900000000000;
   const st = {screen:'game', inWorld:true, hasMe:true, hasConn:true, currentChar:'A', account:'test', chars:[]};
@@ -217,4 +238,114 @@ test('delayed auto recovery checks identity and state before entering a login-co
   assert.equal(f.run({...cmd,sub:'apply-login'}),true);
   assert.equal(f.run({...cmd,sub:'apply-login'}),false);
   assert.deepEqual(f.calls,['submit']);
+});
+
+test('real native bridge hands stale reconnect flags to a live selector or login screen', () => {
+  for(const screen of ['select','login']){
+    const f=fixture(), lv=attach(f);
+    f.st.screen=screen;
+    f.flow.reconnResetAt=f.now()-20000;
+    const state=f.ctx.__r0.__L1_loginCtl.state();
+    assert.equal(state.enterCap,true);
+    assert.equal(f.stage(state),screen==='select'?'char-select':'login-screen');
+    f.tick();
+    f.step(1500);
+    f.step(100);
+    assert.deepEqual(f.calls,['cancel',screen==='select'?['enter','A']:'submit']);
+    assert.equal(f.st.reconnecting,false);
+    assert.equal(lv.relogIdx,-1);
+    assert.equal(f.flow.reconnResetAt,0);
+  }
+});
+
+test('hot attach on an older core leaves selection alone without reload or missing-symbol errors', () => {
+  const f=fixture();
+  attach(f,false);
+  f.tick();
+  for(let i=0;i<6;i++)f.step(11000);
+  assert.match(f.flow.status,/需重新整理/);
+  assert.equal(f.flow.charAttempts,0);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('game with a stale roster is not a selector and a synchronous close still ends the broken link', () => {
+  for(const transition of [true,false]){
+    const f=fixture(), lv=attach(f);
+    f.st.screen='game';
+    lv.Ln.close=()=>{f.calls.push('close');lv.En=null;if(transition)f.st.screen='login';};
+    lv.Ln.onEnd=()=>{f.calls.push('end');f.st.screen='login';};
+    f.tick();
+    f.step(45000);
+    assert.deepEqual(f.calls.filter(v=>v!=='wake'),transition?['close']:['close','end']);
+    f.step(3100);
+    f.step(1300);
+    assert.equal(f.calls.at(-1),'submit');
+  }
+});
+
+function stuck(){
+  const f=fixture();
+  Object.assign(f.st,{inWorld:false,hasMe:false,hasConn:false,enterCap:true,reconnecting:true,chars:[{name:'A',slot:1}]});
+  f.c.loginRemember=true;
+  const storage=new Map();
+  Object.assign(f.ctx,{
+    __hasGmStorage:true,__installSecret:'installation',INSTALL_SECRET_GM_KEY:'key',GM_getValue:()=> 'installation',
+    loginSecretProfKey:()=> 'profile',readGmSecretMap:()=>({test:'mock'}),readGmProfileSecretMap:()=>({}),
+    readSessionSecretStore:()=>({map:{test:'mock'},profMap:{}}),
+    sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},
+    location:{reload:()=>f.calls.push('reload')}
+  });
+  f.flow.reconnResetAt=f.now();
+  return f;
+}
+test('recovery reports only flags and requires a restorable, explicitly bound account', () => {
+  const f=stuck();
+  const flags=()=>JSON.parse(JSON.stringify(f.ready(f.st,f.c)));
+  assert.deepEqual(flags(),{loginReloadReady:true,loginSessionReady:true});
+  f.ctx.GM_getValue=()=> 'other';
+  assert.deepEqual(flags(),{loginReloadReady:true,loginSessionReady:false});
+  f.ctx.readGmSecretMap=()=>({another:'mock'});
+  f.ctx.readGmProfileSecretMap=()=>({profile:{a:'',p:'mock'}});
+  assert.deepEqual(flags(),{loginReloadReady:false,loginSessionReady:false});
+  f.ctx.GM_getValue=()=> 'installation';
+  f.ctx.readSessionSecretStore=()=>({map:{},profMap:{profile:{a:'other',p:'mock'}},def:'mock'});
+  assert.deepEqual(flags(),{loginReloadReady:false,loginSessionReady:false});
+  f.ctx.readSessionSecretStore=()=>({map:{},profMap:{profile:{a:'test',p:'mock'}}});
+  assert.deepEqual(flags(),{loginReloadReady:false,loginSessionReady:true});
+  f.ctx.loginIsSharedProfile=()=>true;
+  assert.deepEqual(flags(),{loginReloadReady:false,loginSessionReady:false});
+});
+
+test('one settled reload is limited to a new core with a verified restore path, survives reinitialization', () => {
+  const f=stuck();
+  f.step(14999);
+  assert.deepEqual(f.calls,[]);
+  f.step(1);
+  f.step(5000);
+  assert.deepEqual(f.calls,['reload']);
+  const next=stuck();
+  next.ctx.sessionStorage=f.ctx.sessionStorage;
+  next.step(60000);
+  assert.deepEqual(next.calls,[]);
+  const sessionOnly=stuck();
+  sessionOnly.c.loginRemember=false;
+  sessionOnly.step(15000);
+  assert.deepEqual(sessionOnly.calls,['reload']);
+});
+
+test('no reload for uncertain identity, live links, queues, PK, safety stops or failed marker writes', () => {
+  for(const prevent of [
+    f=>{f.st.enterCap=false;},f=>{f.c.loginWatchdogOn=false;},f=>{f.c.loginAutoOn=false;},
+    f=>{f.st.inWorld=true;},f=>{f.st.hasConn=true;},f=>{f.ctx.pk.enabled=true;},
+    f=>{f.flow.manualPause=true;},f=>{f.flow.kickedStop=true;},f=>{f.flow.blocked=true;},
+    f=>{f.st.queued=true;},f=>{f.st.linkLimit=true;},f=>{f.st.linkFull=true;},
+    f=>{f.flow.retryAfter=f.now()+90000;},f=>{f.st.chars=[{name:'other'}];},
+    f=>{f.pin.acct='other';},f=>{f.ctx.loginPassword='mismatch';},
+    f=>{f.ctx.sessionStorage.setItem=()=>{};},f=>{f.ctx.sessionStorage.setItem=()=>{throw Error('denied');};}
+  ]){
+    const f=stuck();
+    prevent(f);
+    f.step(16000);
+    assert.ok(!f.calls.includes('reload'),String(prevent));
+  }
 });

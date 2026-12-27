@@ -80,7 +80,7 @@ function fixture(ws = true, boot = {gen: 1}) {
     edHumanEnsurePersona: empty, __edHumanRt: {}, edIsCharDeadNow: () => false, liveStats: {}, squad: {},
     groupHunt: {}, groupHuntTerminalReason: () => '', edKnockoutRt: {}, autoMessage: '', autoStopReason: '',
     myAutoOn: false, loginState: empty, loginComputeStage: () => 'in-world', loginResolveTabAccount: empty,
-    loginPassword: '', readLoginSecret: no, loginIsSharedProfile: () => true, loginFlow: {},
+    loginPassword: '', readLoginSecret: no, loginIsSharedProfile: () => true, loginFlow: {}, loginReloadState: empty,
     loginEffectiveSlot: no, loginEffectiveCharName: no, loginEffectiveAutoOn: no, chromeFpRt: {}
   };
   const api = transport.runInNewContext(ctx);
