@@ -11825,6 +11825,9 @@ function startServer(opts = {}) {
       sshStartedAt: 0,
       sshTimer: null,
       sshFailStreak: 0,
+      sshSetupTimer: null,
+      sshReady: false,
+      sshHasSnapshot: false,
       lastIpResolveAt: 0,
       resolvingIp: false,
       ws: null,
@@ -11899,6 +11902,10 @@ function startServer(opts = {}) {
         ns.refreshPending = false;
         ns.lastWsSnapAt = now;
         ns.wsFailStreak = 0;
+        if (ns.sshProc) {
+          ns.sshReady = ns.sshHasSnapshot = true;
+          ns.sshFailStreak = 0;
+        }
         // Even a response already parsing must not overwrite this WS frame.
         cancelFallback();
       }
@@ -12029,6 +12036,7 @@ function startServer(opts = {}) {
     };
     const pollRemoteHttpSnapshot = async () => {
       if (remoteBridgeStopped || ns.httpFallback) return;
+      if (cfg.ssh && cfg.ssh.enabled !== false && !ns.sshReady) return;
       const t0 = Date.now();
       if (ns.connected && ns.lastWsSnapAt && t0 - ns.lastWsSnapAt < 7500) return;
       // Socket errors can fire faster than the regular polling interval.
@@ -12062,25 +12070,34 @@ function startServer(opts = {}) {
     ns.httpFallbackTimer = setInterval(() => { pollRemoteHttpSnapshot(); }, 3000);
     if (typeof ns.httpFallbackTimer.unref === 'function') ns.httpFallbackTimer.unref();
 
-    const waitLocalPortThenConnectWs = (attempt = 0) => {
+    const waitLocalPortThenConnectWs = () => {
       if (remoteBridgeStopped) return;
       if (ns.portProbeTimer) { clearTimeout(ns.portProbeTimer); ns.portProbeTimer = null; }
       const generation = ns.generation;
+      const owner = ns.sshProc;
+      if (!owner) return;
       probeLocalTcpPort(cfg.localPort, 450).then(ready => {
-        if (remoteBridgeStopped || generation !== ns.generation || ns.ws) return;
-        if (ready || attempt >= 16) {
+        if (remoteBridgeStopped || generation !== ns.generation || owner !== ns.sshProc || ns.ws) return;
+        if (ready) {
+          ns.sshReady = true;
+          clearSshSetupTimer();
           connectWs();
           return;
         }
         ns.portProbeTimer = setTimeout(() => {
           ns.portProbeTimer = null;
-          waitLocalPortThenConnectWs(attempt + 1);
+          waitLocalPortThenConnectWs();
         }, 250);
       });
     };
 
+    const clearSshSetupTimer = () => {
+      if (ns.sshSetupTimer) clearTimeout(ns.sshSetupTimer);
+      ns.sshSetupTimer = null;
+    };
     const launchSsh = () => {
       if (remoteBridgeStopped || !cfg.ssh || cfg.ssh.enabled === false) return;
+      clearSshSetupTimer();
       resetSocket();
       cancelFallback();
       if (ns.sshTimer) { clearTimeout(ns.sshTimer); ns.sshTimer = null; }
@@ -12093,6 +12110,8 @@ function startServer(opts = {}) {
       if (!targetHost) return;
       if (ns.hasSshStartedOnce) ns.sshReconnects++;
       ns.hasSshStartedOnce = true;
+      ns.sshReady = ns.sshHasSnapshot = false;
+      ns.wsFailStreak = 0;
       const remotePort = Math.max(1024, Math.min(65535, Number(cfg.ssh.remotePort) || 38945));
       const args = [
         '-N',
@@ -12118,20 +12137,35 @@ function startServer(opts = {}) {
         ns.sshProc = proc;
         let stderrTail = '';
         if (proc.stderr) {
+          proc.stderr.on('error', err => { if (ns.sshProc === proc) stderrTail = err.code || 'SSH_STDERR'; });
           proc.stderr.on('data', (chunk) => {
             stderrTail = (stderrTail + String(chunk || '')).slice(-240);
           });
         }
-        const startedAt = Date.now();
-        ns.sshStartedAt = startedAt;
+        ns.sshStartedAt = Date.now();
+        // The handshake deadline is independent of the probe and WS loops.
+        ns.sshSetupTimer = setTimeout(() => {
+          if (remoteBridgeStopped || ns.sshProc !== proc || ns.sshReady) return;
+          ns.lastError = 'SSH 建立通道逾時';
+          try { proc.kill(); } catch (_) {}
+        }, 25000);
         const onSshExit = (code) => {
           if (ns.sshProc !== proc) return;
+          clearSshSetupTimer();
           ns.sshProc = null;
           if (remoteBridgeStopped) return;
+          const wasHealthy = ns.sshHasSnapshot;
+          ns.sshReady = ns.sshHasSnapshot = false;
+          // Invalidate all in-flight callbacks for this child before its
+          // successor is scheduled. A late probe must not cancel backoff.
+          resetSocket();
+          cancelFallback();
+          ns.lastPollAt = 0;
+          if (wasHealthy) scheduleMonitorBroadcast(true, true);
           const cleanErr = stderrTail.replace(/\s+/g, ' ').trim();
           if (cleanErr) ns.lastError = ('SSH 斷開: ' + cleanErr).slice(0, 140);
           else if (code && code !== 0) ns.lastError = 'SSH 通道異常結束 (code ' + code + ')';
-          if (Date.now() - startedAt > 20000) ns.sshFailStreak = 0;
+          if (wasHealthy) ns.sshFailStreak = 0;
           else ns.sshFailStreak = Math.min(6, ns.sshFailStreak + 1);
           const canAutoResolve = !!(cfg.ssh?.gcloudInstance && ns.sshFailStreak >= 1 && !ns.resolvingIp && (Date.now() - ns.lastIpResolveAt) >= 20000);
           if (canAutoResolve) {
@@ -12147,7 +12181,7 @@ function startServer(opts = {}) {
                 ns.sshFailStreak = 0;
                 persistRemoteNodeHost(cfg.id, nextIp);
                 launchSsh();
-                waitLocalPortThenConnectWs(0);
+                waitLocalPortThenConnectWs();
               }
             });
           }
@@ -12169,11 +12203,11 @@ function startServer(opts = {}) {
 
     const scheduleSsh = () => {
       if (remoteBridgeStopped || ns.sshTimer || ns.sshProc) return;
-      const wait = Math.min(15000, 1800 + ns.sshFailStreak * 2000) + Math.round(Math.random() * 400);
+      const wait = (ns.sshFailStreak === 0 ? 450 : Math.min(15000, 1800 + ns.sshFailStreak * 2000)) + Math.round(Math.random() * 400);
       ns.sshTimer = setTimeout(() => {
         ns.sshTimer = null;
         launchSsh();
-        waitLocalPortThenConnectWs(0);
+        waitLocalPortThenConnectWs();
       }, wait);
     };
 
@@ -12290,11 +12324,13 @@ function startServer(opts = {}) {
 
     const scheduleWs = () => {
       if (remoteBridgeStopped || ns.wsTimer || ns.ws) return;
+      if (cfg.ssh && cfg.ssh.enabled !== false && !ns.sshReady) return;
       const generation = ns.generation;
       ns.wsFailStreak = Math.min(8, ns.wsFailStreak + 1);
       if (ns.wsFailStreak >= 2 && cfg.ssh && cfg.ssh.enabled !== false && ns.sshProc && (Date.now() - (ns.sshStartedAt || 0)) > 12000) {
+        const owner = ns.sshProc;
         probeLocalTcpPort(cfg.localPort, 500).then(async (portOpen) => {
-          if (remoteBridgeStopped || generation !== ns.generation) return;
+          if (remoteBridgeStopped || generation !== ns.generation || owner !== ns.sshProc) return;
           let tunnelDead = !portOpen;
           if (!tunnelDead && ns.wsFailStreak >= 3) {
             try {
@@ -12302,13 +12338,13 @@ function startServer(opts = {}) {
               if (!pr || !pr.ok) tunnelDead = true;
             } catch (_) { tunnelDead = true; }
           }
-          if (remoteBridgeStopped || generation !== ns.generation) return;
+          if (remoteBridgeStopped || generation !== ns.generation || owner !== ns.sshProc) return;
           // A working HTTP path proves the tunnel is still usable.
           if (tunnelDead && !isRemoteNodeReachable(ns)) {
             ns.wsFailStreak = 0;
             ns.lastError = '偵測到 SSH 轉發失效，立即自動重建通道';
             launchSsh();
-            waitLocalPortThenConnectWs(0);
+            waitLocalPortThenConnectWs();
           } else {
             const wait = Math.min(8000, 800 * ns.wsFailStreak) + Math.round(Math.random() * 350);
             ns.wsTimer = setTimeout(() => { ns.wsTimer = null; connectWs(); }, wait);
@@ -12331,8 +12367,8 @@ function startServer(opts = {}) {
       if (restartSsh && cfg.ssh && cfg.ssh.enabled !== false) {
         ns.sshFailStreak = 0;
         launchSsh();
-        waitLocalPortThenConnectWs(0);
-      } else {
+        waitLocalPortThenConnectWs();
+      } else if (!cfg.ssh || cfg.ssh.enabled === false || ns.sshReady) {
         connectWs();
       }
       scheduleMonitorBroadcast(true, true);
@@ -12364,7 +12400,7 @@ function startServer(opts = {}) {
 
     if (cfg.ssh && cfg.ssh.enabled !== false) {
       launchSsh();
-      waitLocalPortThenConnectWs(0);
+      waitLocalPortThenConnectWs();
     } else {
       connectWs();
     }
@@ -12378,6 +12414,7 @@ function startServer(opts = {}) {
     if (peerSyncKickTimer) { clearTimeout(peerSyncKickTimer); peerSyncKickTimer = null; }
     for (const ns of remoteNodeStates.values()) {
       ns.generation++;
+      if (ns.sshSetupTimer) { clearTimeout(ns.sshSetupTimer); ns.sshSetupTimer = null; }
       ns.httpFallback?.abort();
       ns.httpFallback = null;
       if (ns.sshTimer) { clearTimeout(ns.sshTimer); ns.sshTimer = null; }

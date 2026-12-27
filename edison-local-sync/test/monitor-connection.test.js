@@ -513,3 +513,89 @@ test('start and stop events match the authenticated health endpoint', async t =>
   const events = fs.readFileSync(path.join(dir,'monitor-events.log'),'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(events.filter(e=>e.message.includes(s.bootId)).map(e=>e.code),['startup','shutdown']);
 });
+
+async function simulatedSshTunnel(t, portReady) {
+  const { EventEmitter } = require('node:events');
+  const procs = [];
+  t.mock.method(require('node:child_process'), 'spawn', command => {
+    assert.equal(command, 'ssh');
+    const proc = Object.assign(new EventEmitter(), {
+      pid: 500 + procs.length, stderr: new EventEmitter(),
+      kill() { this.killed = true; queueMicrotask(() => this.emit('exit', null)); }
+    });
+    procs.push(proc);
+    return proc;
+  });
+  const net = require('node:net');
+  const connect = net.connect;
+  t.mock.method(net, 'connect', function (options, ...args) {
+    if (options?.port !== 38947) return connect.call(this, options, ...args);
+    const socket = Object.assign(new EventEmitter(), {destroy() {}});
+    queueMicrotask(() => portReady ? socket.emit('connect') : socket.emit('error', new Error('not bound')));
+    return socket;
+  });
+  const hub = await simulatedBridge(t, async () => { throw new Error('fixture offline'); },
+    {ssh: {host: 'fixture.invalid'}});
+  await flush();
+  assert.equal(procs.length, 1);
+  return {hub, procs};
+}
+
+test('SSH handshake survives fast WS failures and a real failed exit observes the reconnect backoff', async t => {
+  const {hub, procs} = await simulatedSshTunnel(t, false);
+  // Unbound forwarding port: each WS attempt fails immediately, not after
+  // its own handshake timeout. Keep this pressure up during the SSH backoff.
+  async function offline(ms) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 250) {
+      await hub.advance(250);
+      const ws = hub.sockets.at(-1);
+      if (ws?.readyState === 0) ws.onerror();
+      await flush();
+    }
+  }
+  await offline(16000);
+  assert.equal(procs.length, 1, 'WS retries must not restart an SSH handshake');
+  assert.equal(procs[0].killed, undefined);
+  assert.equal(hub.sockets.length, 0, 'wait for the forward to bind before opening WS');
+  procs[0].stderr.emit('data', 'Connection timed out');
+  procs[0].emit('exit', 255);
+  await offline(3500);
+  assert.equal(procs.length, 1, 'a pending probe must not bypass the SSH backoff');
+  await offline(1000);
+  assert.equal(procs.length, 2);
+  assert.equal((await hub.status()).sshReconnects, 1);
+});
+
+test('SSH exit after a valid WS snapshot promptly rebuilds the tunnel and restores the roster', async t => {
+  const {hub, procs} = await simulatedSshTunnel(t, true);
+  const first = hub.sockets[0];
+  first.open();
+  first.receive(frame(70));
+  assert.equal((await hub.status()).transport, 'ws');
+  procs[0].emit('exit', 255);
+  await hub.advance(1500);
+  assert.equal(procs.length, 2, 'a known-good tunnel needs one prompt replacement');
+  assert.equal(first.readyState, 3);
+  const second = hub.sockets.at(-1);
+  assert.notEqual(second, first);
+  second.open();
+  second.receive(frame(90));
+  await hub.advance(4000);
+  assert.equal(procs.length, 2, 'no delayed duplicate replacement');
+  assert.equal((await hub.status()).transport, 'ws');
+  assert.equal((await hub.snapshot()).characters[0].hp, 90);
+});
+
+test('an SSH child that never binds is stopped once after its full handshake allowance', async t => {
+  const {hub, procs} = await simulatedSshTunnel(t, false);
+  procs[0].stderr.emit('error', new Error('pipe interrupted'));
+  await hub.advance(24500);
+  assert.equal(procs[0].killed, undefined);
+  assert.equal(hub.sockets.length, 0);
+  await hub.advance(1250);
+  assert.equal(procs[0].killed, true);
+  assert.equal(procs.length, 1);
+  await hub.advance(4500);
+  assert.equal(procs.length, 2);
+  assert.equal((await hub.status()).sshReconnects, 1);
+});
