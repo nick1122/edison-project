@@ -25,18 +25,35 @@ const COMMON_CHROME_FLAGS = [
   '--disable-background-timer-throttling',
   '--disable-renderer-backgrounding',
   '--disable-backgrounding-occluded-windows',
-  '--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,TabDiscarding,HighEfficiencyModeAvailable,BackForwardCache,FreezeUserMediaStreams,AutoDiscardableTabs',
+  '--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,TabDiscarding,HighEfficiencyModeAvailable,BackForwardCache,FreezeUserMediaStreams,AutoDiscardableTabs,UseEcoQoSForBackgroundProcess,OptimizationHints,MediaRouter,DialMediaRouteProvider',
   '--disable-ipc-flooding-protection',
   '--disable-hang-monitor',
   '--disable-component-update',
+  '--disable-crash-reporter',
+  '--disable-breakpad',
+  '--disable-domain-reliability',
+  '--disable-default-apps',
+  '--disable-speech-api',
+  '--disable-notifications',
+  '--disable-client-side-phishing-detection',
+  '--disk-cache-size=157286400',
+  '--media-cache-size=10485760',
   '--metrics-recording-only',
   '--no-first-run',
   '--no-default-browser-check',
   '--no-pings'
 ];
-const LINUX_EXTRA_CHROME_FLAGS = [
-  '--disable-dev-shm-usage'
-];
+function getLinuxExtraChromeFlags() {
+  if (IS_WIN) return [];
+  try {
+    if (typeof fs.statfsSync === 'function') {
+      const st = fs.statfsSync('/dev/shm');
+      const totalMb = (Number(st.blocks) * Number(st.bsize)) / (1024 * 1024);
+      if (Number.isFinite(totalMb) && totalMb >= 512) return [];
+    }
+  } catch (_) {}
+  return ['--disable-dev-shm-usage'];
+}
 
 function parseArgs(argv) {
   const opts = { acct: '', accts: [], group: '', all: false, force: false, gui: false, status: false, verify: false, dryRun: false, turbo: false, json: false };
@@ -249,7 +266,7 @@ function resolveLinuxDisplayEnv(manifest) {
 function spawnChromeRaw(manifest, chromeProfile, targetUrl, dryRun, quiet = false) {
   const chromeBin = manifest.chromeBin || (IS_WIN ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' : '/usr/local/bin/google-chrome');
   const args = [`--profile-directory=${chromeProfile}`, ...COMMON_CHROME_FLAGS];
-  if (!IS_WIN) args.push(...LINUX_EXTRA_CHROME_FLAGS);
+  if (!IS_WIN) args.push(...getLinuxExtraChromeFlags());
   if (targetUrl) args.push(targetUrl);
   if (dryRun) {
     if (!quiet) console.log(`  [DRY-RUN] "${chromeBin}" --profile-directory="${chromeProfile}" ... "${targetUrl}"`);

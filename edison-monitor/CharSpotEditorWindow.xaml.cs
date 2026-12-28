@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 
 namespace EdisonMonitor;
 
@@ -22,6 +23,7 @@ public partial class CharSpotEditorWindow : Window
     private readonly List<string> _nativePresets;
     private readonly Func<Dictionary<string, object?>, Task<bool>> _onSaveAsync;
     private readonly Func<string, Task<bool>> _onResetTrackAsync;
+    private readonly Func<string, Task<bool>>? _onCopyToCheckedAsync;
     private readonly List<CharSpotDest> _favs = new();
     private bool _hydrating;
 
@@ -31,7 +33,9 @@ public partial class CharSpotEditorWindow : Window
         List<SpotCatalogChoice> catalog,
         List<string> nativePresets,
         Func<Dictionary<string, object?>, Task<bool>> onSaveAsync,
-        Func<string, Task<bool>> onResetTrackAsync)
+        Func<string, Task<bool>> onResetTrackAsync,
+        int otherCheckedCount = 0,
+        Func<string, Task<bool>>? onCopyToCheckedAsync = null)
     {
         InitializeComponent();
         _char = ch;
@@ -39,6 +43,12 @@ public partial class CharSpotEditorWindow : Window
         _nativePresets = nativePresets;
         _onSaveAsync = onSaveAsync;
         _onResetTrackAsync = onResetTrackAsync;
+        _onCopyToCheckedAsync = onCopyToCheckedAsync;
+        if (otherCheckedCount > 0 && _onCopyToCheckedAsync != null && SaveApplyCheckedBtn != null)
+        {
+            SaveApplyCheckedBtn.Content = $"📋 存並套用到已勾選 ({otherCheckedCount}隻)";
+            SaveApplyCheckedBtn.Visibility = Visibility.Visible;
+        }
 
         var cleanName = Fmt.CleanCharName(ch.CharName);
         TitleText.Text = $"🎯 設定專屬練功點 — {cleanName}";
@@ -243,6 +253,11 @@ public partial class CharSpotEditorWindow : Window
         if (!_hydrating) PopulateCatalog(PrimaryPickerCombo, PrimarySearchBox.Text);
     }
 
+    private void BackupSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_hydrating) PopulateCatalog(BackupPickerCombo, BackupSearchBox.Text);
+    }
+
     private void PrimaryPickerCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_hydrating && PrimaryPickerCombo.SelectedItem is SpotCatalogChoice ch) FillPrimary(ch.Dest);
@@ -306,12 +321,13 @@ public partial class CharSpotEditorWindow : Window
         RenderFavs();
     }
 
-    private async Task SubmitAsync(bool dispatchNow)
+    private async Task SubmitAsync(bool dispatchNow, bool alsoCopyToChecked = false)
     {
         var p = ReadPrimary();
         if (p == null) { MessageBox.Show("請輸入有效的主練功點（地圖 ID 或傳送 ID）。", "提示"); return; }
         SaveOnlyBtn.IsEnabled = false;
         SaveGoBtn.IsEnabled = false;
+        if (SaveApplyCheckedBtn != null) SaveApplyCheckedBtn.IsEnabled = false;
         try
         {
             var ck = string.IsNullOrWhiteSpace(_char.CharKey) ? _char.TabId : _char.CharKey;
@@ -337,17 +353,45 @@ public partial class CharSpotEditorWindow : Window
                 ["activeHours"] = HoursBox.Text.Trim(),
                 ["dispatchNow"] = dispatchNow
             };
-            if (await _onSaveAsync(body)) Close();
+            if (await _onSaveAsync(body))
+            {
+                if (alsoCopyToChecked && _onCopyToCheckedAsync != null)
+                    await _onCopyToCheckedAsync(ck);
+                Close();
+            }
         }
         finally
         {
             SaveOnlyBtn.IsEnabled = true;
             SaveGoBtn.IsEnabled = true;
+            if (SaveApplyCheckedBtn != null) SaveApplyCheckedBtn.IsEnabled = true;
         }
     }
 
     private async void SaveOnlyBtn_Click(object sender, RoutedEventArgs e) => await SubmitAsync(false);
     private async void SaveGoBtn_Click(object sender, RoutedEventArgs e) => await SubmitAsync(true);
+    private async void SaveApplyCheckedBtn_Click(object sender, RoutedEventArgs e) => await SubmitAsync(false, alsoCopyToChecked: true);
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Close();
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S)
+        {
+            e.Handled = true;
+            SaveOnlyBtn_Click(sender, new RoutedEventArgs());
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            SaveGoBtn_Click(sender, new RoutedEventArgs());
+        }
+    }
 
     private async void ClearBtn_Click(object sender, RoutedEventArgs e)
     {

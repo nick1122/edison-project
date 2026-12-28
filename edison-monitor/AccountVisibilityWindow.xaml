@@ -7,7 +7,8 @@
         WindowStartupLocation="CenterOwner"
         Background="#07090F"
         Foreground="#F3F6FC"
-        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif">
+        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
+        PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
         <Style x:Key="AvBtn" TargetType="Button">
             <Setter Property="Background" Value="#151B27"/>
@@ -136,6 +137,8 @@
                       SelectionMode="Single" SelectionUnit="FullRow"
                       EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"
                       RowBackground="#111B2E" AlternatingRowBackground="#142038" Foreground="#EEF5FF"
+                      PreviewMouseLeftButtonDown="AccountsGrid_PreviewMouseLeftButtonDown"
+                      PreviewKeyDown="AccountsGrid_PreviewKeyDown"
                       MouseDoubleClick="AccountsGrid_MouseDoubleClick">
                 <DataGrid.Columns>
                     <DataGridTemplateColumn Header="顯示" Width="56" CanUserResize="False">

@@ -393,3 +393,255 @@ test('isolated local service controls, recovery, automation and persisted stop',
   }
   assert.ok((await api('char-spots/logs?level=error&category=spot&charKey=s2%3A1')).events.some(e => e.details.reason === 'blocked'));
 });
+
+test('batch copy-from, update-fields, and accounts batch-update preserve individual coordinates and update metadata cleanly', async t => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const url = route => 'http://127.0.0.1:' + instance.server.address().port + '/api/monitor/' + route;
+  const api = async (route, body) => {
+    const r = await fetch(url(route), {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  await api('report', { ...actor, charId: 1, tabId: 'tab-1', charName: '騎士甲' });
+  await api('report', { ...actor, charId: 2, tabId: 'tab-2', charName: '騎士乙' });
+  await api('report', { ...actor, charId: 3, tabId: 'tab-3', charName: '妖精丙' });
+
+  await api('char-spots/set', {
+    charKey: 's2:1',
+    groupTag: '打幣一組',
+    onLimitAction: 'fallback',
+    maxReturns: 4,
+    minHpToReturnPct: 75,
+    scheduleEnabled: true,
+    activeHours: '09:00-22:00',
+    primary: { mapId: 8, spotName: '奇岩地監', x: 100, y: 120, autoMode: 'game', patrolRadius: 18, nativeAutoPreset: '省水掛機' },
+    backup: { enabled: true, mapId: 9, spotName: '備用點', x: 50, y: 60, autoMode: 'edison' }
+  });
+
+  // copy-from with spread copies primary, backup, guard, schedule, groupTag to targets (skipping source)
+  const copyRes = await api('char-spots/batch', {
+    op: 'copy-from',
+    sourceCharKey: 's2:1',
+    targets: ['s2:1', 's2:2', 's2:3'],
+    autoSpreadRadius: 3
+  });
+  assert.equal(copyRes.status, 200);
+  assert.equal(copyRes.data.ok, true);
+  assert.equal(copyRes.data.affected, 2);
+  const p2 = copyRes.data.charSpots.spots['s2:2'];
+  const p3 = copyRes.data.charSpots.spots['s2:3'];
+  assert.equal(p2.groupTag, '打幣一組');
+  assert.equal(p2.onLimitAction, 'fallback');
+  assert.equal(p2.maxReturns, 4);
+  assert.equal(p2.scheduleEnabled, true);
+  assert.equal(p2.activeHours, '09:00-22:00');
+  assert.equal(p2.primary.nativeAutoPreset, '省水掛機');
+  assert.equal(p2.backup.mapId, 9);
+  assert.ok(p2.primary.x !== 100 || p2.primary.y !== 120, 'spread offset applied to target');
+  assert.ok(p2.primary.x !== p3.primary.x || p2.primary.y !== p3.primary.y, 'distinct spread coords');
+
+  // update-fields updates metadata & primary autoPreset without touching individual mapId/x/y
+  const prevX2 = p2.primary.x;
+  const prevY2 = p2.primary.y;
+  const updRes = await api('char-spots/batch', {
+    op: 'update-fields',
+    targets: ['s2:2', 's2:3'],
+    fields: {
+      groupTag: '傲慢二組',
+      nativeAutoPreset: '衝等全力',
+      autoMode: 'edison',
+      maxReturns: 6,
+      scheduleEnabled: false
+    }
+  });
+  assert.equal(updRes.status, 200);
+  assert.equal(updRes.data.affected, 2);
+  const u2 = updRes.data.charSpots.spots['s2:2'];
+  assert.equal(u2.groupTag, '傲慢二組');
+  assert.equal(u2.primary.nativeAutoPreset, '衝等全力');
+  assert.equal(u2.primary.autoMode, 'edison');
+  assert.equal(u2.primary.x, prevX2);
+  assert.equal(u2.primary.y, prevY2);
+  assert.equal(u2.maxReturns, 6);
+  assert.equal(u2.scheduleEnabled, false);
+
+  // accounts batch-update supports server, hostTag, groupTag, postLoginAuto, autoMatchChar
+  const s1 = await api('accounts', { action: 'save', account: 'acc1', server: 's2', charName: '騎士甲' });
+  const s2 = await api('accounts', { action: 'save', account: 'acc2', server: 's2', charName: '騎士乙' });
+  const batchAcct = await api('accounts', {
+    action: 'batch-update',
+    ids: [s1.data.savedId, s2.data.savedId],
+    server: 's3',
+    hostTag: 'host-b',
+    groupTag: '打幣組',
+    postLoginAuto: 'game',
+    autoLoginOn: true,
+    watchdogOn: false,
+    autoMatchChar: false
+  });
+  assert.equal(batchAcct.status, 200);
+  assert.equal(batchAcct.data.updatedCount, 2);
+  for (const it of batchAcct.data.accounts) {
+    assert.equal(it.server, 's3');
+    assert.equal(it.hostTag, 'host-b');
+    assert.equal(it.groupTag, '打幣組');
+    assert.equal(it.postLoginAuto, 'game');
+    assert.equal(it.autoLoginOn, true);
+    assert.equal(it.watchdogOn, false);
+    assert.equal(it.autoMatchChar, false);
+  }
+});
+
+test('batch-credentials saves uniform/per-item passwords, autofills live non-world tabs, and handshakes maint shortcuts', async t => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  // Create 3 accounts: one already has password, two missing passwords
+  await api('accounts', { action: 'save', account: 'alpha', password: 'keep-me-password', server: 's2', charName: '阿法' });
+  await api('accounts', { action: 'save', account: 'beta', server: 's2', charName: '貝塔' });
+  await api('accounts', { action: 'save', account: 'gamma', server: 's2', charName: '伽馬' });
+
+  // Open 3 live tabs: alpha inWorld, beta on login-screen, gamma in maint
+  await api('report', { ...actor, tabId: 'tab-alpha', charId: 101, charName: '阿法', inWorld: true, controlCapable: true, loginAccount: 'alpha', loginStage: 'in-world', loginHasPassword: true });
+  await api('report', { ...actor, tabId: 'tab-beta', charId: 0, charName: '', inWorld: false, controlCapable: true, loginAccount: 'beta', loginCharName: '貝塔', loginStage: 'login-screen', loginHasPassword: false });
+  await api('report', { ...actor, tabId: 'tab-gamma', charId: 0, charName: '', inWorld: false, controlCapable: true, loginAccount: 'gamma', loginCharName: '伽馬', loginStage: 'maint', loginHasPassword: false });
+
+  // 1) uniformPassword + missingOnly + alsoFillLiveTabs (triggerLogin: true -> beta triggers, gamma in maint does NOT trigger, alpha inWorld skipped)
+  const uni = await api('accounts', {
+    action: 'batch-credentials',
+    uniformPassword: 'shared-pass-99',
+    missingOnly: true,
+    alsoFillLiveTabs: true,
+    triggerLogin: true
+  });
+  assert.equal(uni.status, 200);
+  assert.equal(uni.data.ok, true);
+  assert.equal(uni.data.updatedCount, 2);
+  assert.equal(uni.data.filledTabsCount, 2);
+  const byAcct = new Map(uni.data.accounts.map(a => [a.account, a]));
+  assert.equal(byAcct.get('alpha').hasPassword, true);
+  assert.equal(byAcct.get('beta').hasPassword, true);
+  assert.equal(byAcct.get('gamma').hasPassword, true);
+
+  // Pull queued commands via report for each tab
+  const rAlpha = await api('report', { ...actor, tabId: 'tab-alpha', charId: 101, charName: '阿法', inWorld: true, controlCapable: true, loginAccount: 'alpha', loginStage: 'in-world', loginHasPassword: true });
+  const rBeta = await api('report', { ...actor, tabId: 'tab-beta', charId: 0, charName: '', inWorld: false, controlCapable: true, loginAccount: 'beta', loginCharName: '貝塔', loginStage: 'login-screen', loginHasPassword: false });
+  const rGamma = await api('report', { ...actor, tabId: 'tab-gamma', charId: 0, charName: '', inWorld: false, controlCapable: true, loginAccount: 'gamma', loginCharName: '伽馬', loginStage: 'maint', loginHasPassword: false });
+
+  assert.equal((rAlpha.data.commands || []).some(c => c.action === 'login-control'), false, 'inWorld tab must not receive apply-login');
+  const betaCmd = (rBeta.data.commands || []).find(c => c.action === 'login-control' && c.payload?.sub === 'apply-login');
+  const gammaCmd = (rGamma.data.commands || []).find(c => c.action === 'login-control' && c.payload?.sub === 'apply-login');
+  assert.ok(betaCmd, 'beta login-screen tab receives apply-login');
+  assert.equal(betaCmd.payload.password, 'shared-pass-99');
+  assert.equal(betaCmd.payload.triggerNow, true);
+  assert.ok(gammaCmd, 'gamma maint tab receives apply-login');
+  assert.equal(gammaCmd.payload.password, 'shared-pass-99');
+  assert.equal(gammaCmd.payload.triggerNow, false, 'maint tab must fill credentials without hammering login');
+
+  // Verify alpha's original password was NOT overwritten by uniformPassword missingOnly, and secretsData mirrored all 3
+  const secRes = await fetch(base + '/api/sync', { headers: { 'X-Edison-Token': instance.keys.token } });
+  const secData = await secRes.json();
+  assert.equal(secData.secretsData?.accountSecrets?.alpha?.p, 'keep-me-password');
+  assert.equal(secData.secretsData?.accountSecrets?.beta?.p, 'shared-pass-99');
+  assert.equal(secData.secretsData?.accountSecrets?.gamma?.p, 'shared-pass-99');
+
+  // 2) items update + createMissing + fill-only (triggerLogin: false)
+  const perItem = await api('accounts', {
+    action: 'batch-credentials',
+    createMissing: true,
+    alsoFillLiveTabs: true,
+    triggerLogin: false,
+    items: [
+      { account: 'beta', password: 'beta-new-pass', server: 's2' },
+      { account: 'delta', password: 'delta-pass', charName: '德爾塔', server: 's3' }
+    ]
+  });
+  assert.equal(perItem.status, 200);
+  assert.equal(perItem.data.updatedCount, 1);
+  assert.equal(perItem.data.createdCount, 1);
+  assert.equal(perItem.data.filledTabsCount, 1);
+  const rBeta2 = await api('report', { ...actor, tabId: 'tab-beta', charId: 0, charName: '', inWorld: false, controlCapable: true, loginAccount: 'beta', loginCharName: '貝塔', loginStage: 'login-screen', loginHasPassword: false });
+  const betaCmd2 = (rBeta2.data.commands || []).find(c => c.action === 'login-control' && c.payload?.sub === 'apply-login');
+  assert.ok(betaCmd2);
+  assert.equal(betaCmd2.payload.password, 'beta-new-pass');
+  assert.equal(betaCmd2.payload.triggerNow, false);
+
+  // 3) Chrome shortcut auto-handshake (#ed_acct=delta&ed_auto=1) works even on maint stage with triggerNow: false
+  const rDelta = await api('report', {
+    ...actor,
+    server: 's3',
+    tabId: 'tab-delta-shortcut',
+    charId: 0,
+    charName: '',
+    inWorld: false,
+    controlCapable: true,
+    loginUrlAuto: true,
+    loginAccount: 'delta',
+    loginCharName: '德爾塔',
+    loginStage: 'maint',
+    loginHasPassword: false,
+    loginAutoOn: false
+  });
+  const deltaCmd = (rDelta.data.commands || []).find(c => c.action === 'login-control' && c.payload?.sub === 'apply-login');
+  assert.ok(deltaCmd, 'shortcut auto-handshake should fill credentials during maint');
+  assert.equal(deltaCmd.payload.password, 'delta-pass');
+  assert.equal(deltaCmd.payload.triggerNow, false);
+});
+
+test('2 deaths on primary switch to backup route or backup spot, and 1 death on backup stops immediately', () => {
+  // Case A: LAS transit deaths on 530 heading to 472 (no backup spot configured) -> 2nd death switches to backup LAS route; 1st death on backup stops
+  const trkLas = { activeSlot: 'primary', stage: 'boot-deploying', failoverCount: 0 };
+  const profNoBackup = { onLimitAction: 'rest', backup: { enabled: false } };
+  const d1 = runtime.recordDeath(trkLas, profNoBackup, 10000, { destMapId: 472, deathMapId: 530 });
+  assert.equal(d1.action, 'revive');
+  assert.equal(d1.backoffSec, 10);
+  const d2 = runtime.recordDeath(trkLas, profNoBackup, 60000, { destMapId: 472, deathMapId: 530 });
+  assert.equal(d2.action, 'backup-route');
+  assert.equal(trkLas.onBackupRoute, true);
+  assert.deepEqual(trkLas.avoidLasMaps, [530]);
+  const d3 = runtime.recordDeath(trkLas, profNoBackup, 120000, { destMapId: 472, deathMapId: 462 });
+  assert.equal(d3.action, 'blocked');
+  assert.equal(trkLas.stage, 'blocked');
+  assert.match(trkLas.restReason, /備用路線陣亡 1 次/);
+
+  // Case B: Deaths on target map itself with backup spot enabled -> 2nd death switches to backup spot; 1st death on backup stops
+  const trkSpot = { activeSlot: 'primary', stage: 'watching', failoverCount: 0 };
+  const profBackup = { onLimitAction: 'rest', backup: { enabled: true, spotName: '備用點' } };
+  assert.equal(runtime.recordDeath(trkSpot, profBackup, 10000, { destMapId: 472, deathMapId: 472 }).action, 'revive');
+  const fb = runtime.recordDeath(trkSpot, profBackup, 50000, { destMapId: 472, deathMapId: 472 });
+  assert.equal(fb.action, 'fallback');
+  assert.equal(trkSpot.activeSlot, 'backup');
+  assert.equal(trkSpot.failoverCount, 1);
+  const stopBackup = runtime.recordDeath(trkSpot, profBackup, 90000, { destMapId: 47, deathMapId: 47 });
+  assert.equal(stopBackup.action, 'blocked');
+  assert.equal(trkSpot.stage, 'blocked');
+
+  // Case C: Non-LAS map with no backup spot -> 2nd death stops immediately
+  const trkNone = { activeSlot: 'primary', stage: 'watching', failoverCount: 0 };
+  assert.equal(runtime.recordDeath(trkNone, profNoBackup, 10000, { destMapId: 47, deathMapId: 47 }).action, 'revive');
+  const stopNone = runtime.recordDeath(trkNone, profNoBackup, 50000, { destMapId: 47, deathMapId: 47 });
+  assert.equal(stopNone.action, 'blocked');
+  assert.match(trkNone.restReason, /連續陣亡 2 次且無備用路線/);
+});

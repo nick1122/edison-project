@@ -287,3 +287,61 @@ test('move-all ack arrival gate waits for confirmed AUTO so post-arrival watchdo
   const mDone = snapDone.moveAll.members.find(m => m.tabId === 'tab10');
   assert.equal(mDone.status, 'arrived');
 });
+
+test('move-all stall classifier never flags active walking, stagger start, map loading, reviving or warp/settle as stalled', () => {
+  const classify = compileFunction(section('function classifyMoveAllMovingState(', 'function shouldMarkMoveAllArrivedFromAck(') +
+    '\nreturn classifyMoveAllMovingState')();
+  const now = 100000;
+
+  // 1) Stagger delay / fresh ack must not count pre-start wait as stalled
+  const freshAck = classify(
+    { tabId:'remote:xty:t1', groupHuntStage:'las-walk', groupHuntStatus:'🏰 群體掛機（穿人）：地下監獄', walking:false },
+    { lastMovedAt: now - 18000, ackAt: now - 3000 },
+    { dueAt: now - 5000, now, curLoc:'拉斯塔巴德正門(圖450) 32744,32818', defaultCat:'🏰 拉斯塔巴德跨圖' }
+  );
+  assert.equal(freshAck.stalled, false);
+  assert.equal(freshAck.category, '🏰 拉斯塔巴德跨圖');
+
+  // 2) Waiting for map region load / portal confirmation reports loading badge, never stalled
+  const loading = classify(
+    { tabId:'remote:xty:t1', groupHuntStage:'las-walk', groupHuntStatus:'群體前往：[1/4] 拉斯塔巴德正門→1F 集會場 等待載圖', walking:false },
+    { lastMovedAt: now - 20000, ackAt: now - 20000 },
+    { dueAt: now - 20000, now, curLoc:'圖450', defaultCat:'🏰 拉斯塔巴德跨圖' }
+  );
+  assert.equal(loading.stalled, false);
+  assert.equal(loading.category, '🗺 載圖同步中');
+  assert.equal(loading.resetMovedAt, true);
+
+  // 3) Actively walking character is never flagged as stalled even under snapshot lag
+  const walking = classify(
+    { tabId:'remote:sg:t2', groupHuntStage:'las-walk', groupHuntStatus:'群體前往：[1/2] 地下通道→地下競技場 接近中', walking:true },
+    { lastMovedAt: now - 35000, ackAt: now - 35000 },
+    { dueAt: now - 35000, now, curLoc:'圖491', defaultCat:'🏰 拉斯塔巴德跨圖' }
+  );
+  assert.equal(walking.stalled, false);
+  assert.equal(walking.resetMovedAt, true);
+
+  // 4) Reviving / waiting for HP recovery or normal warp/settle is never flagged as stalled
+  const rev = classify(
+    { tabId:'t3', groupHuntStage:'reviving', groupHuntStatus:'🩹 已復活（HP 55%），待血量回復至 75%', walking:false },
+    { lastMovedAt: now - 26000, ackAt: now - 26000 },
+    { dueAt: now - 26000, now, curLoc:'圖4', defaultCat:'💫 自動復活中' }
+  );
+  assert.equal(rev.stalled, false);
+
+  const settle = classify(
+    { tabId:'t3', groupHuntStage:'settle', groupHuntStatus:'📍 就位確認中', walking:false },
+    { lastMovedAt: now - 26000, ackAt: now - 26000 },
+    { dueAt: now - 26000, now, curLoc:'圖496', defaultCat:'📍 就位確認' }
+  );
+  assert.equal(settle.stalled, false);
+
+  // 5) Genuine stationary stall past threshold (28s remote / 25s local) IS flagged as stalled + retryable
+  const stuck = classify(
+    { tabId:'remote:xty:t1', groupHuntStage:'las-walk', groupHuntStatus:'群體前往：等待通路', walking:false },
+    { lastMovedAt: now - 30000, ackAt: now - 30000 },
+    { dueAt: now - 30000, now, curLoc:'圖450 32744,32818', defaultCat:'🏰 拉斯塔巴德跨圖' }
+  );
+  assert.equal(stuck.stalled, true);
+  assert.match(stuck.category, /⚠ 移動停滯 30s/);
+});

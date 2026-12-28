@@ -18,15 +18,36 @@ if "!MSG!"=="" (
 
 REM Safe explicit allowlist: NEVER auto-stage data\profiles.json, secrets.enc.json, keys.json or remote-nodes.json!
 git add -- ^
+  ".gitignore" ^
   "Edison修改器-latest.user.js" ^
+  "Edison-spot-navigation.test.js" ^
   "Edison修改器-GitHub自動載入殼.user.js" ^
   "Edison修改器-本機自動載入殼.user.js" ^
   "EdisonMonitor.exe" ^
   "sync-push.bat" ^
   "edison-local-sync/server.js" ^
+  "edison-local-sync/spot-runtime.js" ^
+  "edison-local-sync/monitor-log.js" ^
+  "edison-local-sync/test/spot.test.js" ^
+  "edison-local-sync/ai-engine.js" ^
   "edison-local-sync/monitor-web.html" ^
+  "edison-monitor/App.xaml" ^
   "edison-monitor/App.xaml.cs" ^
+  "edison-monitor/MainWindow.xaml" ^
   "edison-monitor/MainWindow.xaml.cs" ^
+  "edison-monitor/MainWindow.Logs.cs" ^
+  "edison-monitor/MainWindow.Analytics.cs" ^
+  "edison-monitor/MainWindow.System.cs" ^
+  "edison-monitor/CharSpotEditorWindow.xaml" ^
+  "edison-monitor/CharSpotEditorWindow.xaml.cs" ^
+  "edison-monitor/CharSpotManagerWindow.xaml" ^
+  "edison-monitor/CharSpotManagerWindow.xaml.cs" ^
+  "edison-monitor/HumanSettingsWindow.xaml" ^
+  "edison-monitor/HumanSettingsWindow.xaml.cs" ^
+  "edison-monitor/AccountVisibilityWindow.xaml" ^
+  "edison-monitor/AccountVisibilityWindow.xaml.cs" ^
+  "edison-monitor/GroupAutoSettingsWindow.xaml" ^
+  "edison-monitor/GroupAutoSettingsWindow.xaml.cs" ^
   "edison-monitor/Models.cs" ^
   "edison-monitor/ChromiumController.cs" ^
   "edison-monitor/EdisonMonitor.csproj" 2>nul

@@ -289,6 +289,15 @@ public partial class MainWindow
         var wanted = matched.Where(c => !outdatedOnly || NeedsVersionUpdate(c, version)).ToList();
         var tabs = TargetTabs(wanted);
         if (tabs.Length == 0) { ShowToast($"【{scope}】沒有符合重整條件的分頁"); return; }
+        if (!outdatedOnly && tabs.Length > 1)
+        {
+            var ans = System.Windows.MessageBox.Show(
+                $"確定要對【{scope}】共 {tabs.Length} 個分頁執行錯峰 F5 重整嗎？\n（會短暫重載遊戲，將自動跳過 PK 中角色）",
+                "確認批次 F5 重整",
+                System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Warning);
+            if (ans != System.Windows.MessageBoxResult.Yes) return;
+        }
         var r = await SendServerControlAsync("reload", tabs, skipPk, 400);
         if (r is not { Ok: true })
         {

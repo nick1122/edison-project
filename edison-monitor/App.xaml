@@ -302,7 +302,7 @@
                                     <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
                                 </Track.IncreaseRepeatButton>
                                 <Track.Thumb>
-                                    <Thumb Style="{StaticResource DarkScrollThumb}"/>
+                                    <Thumb Style="{DynamicResource DarkScrollThumb}"/>
                                 </Track.Thumb>
                             </Track>
                         </Grid>
@@ -327,7 +327,7 @@
                                             <RepeatButton Command="ScrollBar.PageRightCommand" Opacity="0" Focusable="False"/>
                                         </Track.IncreaseRepeatButton>
                                         <Track.Thumb>
-                                            <Thumb Style="{StaticResource DarkScrollThumb}"/>
+                                            <Thumb Style="{DynamicResource DarkScrollThumb}"/>
                                         </Track.Thumb>
                                     </Track>
                                 </Grid>

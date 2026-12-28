@@ -8,7 +8,8 @@
         Background="#07090F"
         Foreground="#F3F6FC"
         FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
-        Loaded="Window_Loaded">
+        Loaded="Window_Loaded"
+        PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
         <Style x:Key="NaCard" TargetType="Border">
             <Setter Property="Background" Value="#0E121C"/>
@@ -196,29 +197,42 @@
                 <ComboBox x:Name="PresetCombo" Style="{StaticResource NaCmb}" Width="175" SelectionChanged="PresetCombo_SelectionChanged"/>
                 <Button Content="套用範本" Style="{StaticResource NaBtn}" Padding="8,4" Margin="0,0,6,0" Click="LoadPresetBtn_Click"/>
                 <TextBox x:Name="PresetNameBox" Style="{StaticResource NaInp}" Width="118" HorizontalContentAlignment="Left" ToolTip="輸入新範本名稱（例如：打幣標準、傲慢高壓）"/>
-                <Button x:Name="BtnSavePreset" Content="💾 存為範本" Style="{StaticResource NaGoldBtn}" Padding="9,4" Margin="0,0,4,0" Click="SavePresetBtn_Click"/>
-                <Button x:Name="BtnDeletePreset" Content="🗑 刪除" Style="{StaticResource NaDangerBtn}" Padding="8,4" Margin="0,0,10,0" Click="DeletePresetBtn_Click"/>
+                <Button x:Name="BtnSavePreset" Content="💾 存為範本" Style="{StaticResource NaGoldBtn}" Padding="9,4" Margin="0,0,10,0" Click="SavePresetBtn_Click"/>
+                <Border Width="1" Height="16" Background="#4A232B" Margin="0,0,10,0"/>
+                <Button x:Name="BtnDeletePreset" Content="🗑 刪除" Style="{StaticResource NaDangerBtn}" Padding="8,4" Margin="0,0,12,0" Click="DeletePresetBtn_Click"/>
 
                 <Button Content="☑ 全選分區" Style="{StaticResource NaBtn}" Padding="8,4" Margin="0,0,4,0" Click="SecAllBtn_Click"/>
                 <Button Content="☐ 全取消" Style="{StaticResource NaBtn}" Padding="8,4" Click="SecNoneBtn_Click"/>
             </WrapPanel>
         </Border>
 
-        <!-- Live Target Summary & Inline Validation Strip -->
+        <!-- Live Target Summary, Quick Class Filter Pills & Inline Validation Strip -->
         <StackPanel Grid.Row="2" Margin="0,0,0,6">
             <Border Background="#0C172B" BorderBrush="#213758" BorderThickness="1" CornerRadius="8" Padding="10,5">
-                <TextBlock x:Name="TargetSummaryText" Text="📊 正在讀取目標帳號現況…" Foreground="#BCD3EF" FontSize="11.5" TextWrapping="Wrap"/>
+                <StackPanel>
+                    <WrapPanel x:Name="TargetClassPillsPanel" Orientation="Horizontal" Margin="0,0,0,4" Visibility="Collapsed"/>
+                    <TextBlock x:Name="TargetSummaryText" Text="📊 正在讀取目標帳號現況…" Foreground="#BCD3EF" FontSize="11.5" TextWrapping="Wrap"/>
+                </StackPanel>
             </Border>
             <Border x:Name="ValidationBorder" Background="#2B1E0E" BorderBrush="#B4691E" BorderThickness="1" CornerRadius="8" Padding="10,5" Margin="0,5,0,0" Visibility="Collapsed">
                 <TextBlock x:Name="ValidationText" Foreground="#FFD599" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
             </Border>
         </StackPanel>
 
-        <!-- Scrollable 6-Section Editor -->
+        <!-- Scrollable 6-Section Editor (Auto-height rows so short cards don't stretch) -->
         <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
-            <UniformGrid Columns="2">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
                 <!-- 1. 狩獵與巡邏 -->
-                <Border x:Name="CardHunt" Style="{StaticResource NaCard}">
+                <Border x:Name="CardHunt" Grid.Row="0" Grid.Column="0" Style="{StaticResource NaCard}" VerticalAlignment="Stretch">
                     <StackPanel>
                         <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
                             <CheckBox x:Name="SecHunt" Content="⚔ 1. 狩獵與巡邏" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
@@ -248,7 +262,7 @@
                 </Border>
 
                 <!-- 2. 瞬移、回村與保命反擊 -->
-                <Border x:Name="CardEscape" Style="{StaticResource NaCard}">
+                <Border x:Name="CardEscape" Grid.Row="0" Grid.Column="1" Style="{StaticResource NaCard}" VerticalAlignment="Stretch">
                     <StackPanel>
                         <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
                             <CheckBox x:Name="SecEscape" Content="🛡 2. 瞬移、回村與保命反擊" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
@@ -298,7 +312,7 @@
                 </Border>
 
                 <!-- 3. 藥水與補給 -->
-                <Border x:Name="CardSupply" Style="{StaticResource NaCard}">
+                <Border x:Name="CardSupply" Grid.Row="1" Grid.Column="0" Style="{StaticResource NaCard}" VerticalAlignment="Stretch">
                     <StackPanel>
                         <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
                             <CheckBox x:Name="SecSupply" Content="🧪 3. 藥水與補給" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
@@ -389,7 +403,7 @@
                 </Border>
 
                 <!-- 4. 卷軸、變身、修武與彈藥 -->
-                <Border x:Name="CardScroll" Style="{StaticResource NaCard}">
+                <Border x:Name="CardScroll" Grid.Row="1" Grid.Column="1" Style="{StaticResource NaCard}" VerticalAlignment="Stretch">
                     <StackPanel>
                         <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
                             <CheckBox x:Name="SecScroll" Content="📜 4. 卷軸、變身、修武與彈藥" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
@@ -428,7 +442,7 @@
                 </Border>
 
                 <!-- 5. 魔法、洗魔與休息 -->
-                <Border x:Name="CardMagic" Style="{StaticResource NaCard}">
+                <Border x:Name="CardMagic" Grid.Row="2" Grid.Column="0" Style="{StaticResource NaCard}" VerticalAlignment="Stretch">
                     <StackPanel>
                         <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
                             <CheckBox x:Name="SecMagic" Content="✨ 5. 魔法、洗魔與休息（跨職安全）" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
@@ -532,7 +546,7 @@
                 </Border>
 
                 <!-- 6. 召喚、娃娃與進階同職複製 -->
-                <Border x:Name="CardSummon" Style="{StaticResource NaCard}">
+                <Border x:Name="CardSummon" Grid.Row="2" Grid.Column="1" Style="{StaticResource NaCard}" VerticalAlignment="Stretch">
                     <StackPanel>
                         <Border BorderBrush="#1F3457" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,8">
                             <CheckBox x:Name="SecSummon" Content="🐾 6. 召喚、娃娃與進階範本複製" Style="{StaticResource NaSecChk}" IsChecked="True" Checked="SecToggle_Changed" Unchecked="SecToggle_Changed"/>
@@ -570,7 +584,7 @@
                         </Border>
                     </StackPanel>
                 </Border>
-            </UniformGrid>
+            </Grid>
         </ScrollViewer>
 
         <!-- Footer -->

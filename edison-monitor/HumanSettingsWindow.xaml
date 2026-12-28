@@ -7,7 +7,8 @@
         WindowStartupLocation="CenterOwner"
         Background="#07090F"
         Foreground="#F3F6FC"
-        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif">
+        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
+        PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
         <Style x:Key="HmBtn" TargetType="Button">
             <Setter Property="Background" Value="#151B27"/>

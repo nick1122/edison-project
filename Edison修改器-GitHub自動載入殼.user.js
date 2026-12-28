@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         Edison修改器 (GitHub自動載入殼)
 // @namespace    https://webl1.com/
-// @version      7.1.3-gh-loader
-// @description  直連 GitHub 公開 Repo 免 Token 自動抓取最新 Edison 修改器與角色設定檔（0ms 快取秒開、ETag 304 零限額檢查、支援 raw 備援與本機雙源）
+// @version      7.2.12-gh-loader-v2
+// @description  直連 GitHub 公開 Repo 免 Token 自動抓取最新 Edison 修改器與角色設定檔（0ms 快取秒開、ETag 304 零限額檢查、SHA-1 校驗、⚡免重整熱更新與本機雙源備援）
 // @updateURL    https://raw.githubusercontent.com/nick1122/edison-project/main/Edison%E4%BF%AE%E6%94%B9%E5%99%A8-GitHub%E8%87%AA%E5%8B%95%E8%BC%89%E5%85%A5%E6%AE%BC.user.js
 // @downloadURL  https://raw.githubusercontent.com/nick1122/edison-project/main/Edison%E4%BF%AE%E6%94%B9%E5%99%A8-GitHub%E8%87%AA%E5%8B%95%E8%BC%89%E5%85%A5%E6%AE%BC.user.js
 // @match        https://s2.webl1.com/*
 // @match        https://*.webl1.com/*
+// @noframes
 // @run-at       document-start
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -26,6 +27,7 @@
 (function () {
   'use strict';
 
+  const LOADER_VERSION = '7.2.12-gh-loader-v2';
   const DEFAULT_GH_CFG = {
     repo: 'nick1122/edison-project',
     branch: 'main',
@@ -49,6 +51,7 @@
   const LOADER_API_SYM = Symbol.for('edison.loader.api.v1');
   const ACTIVE_RT_SYM = Symbol.for('__w_rt_active_runtime_v1');
   const CORE_ARGS_SYM = Symbol.for('__w_rt_core_args_v1');
+  const RT_STATE_SYM = Symbol.for('__w_rt_state_v1');
   const LOADER_PRIVATE_PREFIXES = ['__edison_gh_loader_', '__edison_loader_'];
   const SCRIPT_INTEGRITY_RE = /EDISON_VERSION\s*=/;
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
@@ -57,7 +60,7 @@
     console.warn('[Edison GH Loader] 已由另一支載入殼啟動 (' + (pageWin[LOADER_GUARD_SYM].loader || 'unknown') + ')，自動略過以避免重複執行。');
     return;
   }
-  pageWin[LOADER_GUARD_SYM] = { loader: 'github', at: Date.now() };
+  pageWin[LOADER_GUARD_SYM] = { loader: 'github', version: LOADER_VERSION, at: Date.now() };
 
   const isLoaderPrivateKey = (k) => {
     const s = String(k || '');
@@ -79,6 +82,21 @@
   };
   const gmSet = (k, v) => {
     try { if (typeof GM_setValue === 'function') GM_setValue(k, v); } catch (_) {}
+  };
+  const gmDel = (k) => {
+    try {
+      if (typeof GM_deleteValue === 'function') GM_deleteValue(k);
+      else if (typeof GM_setValue === 'function') GM_setValue(k, '');
+    } catch (_) {}
+  };
+  const getR0Ref = () => pageWin[RT_STATE_SYM] || pageWin.__edisonR0 || null;
+  const getCoreSlot = () => {
+    const r0 = getR0Ref();
+    return pageWin[CORE_ARGS_SYM] || (r0 && r0[CORE_ARGS_SYM]) || null;
+  };
+  const extractCoreAbi = (code, fallback) => {
+    const m = /EDISON_CORE_ABI\s*=\s*['"]([^'"]+)['"]/.exec(String(code || ''));
+    return m ? m[1] : String(fallback || '');
   };
   const readJson = (k) => {
     try {
@@ -309,6 +327,42 @@
     throw new Error('inline script 編譯握手未完成');
   }
 
+  const isAllowedLocalXhrUrl = (u) => {
+    try {
+      const cfg = getGhCfg();
+      const parsed = new URL(String(u || ''), cfg.localUrl || DEFAULT_GH_CFG.localUrl);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]');
+    } catch (_) { return false; }
+  };
+
+  async function computeSha1Hex(text) {
+    try {
+      if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder === 'function') {
+        const bytes = new TextEncoder().encode(String(text || ''));
+        const hashBuf = await crypto.subtle.digest('SHA-1', bytes);
+        return Array.from(new Uint8Array(hashBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  async function computeGitBlobSha1Hex(text) {
+    try {
+      if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder === 'function') {
+        const enc = new TextEncoder();
+        const body = enc.encode(String(text || ''));
+        const header = enc.encode('blob ' + body.length + '\0');
+        const combined = new Uint8Array(header.length + body.length);
+        combined.set(header, 0);
+        combined.set(body, header.length);
+        const hashBuf = await crypto.subtle.digest('SHA-1', combined);
+        return Array.from(new Uint8Array(hashBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (_) {}
+    return '';
+  }
+
   const scopedGet = typeof GM_getValue === 'function'
     ? (k, d) => (isLoaderPrivateKey(k) ? d : GM_getValue(k, d))
     : undefined;
@@ -321,16 +375,36 @@
   const scopedWatch = typeof GM_addValueChangeListener === 'function'
     ? (k, cb) => (isLoaderPrivateKey(k) ? 0 : GM_addValueChangeListener(k, cb))
     : undefined;
-  const scopedXhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : undefined;
+  const scopedXhr = typeof GM_xmlhttpRequest === 'function'
+    ? (details) => {
+        if (!details || typeof details !== 'object' || !isAllowedLocalXhrUrl(details.url)) {
+          try { details?.onerror?.(new Error('BLOCKED_NON_LOCAL_XHR')); } catch (_) {}
+          return { abort() {} };
+        }
+        return GM_xmlhttpRequest(details);
+      }
+    : undefined;
 
   function invokeCompiledEdison(fn, syncCfg) {
     return fn(scopedGet, scopedSet, scopedDel, scopedWatch, scopedXhr, pageWin, syncCfg || null);
   }
 
   function runEdison(code, syncCfg) {
-    const fn = compileViaInlineScript(code);
-    invokeCompiledEdison(fn, syncCfg);
+    if (booted) return;
+    let fn;
+    try {
+      fn = compileViaInlineScript(code);
+    } catch (compileErr) {
+      compileErr._edisonCompileError = true;
+      throw compileErr;
+    }
     booted = true;
+    try {
+      invokeCompiledEdison(fn, syncCfg);
+    } catch (runErr) {
+      runErr._edisonRuntimeError = true;
+      throw runErr;
+    }
   }
 
   function gmRequestEx(url, headers, timeoutMs) {
@@ -549,9 +623,18 @@
 
   function reloadOnceForSha(sha, msg) {
     let lastSha = '';
-    try { lastSha = sessionStorage.getItem(RELOAD_GUARD_KEY) || ''; } catch (_) {}
+    let ssOk = false;
+    try { lastSha = sessionStorage.getItem(RELOAD_GUARD_KEY) || ''; ssOk = true; } catch (_) {}
+    if (!ssOk) {
+      const rec = readJson(RELOAD_GUARD_KEY);
+      if (rec && rec.sha === sha && (Date.now() - (Number(rec.at) || 0)) < 120000) lastSha = rec.sha;
+    }
     if (sha && lastSha === sha) return false;
-    try { if (sha) sessionStorage.setItem(RELOAD_GUARD_KEY, sha); } catch (_) {}
+    if (ssOk) {
+      try { if (sha) sessionStorage.setItem(RELOAD_GUARD_KEY, sha); } catch (_) {}
+    } else if (sha) {
+      gmSet(RELOAD_GUARD_KEY, JSON.stringify({ sha, at: Date.now() }));
+    }
     showBanner({ tone: 'ok', title: '🐙 Edison GitHub 自動更新', message: msg });
     setTimeout(() => { try { location.reload(); } catch (_) {} }, 350);
     return true;
@@ -663,6 +746,10 @@
       if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
         throw new Error('GitHub 下載的腳本不完整（長度 ' + (code ? code.length : 0) + '）');
       }
+      const actualBlobSha = await computeGitBlobSha1Hex(code);
+      if (actualBlobSha && actualBlobSha !== String(scriptNode.sha).toLowerCase()) {
+        throw new Error('GitHub 腳本 Blob SHA-1 校驗不符（預期 ' + String(scriptNode.sha).slice(0, 8) + '，實得 ' + actualBlobSha.slice(0, 8) + '）');
+      }
       version = extractVersionFromCode(code);
       scriptUpdated = true;
     }
@@ -707,26 +794,48 @@
     };
   }
 
-  async function fetchFromLocal(cfg, cachedMeta, timeoutMs) {
+  async function fetchFromLocal(cfg, cachedMeta, timeoutMs, opts) {
     const metaRaw = await gmRequest(cfg.localUrl + '/script/meta?t=' + Date.now(), { 'X-Edison-Loader': '1' }, timeoutMs || 1500);
     const meta = JSON.parse(metaRaw);
     if (!meta || meta.ok !== true || !meta.sha1) throw new Error('本機服務回傳無效');
     if (meta.syncCfg && typeof meta.syncCfg === 'object') {
+      cachedLocalSyncCfg = meta.syncCfg;
       gmSet(LOCAL_SYNC_CFG_KEY, JSON.stringify(meta.syncCfg));
+      try { getR0Ref()?.__L1_localSyncApplyCfg?.(cachedLocalSyncCfg); } catch (_) {}
     }
-    const localShaKey = 'local:' + meta.sha1;
+    const wantSha = String(meta.sha1).toLowerCase();
+    const localShaKey = 'local:' + wantSha;
     let code = '';
     let scriptUpdated = false;
-    if (!booted || !cachedMeta || cachedMeta.sha !== localShaKey) {
-      code = await gmRequest(cfg.localUrl + '/script/latest.js?sha=' + encodeURIComponent(meta.sha1), { 'X-Edison-Loader': '1' }, 8000);
-      if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
-        throw new Error('本機腳本不完整');
+    const diskMeta = readJson(META_KEY);
+    const forceRedownload = !!(opts && opts.forceRedownload);
+    if (forceRedownload || !booted || !cachedMeta || (cachedMeta.sha !== localShaKey && cachedMeta.contentSha1 !== wantSha)) {
+      if (!forceRedownload && diskMeta && (diskMeta.sha === localShaKey || diskMeta.contentSha1 === wantSha)) {
+        const diskCode = gmGet(CODE_KEY, '');
+        if (typeof diskCode === 'string' && diskCode.length >= 50000 && SCRIPT_INTEGRITY_RE.test(diskCode)) {
+          const diskSha = await computeSha1Hex(diskCode);
+          if (!diskSha || diskSha === wantSha) {
+            code = diskCode;
+            scriptUpdated = true;
+          }
+        }
       }
-      scriptUpdated = true;
+      if (!code) {
+        code = await gmRequest(cfg.localUrl + '/script/latest.js?sha=' + encodeURIComponent(meta.sha1) + '&t=' + Date.now(), { 'X-Edison-Loader': '1' }, 15000);
+        if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
+          throw new Error('本機腳本不完整');
+        }
+        const actualSha = await computeSha1Hex(code);
+        if (actualSha && actualSha !== wantSha) {
+          throw new Error('本機腳本 SHA-1 校驗不符（預期 ' + wantSha.slice(0, 8) + '，實得 ' + actualSha.slice(0, 8) + '）');
+        }
+        scriptUpdated = true;
+      }
     }
     return {
       source: 'local',
       sha: localShaKey,
+      contentSha1: wantSha,
       version: String(meta.version || extractVersionFromCode(code || '') || 'latest'),
       code,
       scriptUpdated,
@@ -739,46 +848,141 @@
   let cachedMeta = readJson(META_KEY);
   let cachedLocalSyncCfg = readJson(LOCAL_SYNC_CFG_KEY);
 
-  if (typeof cachedCode === 'string' && cachedCode.length > 50000 && SCRIPT_INTEGRITY_RE.test(cachedCode)) {
+  function tryWarmBoot(code) {
+    if (booted) return true;
     try {
-      runEdison(cachedCode, cachedLocalSyncCfg);
+      runEdison(code, cachedLocalSyncCfg);
+      return true;
     } catch (err) {
-      console.error('[Edison GH Loader] 快取執行失敗，清除快取並重新下載：', err);
-      cachedMeta = null;
-      gmSet(CODE_KEY, '');
-      gmSet(META_KEY, '');
+      if (err && err._edisonCompileError) {
+        console.error('[Edison GH Loader] 快取編譯失敗，清除快取並重新下載：', err);
+        cachedMeta = null;
+        gmSet(CODE_KEY, '');
+        gmSet(META_KEY, '');
+      } else {
+        console.error('[Edison GH Loader] 執行期錯誤（保留快取以防重複執行）：', err);
+      }
+      return false;
     }
+  }
+
+  if (typeof cachedCode === 'string' && cachedCode.length > 50000 && SCRIPT_INTEGRITY_RE.test(cachedCode)) {
+    if (document.documentElement || document.head || document.body) {
+      tryWarmBoot(cachedCode);
+    } else if (typeof MutationObserver === 'function') {
+      const domObs = new MutationObserver(() => {
+        if (booted) { try { domObs.disconnect(); } catch (_) {} return; }
+        if (document.documentElement || document.head || document.body) {
+          try { domObs.disconnect(); } catch (_) {}
+          tryWarmBoot(cachedCode);
+        }
+      });
+      try { domObs.observe(document, { childList: true }); } catch (_) {}
+      setTimeout(() => {
+        try { domObs.disconnect(); } catch (_) {}
+        if (!booted && (document.documentElement || document.head || document.body)) {
+          tryWarmBoot(cachedCode);
+        }
+      }, 0);
+    }
+  }
+
+  if (typeof GM_addValueChangeListener === 'function') {
+    try {
+      GM_addValueChangeListener(META_KEY, (_k, _o, newVal, remote) => {
+        if (!remote || !newVal) return;
+        try {
+          const parsed = typeof newVal === 'string' ? JSON.parse(newVal) : newVal;
+          if (parsed && typeof parsed === 'object') cachedMeta = parsed;
+        } catch (_) {}
+      });
+    } catch (_) {}
   }
 
   try {
     Object.defineProperty(pageWin, LOADER_API_SYM, {
       value: {
         loader: 'github',
-        version: '7.1.3-gh-loader',
+        version: LOADER_VERSION,
         compile: compileViaInlineScript,
         invokeCompiled: (fn, syncCfg) => invokeCompiledEdison(fn, syncCfg || cachedLocalSyncCfg),
         saveCache: (code, meta) => {
           if (typeof code === 'string' && code.length > 50000 && SCRIPT_INTEGRITY_RE.test(code)) {
             gmSet(CODE_KEY, code);
             if (meta && typeof meta === 'object') {
-              cachedMeta = Object.assign({}, cachedMeta || {}, { version: meta.version, sha: meta.sha || meta.sha1 || '', size: code.length, updatedAt: Date.now() });
+              const rawSha = String(meta.contentSha1 || meta.sha1 || '').toLowerCase();
+              cachedMeta = Object.assign({}, cachedMeta || {}, {
+                version: meta.version || extractVersionFromCode(code),
+                sha: meta.sha || cachedMeta?.sha || (rawSha ? 'local:' + rawSha : ''),
+                contentSha1: /^[0-9a-f]{40}$/.test(rawSha) ? rawSha : (cachedMeta?.contentSha1 || ''),
+                coreAbi: meta.coreAbi || extractCoreAbi(code, ''),
+                size: code.length,
+                updatedAt: Date.now()
+              });
               gmSet(META_KEY, JSON.stringify(cachedMeta));
             }
           }
         },
+        clearCache: () => {
+          cachedMeta = null;
+          gmDel(CODE_KEY);
+          gmDel(META_KEY);
+        },
+        info: () => ({
+          loader: 'github',
+          version: LOADER_VERSION,
+          booted,
+          source: cachedMeta?.source || '',
+          cachedVersion: cachedMeta?.version || '',
+          cachedSha: cachedMeta?.sha || '',
+          contentSha1: cachedMeta?.contentSha1 || '',
+          cachedSize: Number(cachedMeta?.size) || 0
+        }),
         fetchLatest: async (opts) => {
           const cfg = getGhCfg();
+          const fetchOpts = { forceRedownload: !!(opts && opts.forceRedownload) };
+          const metaForCheck = opts?.forceRedownload ? null : cachedMeta;
           let r = null;
           if (cfg.mode === 'local-first') {
-            try { r = await fetchFromLocal(cfg, opts?.force ? null : cachedMeta, 2500); } catch (_) { r = await fetchFromGitHub(cfg, opts?.force ? null : cachedMeta, { forceRedownload: !!opts?.force }); }
+            try { r = await fetchFromLocal(cfg, metaForCheck, 2500, fetchOpts); } catch (_) { r = await fetchFromGitHub(cfg, metaForCheck, fetchOpts); }
           } else if (cfg.mode === 'github-first') {
-            try { r = await fetchFromGitHub(cfg, opts?.force ? null : cachedMeta, { forceRedownload: !!opts?.force }); } catch (_) { r = await fetchFromLocal(cfg, opts?.force ? null : cachedMeta, 2500); }
+            try { r = await fetchFromGitHub(cfg, metaForCheck, fetchOpts); } catch (_) { r = await fetchFromLocal(cfg, metaForCheck, 2500, fetchOpts); }
           } else {
-            r = await fetchFromGitHub(cfg, opts?.force ? null : cachedMeta, { forceRedownload: !!opts?.force });
+            r = await fetchFromGitHub(cfg, metaForCheck, fetchOpts);
           }
           const code = (r && r.code) || gmGet(CODE_KEY, '');
           if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) return { ok: false, error: '找不到有效腳本內容' };
-          return { ok: true, code, meta: { version: r?.version || extractVersionFromCode(code), sha1: r?.sha || '', syncCfg: r?.syncCfg || cachedLocalSyncCfg || null } };
+          // Always return raw content SHA-1 in meta.sha1 so __edPerformHotUpdate integrity check passes for all sources!
+          const contentSha1 = (await computeSha1Hex(code)) || (r?.contentSha1 || '');
+          const nextMeta = {
+            source: r?.source || cachedMeta?.source || 'github',
+            version: r?.version || extractVersionFromCode(code),
+            sha: r?.sha || cachedMeta?.sha || '',
+            contentSha1,
+            sha1: contentSha1,
+            coreAbi: extractCoreAbi(code, ''),
+            treeEtag: typeof r?.treeEtag === 'string' ? r.treeEtag : (cachedMeta?.treeEtag || ''),
+            profilesSha: r?.profilesSha || cachedMeta?.profilesSha || '',
+            size: code.length,
+            updatedAt: Date.now(),
+            syncCfg: r?.syncCfg || cachedLocalSyncCfg || null
+          };
+          if (r?.scriptUpdated && r.code) {
+            gmSet(CODE_KEY, code);
+            gmSet(META_KEY, JSON.stringify({
+              source: nextMeta.source,
+              version: nextMeta.version,
+              sha: nextMeta.sha,
+              contentSha1: nextMeta.contentSha1,
+              coreAbi: nextMeta.coreAbi,
+              treeEtag: nextMeta.treeEtag,
+              profilesSha: nextMeta.profilesSha,
+              size: nextMeta.size,
+              updatedAt: nextMeta.updatedAt
+            }));
+            cachedMeta = nextMeta;
+          }
+          return { ok: true, code, meta: nextMeta };
         },
         hotUpdate: (opts) => {
           const rt = pageWin[ACTIVE_RT_SYM];
@@ -837,10 +1041,15 @@
         res = await fetchFromGitHub(cfg, cachedMeta, opts);
       }
 
+      const contentSha1 = res.code
+        ? ((await computeSha1Hex(res.code)) || res.contentSha1 || '')
+        : (res.contentSha1 || cachedMeta?.contentSha1 || '');
       const nextMeta = {
         source: res.source,
         version: res.version,
         sha: res.sha,
+        contentSha1,
+        coreAbi: res.code ? extractCoreAbi(res.code, '') : (cachedMeta?.coreAbi || ''),
         treeEtag: typeof res.treeEtag === 'string' ? res.treeEtag : (cachedMeta?.treeEtag || ''),
         profilesSha: res.profilesSha || cachedMeta?.profilesSha || '',
         size: res.code ? res.code.length : (cachedMeta?.size || 0),
@@ -853,6 +1062,7 @@
         cachedMeta.source !== nextMeta.source ||
         cachedMeta.version !== nextMeta.version ||
         cachedMeta.sha !== nextMeta.sha ||
+        cachedMeta.contentSha1 !== nextMeta.contentSha1 ||
         cachedMeta.treeEtag !== nextMeta.treeEtag ||
         cachedMeta.profilesSha !== nextMeta.profilesSha ||
         cachedMeta.size !== nextMeta.size;
@@ -868,7 +1078,7 @@
           if (document.readyState === 'loading' && !mainAlreadyInDom) {
             runEdison(res.code, res.syncCfg || cachedLocalSyncCfg);
             setTimeout(() => {
-              const __r0Ref = pageWin[Symbol.for('__w_rt_state_v1')] || pageWin.__edisonR0;
+              const __r0Ref = getR0Ref();
               const coreOk = !!(__r0Ref && __r0Ref.__L1_edisonCoreBoot);
               const hasMain = !!(document.querySelector && document.querySelector('script[src*="/js/main"]'));
               if (!coreOk && hasMain) {
@@ -881,14 +1091,14 @@
             }
           }
         } else {
-          const __r0Ref = pageWin[Symbol.for('__w_rt_state_v1')] || pageWin.__edisonR0;
+          const __r0Ref = getR0Ref();
           const inWorld = !!(__r0Ref && __r0Ref.G && __r0Ref.G.inWorld);
           if (!inWorld) {
             reloadOnceForSha(nextMeta.sha, '✨ 偵測到 GitHub 新版 Edison v' + nextMeta.version + '，自動重整套用中…');
           } else {
             const rt = pageWin[ACTIVE_RT_SYM];
-            const cSlot = pageWin[CORE_ARGS_SYM];
-            const newAbi = (/EDISON_CORE_ABI\s*=\s*['"]([^'"]+)['"]/.exec(res.code) || [])[1] || '';
+            const cSlot = getCoreSlot();
+            const newAbi = nextMeta.coreAbi || extractCoreAbi(res.code, '');
             const canHot = !!(rt && typeof rt.hotUpdate === 'function' && cSlot && newAbi && cSlot.coreAbi === newAbi);
             const acts = [];
             if (canHot) {
@@ -896,7 +1106,19 @@
                 label: '⚡ 免重整熱更新',
                 onClick: async () => {
                   removeBanner();
-                  try { await rt.hotUpdate({ codeOverride: res.code, metaOverride: nextMeta, force: true, via: 'gh-loader-banner' }); } catch (_) {}
+                  try {
+                    const r = await rt.hotUpdate({
+                      codeOverride: res.code,
+                      metaOverride: Object.assign({}, nextMeta, { sha1: contentSha1 }),
+                      force: true,
+                      via: 'gh-loader-banner'
+                    });
+                    if (r && !r.swapped && !r.ok) {
+                      showBanner({ tone: 'warn', title: '⚠ 熱更新未套用', message: r.detail || '請改用重整套用', autoHideMs: 8000, actions: [{ label: '↻ 立即重整', onClick: () => { try { location.reload(); } catch (_) {} } }, { label: '✕ 關閉', onClick: removeBanner }] });
+                    }
+                  } catch (e) {
+                    showBanner({ tone: 'err', title: '✗ 熱更新異常', message: String(e?.message || e), autoHideMs: 8000 });
+                  }
                 }
               });
             }
@@ -962,7 +1184,41 @@
   // Register Tampermonkey menu commands
   if (typeof GM_registerMenuCommand === 'function') {
     try {
-      GM_registerMenuCommand('⚡ 免重整熱更新 (不斷線)', () => { const rt = pageWin[ACTIVE_RT_SYM]; if (rt && typeof rt.hotUpdate === 'function') rt.hotUpdate({ force: true, via: 'gh-menu' }); else checkAndSync({ forceManual: true }); });
+      GM_registerMenuCommand('⚡ 免重整熱更新 (不斷線)', async () => {
+        const rt = pageWin[ACTIVE_RT_SYM];
+        if (rt && typeof rt.hotUpdate === 'function') {
+          try {
+            const r = await rt.hotUpdate({ force: true, via: 'gh-menu' });
+            if (r && !r.swapped && !r.skipped) {
+              showBanner({ tone: r.ok ? 'ok' : 'warn', title: r.ok ? '⚡ 熱更新狀態' : '⚠ 熱更新未套用', message: r.detail || r.error || '請稍後再試', autoHideMs: 7000 });
+            }
+          } catch (e) {
+            showBanner({ tone: 'err', title: '✗ 熱更新失敗', message: String(e?.message || e), autoHideMs: 8000 });
+          }
+        } else {
+          checkAndSync({ forceManual: true });
+        }
+      });
+      GM_registerMenuCommand('📊 檢視載入殼狀態 / 版本', () => {
+        const rt = pageWin[ACTIVE_RT_SYM];
+        const liveVer = (rt && typeof rt.info === 'function' ? rt.info()?.version : '') || cachedMeta?.version || '尚未載入';
+        const kb = cachedMeta?.size ? (Math.round(cachedMeta.size / 102.4) / 10) + ' KB' : '0 KB';
+        const cfg = getGhCfg();
+        showBanner({
+          tone: booted ? 'ok' : 'warn',
+          title: '📊 Edison GitHub 載入殼狀態',
+          message:
+            '載入殼版本：' + LOADER_VERSION +
+            '\n目前腳本：v' + liveVer + '（' + kb + '）' +
+            '\n來源：' + (cachedMeta?.source || cfg.mode) + ' · ' + cfg.repo + '@' + cfg.branch +
+            '\nSHA-1：#' + (cachedMeta?.contentSha1 || cachedMeta?.sha || '—').slice(0, 12),
+          autoHideMs: 10000,
+          actions: [
+            { label: '🔄 檢查更新', onClick: () => checkAndSync({ forceManual: true }) },
+            { label: '✕ 關閉', onClick: removeBanner }
+          ]
+        });
+      });
       GM_registerMenuCommand('🔄 立即檢查 GitHub 腳本更新', () => { checkAndSync({ forceManual: true }); });
       GM_registerMenuCommand('📥 立即從 GitHub 拉取設定檔 (profiles.json)', () => {
         checkAndSync({ forceManual: true, forceProfiles: true, forceOverwriteProfiles: true });

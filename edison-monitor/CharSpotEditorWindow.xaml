@@ -7,7 +7,8 @@
         WindowStartupLocation="CenterOwner"
         Background="#07090F"
         Foreground="#F3F6FC"
-        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif">
+        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
+        PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
         <Style x:Key="CsBtn" TargetType="Button">
             <Setter Property="Background" Value="#151B27"/>
@@ -160,7 +161,15 @@
                             <Button DockPanel.Dock="Right" Content="📍 帶入現位為備用點" Style="{StaticResource CsBtn}" Click="UseCurBackup_Click"/>
                         </DockPanel>
                         <StackPanel x:Name="BackupFieldsPanel">
-                            <ComboBox x:Name="BackupPickerCombo" Margin="0,0,0,7" SelectionChanged="BackupPickerCombo_SelectionChanged"/>
+                            <Grid Margin="0,0,0,7">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="175"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="BackupSearchBox" Grid.Column="0" Style="{StaticResource CsInp}" ToolTip="輸入關鍵字篩選備用傳送點／常用點／傲慢樓層" TextChanged="BackupSearchBox_TextChanged"/>
+                                <ComboBox x:Name="BackupPickerCombo" Grid.Column="2" SelectionChanged="BackupPickerCombo_SelectionChanged"/>
+                            </Grid>
                             <WrapPanel Margin="0,0,0,7">
                                 <TextBlock Text="名稱" Style="{StaticResource CsLbl}"/><TextBox x:Name="BNameBox" Style="{StaticResource CsInp}" Width="165" Margin="0,0,8,0"/>
                                 <TextBlock Text="地圖ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="BMapBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
@@ -220,8 +229,9 @@
                     <Button Content="↺ 重置守衛計數" Style="{StaticResource CsBtn}" Click="ResetTrackBtn_Click"/>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button x:Name="SaveOnlyBtn" Content="💾 僅儲存設點" Style="{StaticResource CsBtn}" Margin="0,0,8,0" Click="SaveOnlyBtn_Click"/>
-                    <Button x:Name="SaveGoBtn" Content="🚀 儲存並立即出發" Style="{StaticResource CsPriBtn}" Click="SaveGoBtn_Click"/>
+                    <Button x:Name="SaveApplyCheckedBtn" Content="📋 存並套用到已勾選" Visibility="Collapsed" Style="{StaticResource CsBtn}" Background="#3A2C0E" BorderBrush="#D6A432" Foreground="#FFE694" Margin="0,0,8,0" Click="SaveApplyCheckedBtn_Click" ToolTip="先儲存此角色設定，再將主/備用點、守衛、排程、分組批次複製至主頁所有已勾選角色（含防疊點散開）"/>
+                    <Button x:Name="SaveOnlyBtn" Content="💾 僅儲存設點 (Ctrl+S)" Style="{StaticResource CsBtn}" Margin="0,0,8,0" Click="SaveOnlyBtn_Click"/>
+                    <Button x:Name="SaveGoBtn" Content="🚀 儲存並出發 (Ctrl+Enter)" Style="{StaticResource CsPriBtn}" Click="SaveGoBtn_Click"/>
                 </StackPanel>
             </DockPanel>
         </Border>

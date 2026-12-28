@@ -2,7 +2,9 @@
 
 const travelling = stage => ['returning', 'moving', 'boot-deploying'].includes(stage);
 const active = stage => stage && !['idle', 'complete', 'error', 'cancelled', 'paused'].includes(stage);
-const busy = c => [c.tripStage, c.deathReturnStage, c.followCharStage, c.groupFindStage, c.aiExecStage].some(active);
+const pathBusy = stage => active(stage) && stage !== 'armed';
+const busy = c => !!c.manualTakeover || !!c.marketRunActive || !!c.newbieAutoActive || pathBusy(c.pathHuntStage) ||
+  [c.tripStage, c.deathReturnStage, c.followCharStage, c.groupFindStage, c.aiExecStage, c.autoPartyStage].some(active);
 const held = c => c.humanBreaking || (Array.isArray(c.debuffs) &&
   c.debuffs.some(d => /麻痺|衝暈|冰凍|沉睡|束縛|木乃伊/.test(String(d)))) ||
   (!!active(c.groupHuntStage) && /異常狀態|保命逃生/.test(c.groupHuntStatus || ''));
@@ -93,6 +95,9 @@ function inspectTrip(track, c, pos, now) {
   if (cancellation) return cancellation;
   if (track.rejected) return fail('rejected', track.rejected);
   if (pos.matches && c.groupHuntOutcome === 'failed') {
+    if (c.groupHuntCode === 'death-loop-stop') {
+      return { code: 'death-loop-stop', permanent: true, reason: c.groupHuntReason || '連死熔斷，已停止送死' };
+    }
     return fail('unreachable', c.groupHuntReason || '客戶端回報目的地無法抵達');
   }
   const moving = !!active(c.groupHuntStage);
@@ -173,6 +178,13 @@ function recovery(track, profile, failure, limit, now) {
   track.autoAttempts = 0;
   track.returnAt = 0;
   track.recovering = false;
+  if (failure?.permanent) {
+    track.stage = 'blocked';
+    track.restedAt = now;
+    track.restReason = failure.reason || '觸發安全熔斷，已停止返場';
+    track.diagnosis = track.restReason;
+    return 'blocked';
+  }
   if (track.consecutiveFails >= limit) {
     if (track.activeSlot !== 'backup' && profile.onLimitAction === 'fallback' && profile.backup?.enabled) {
       track.activeSlot = 'backup';
@@ -212,4 +224,88 @@ function remoteChanges(profiles, removed) {
   return groups;
 }
 
-module.exports = { travelling, active, busy, held, autoOn, position, beginTrip, suspend, otherTrip, tripCancellation, inspectTrip, inspectHunt, recovery, remoteChanges };
+const LAS_BACKUP_ROUTE_MAPS = new Set([
+  450, 451, 452, 453, 454, 455, 456, 457,
+  460, 461, 462, 463, 464, 465, 466, 467, 468,
+  470, 471, 472, 473, 474, 475, 476, 477, 478,
+  490, 491, 492, 493, 494, 495, 496,
+  530, 531, 532, 533, 534, 536
+]);
+
+function recordDeath(track, profile, now, opts = {}) {
+  const windowMs = Math.max(60000, Math.min(3600000, Number(opts?.windowMs) || 600000));
+  const destMapId = opts?.destMapId != null && Number.isFinite(Number(opts.destMapId)) ? Math.round(Number(opts.destMapId)) : null;
+  const deathMapId = opts?.deathMapId != null && Number.isFinite(Number(opts.deathMapId)) ? Math.round(Number(opts.deathMapId)) : null;
+  const onBackup = track.activeSlot === 'backup' || track.onBackupRoute === true;
+  track.lastDeathAt = now;
+
+  // On backup route/spot: 1 death -> immediate hard stop.
+  if (onBackup) {
+    track.watch = null;
+    track.idleProbe = null;
+    track.returningSince = 0;
+    track.autoAttempts = 0;
+    track.returnAt = 0;
+    track.recovering = false;
+    track.stage = 'blocked';
+    track.restedAt = now;
+    track.restReason = '備用路線陣亡 1 次，已自動熔斷停止送死';
+    track.diagnosis = track.restReason;
+    return { action: 'blocked', count: 1, onBackup: true, reason: track.restReason };
+  }
+
+  const list = Array.isArray(track.deathTimes)
+    ? track.deathTimes.filter(ts => Number.isFinite(ts) && (now - ts) < windowMs)
+    : [];
+  list.push(now);
+  track.deathTimes = list;
+  track.consecutiveDeaths = (track.consecutiveDeaths || 0) + 1;
+  const count = Math.max(list.length, track.consecutiveDeaths);
+
+  // Primary route: 1st death -> revive and retry once after HP recovery + cooldown.
+  if (count < 2) {
+    return { action: 'revive', count, backoffSec: 10, onBackup: false, reason: '主路線陣亡第 1/2 次，復活回血後再試一次' };
+  }
+
+  // Primary route: 2nd death -> switch to backup route/spot if available; otherwise stop.
+  track.watch = null;
+  track.idleProbe = null;
+  track.returningSince = 0;
+  track.autoAttempts = 0;
+  track.returnAt = 0;
+  track.recovering = false;
+
+  const hasLasBackupRoute = destMapId != null && deathMapId != null && deathMapId !== destMapId &&
+    LAS_BACKUP_ROUTE_MAPS.has(destMapId) && LAS_BACKUP_ROUTE_MAPS.has(deathMapId);
+  if (hasLasBackupRoute) {
+    const prevAvoid = Array.isArray(track.avoidLasMaps) ? track.avoidLasMaps : [];
+    track.avoidLasMaps = [...new Set([...prevAvoid, deathMapId])];
+    track.onBackupRoute = true;
+    track.consecutiveDeaths = 0;
+    track.deathTimes = [];
+    track.consecutiveFails = 0;
+    track.diagnosis = `主路線連續陣亡 2 次（圖${deathMapId}），改走備用跨圖路線（備用路線再死 1 次即停止）`;
+    return { action: 'backup-route', count, backoffSec: 12, avoidLasMaps: track.avoidLasMaps, reason: track.diagnosis };
+  }
+
+  if (track.activeSlot !== 'backup' && profile?.backup?.enabled) {
+    track.activeSlot = 'backup';
+    track.onBackupRoute = true;
+    track.landingMap = null;
+    track.everAtSpot = false;
+    track.failoverCount = (track.failoverCount || 0) + 1;
+    track.consecutiveDeaths = 0;
+    track.deathTimes = [];
+    track.consecutiveFails = 0;
+    track.diagnosis = '主路線連續陣亡 2 次，改往備用點（備用路線再死 1 次即停止）';
+    return { action: 'fallback', count, backoffSec: 12, reason: track.diagnosis };
+  }
+
+  track.stage = 'blocked';
+  track.restedAt = now;
+  track.restReason = '主路線連續陣亡 2 次且無備用路線，已自動熔斷停止送死';
+  track.diagnosis = track.restReason;
+  return { action: 'blocked', count, onBackup: false, reason: track.restReason };
+}
+
+module.exports = { travelling, active, busy, held, autoOn, position, beginTrip, suspend, otherTrip, tripCancellation, inspectTrip, inspectHunt, recovery, recordDeath, LAS_BACKUP_ROUTE_MAPS, remoteChanges };

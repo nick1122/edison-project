@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 
 namespace EdisonMonitor;
@@ -27,10 +28,12 @@ public partial class GroupAutoSettingsWindow : Window
         public override string ToString() => Display;
     }
 
-    private readonly Func<Dictionary<string, object?>, int, bool, Task<string>> _applyCallback;
+    private readonly Func<Dictionary<string, object?>, int, bool, List<CharacterTelemetry>?, Task<string>> _applyCallback;
     private readonly Func<string, string, Dictionary<string, object?>?, Task<List<GroupAutoPresetItem>?>> _presetCallback;
     private readonly List<CharacterTelemetry> _chars;
     private readonly List<CharacterTelemetry> _targetChars;
+    private readonly string _baseScopeText;
+    private string _classFilter = "";
     private List<GroupAutoPresetItem> _userPresets;
 
     private string _rawSrcName = "";
@@ -62,13 +65,15 @@ public partial class GroupAutoSettingsWindow : Window
         List<CharacterTelemetry> chars,
         List<GroupAutoPresetItem> userPresets,
         Dictionary<string, object?>? initialPatch,
-        Func<Dictionary<string, object?>, int, bool, Task<string>> applyCallback,
+        Func<Dictionary<string, object?>, int, bool, List<CharacterTelemetry>?, Task<string>> applyCallback,
         Func<string, string, Dictionary<string, object?>?, Task<List<GroupAutoPresetItem>?>> presetCallback,
-        List<CharacterTelemetry>? targetChars = null)
+        List<CharacterTelemetry>? targetChars = null,
+        string? preselectSourceTabId = null)
     {
         InitializeComponent();
         Closing += (_, _) => _isClosing = true;
         _uiReady = true;
+        _baseScopeText = scopeText;
         ScopeText.Text = scopeText;
         _chars = chars;
         _targetChars = targetChars ?? chars;
@@ -85,10 +90,99 @@ public partial class GroupAutoSettingsWindow : Window
             using var doc = JsonDocument.Parse(json);
             WriteFromJson(doc.RootElement, "目前配置");
         }
+        if (!string.IsNullOrWhiteSpace(preselectSourceTabId) && SrcCharCombo.ItemsSource is List<CharSourceItem> srcList)
+        {
+            var match = srcList.FirstOrDefault(x => string.Equals(x.TabId, preselectSourceTabId, StringComparison.Ordinal));
+            if (match != null)
+            {
+                SrcCharCombo.SelectedItem = match;
+                LoadCharBtn_Click(this, new RoutedEventArgs());
+            }
+        }
+        RenderClassFilterPills();
         RenderTargetSummary();
         UpdateSectionCardVisuals();
         UpdateValidationBanner();
         CurrentPatch = ReadPatchDictionary();
+    }
+
+    private List<CharacterTelemetry> GetActiveTargets()
+    {
+        if (string.IsNullOrEmpty(_classFilter)) return _targetChars;
+        return _targetChars.Where(c => string.Equals(string.IsNullOrWhiteSpace(c.ClassName) ? "未知" : c.ClassName.Trim(), _classFilter, StringComparison.Ordinal)).ToList();
+    }
+
+    private void RenderClassFilterPills()
+    {
+        if (TargetClassPillsPanel == null) return;
+        TargetClassPillsPanel.Children.Clear();
+        var groups = _targetChars
+            .GroupBy(c => string.IsNullOrWhiteSpace(c.ClassName) ? "未知" : c.ClassName.Trim(), StringComparer.Ordinal)
+            .OrderByDescending(g => g.Count())
+            .ToList();
+        if (groups.Count <= 1)
+        {
+            TargetClassPillsPanel.Visibility = Visibility.Collapsed;
+            ScopeText.Text = _baseScopeText;
+            return;
+        }
+        TargetClassPillsPanel.Visibility = Visibility.Visible;
+        TargetClassPillsPanel.Children.Add(new TextBlock
+        {
+            Text = "⚡ 依職業篩選本次套用目標：",
+            Foreground = Fmt.BrushOf("#94AECB"),
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0)
+        });
+
+        void AddPill(string label, string clsKey)
+        {
+            var active = string.Equals(_classFilter, clsKey, StringComparison.Ordinal);
+            var btn = new Button
+            {
+                Content = label,
+                Style = (Style)FindResource(active ? "NaPriBtn" : "NaBtn"),
+                Padding = new Thickness(8, 2.5, 8, 2.5),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 5, 0)
+            };
+            btn.Click += (_, _) =>
+            {
+                _classFilter = clsKey;
+                var activeTargets = GetActiveTargets();
+                ScopeText.Text = string.IsNullOrEmpty(_classFilter)
+                    ? _baseScopeText
+                    : $"⚔ 職業篩選：僅「{_classFilter}」({activeTargets.Count} / {_targetChars.Count} 隻)";
+                RenderClassFilterPills();
+                RenderTargetSummary();
+            };
+            TargetClassPillsPanel.Children.Add(btn);
+        }
+
+        AddPill($"🌐 全部目標 ({_targetChars.Count})", "");
+        foreach (var g in groups) AddPill($"⚔ {g.Key} ({g.Count()})", g.Key);
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Close();
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S)
+        {
+            e.Handled = true;
+            SaveCloseBtn_Click(sender, new RoutedEventArgs());
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            ApplyBtn_Click(sender, new RoutedEventArgs());
+        }
     }
 
     private void Window_Loaded(object sender, RoutedEventArgs e)
@@ -335,19 +429,20 @@ public partial class GroupAutoSettingsWindow : Window
     private void RenderTargetSummary()
     {
         if (TargetSummaryText == null) return;
-        if (_targetChars.Count == 0)
+        var activeTargets = GetActiveTargets();
+        if (activeTargets.Count == 0)
         {
             TargetSummaryText.Text = "⚠ 目前沒有符合條件的目標帳號（請檢查勾選狀態或帳號顯示設定）";
             return;
         }
-        var clsGroups = _targetChars
+        var clsGroups = activeTargets
             .GroupBy(c => string.IsNullOrWhiteSpace(c.ClassName) ? "未知" : c.ClassName)
             .Select(g => $"{g.Key}×{g.Count()}");
         var clsTxt = string.Join(" · ", clsGroups);
-        var withNa = _targetChars.Where(c => c.NativeAuto.HasValue && c.NativeAuto.Value.ValueKind == JsonValueKind.Object).ToList();
+        var withNa = activeTargets.Where(c => c.NativeAuto.HasValue && c.NativeAuto.Value.ValueKind == JsonValueKind.Object).ToList();
         if (withNa.Count == 0)
         {
-            TargetSummaryText.Text = $"📊 目標 {_targetChars.Count} 隻（{clsTxt}）｜ ⚠ 尚未收到任何角色回報內建 AUTO（請確認已進遊戲並升級至最新版）";
+            TargetSummaryText.Text = $"📊 目標 {activeTargets.Count} 隻（{clsTxt}）｜ ⚠ 尚未收到任何角色回報內建 AUTO（請確認已進遊戲並升級至最新版）";
             return;
         }
         var hpVals = new SortedSet<int>();
@@ -917,7 +1012,8 @@ public partial class GroupAutoSettingsWindow : Window
         StatusText.Text = "⏳ 正在派發完整內建 AUTO 設置…";
         try
         {
-            var msg = await _applyCallback(CurrentPatch, stagger, false);
+            var scoped = string.IsNullOrEmpty(_classFilter) ? null : GetActiveTargets();
+            var msg = await _applyCallback(CurrentPatch, stagger, false, scoped);
             if (!_isClosing) StatusText.Text = msg;
         }
         catch (Exception ex)
@@ -941,7 +1037,8 @@ public partial class GroupAutoSettingsWindow : Window
         StatusText.Text = "⏳ 正在派發內建 AUTO 設置並開啟遊戲 AUTO…";
         try
         {
-            var msg = await _applyCallback(CurrentPatch, stagger, true);
+            var scoped = string.IsNullOrEmpty(_classFilter) ? null : GetActiveTargets();
+            var msg = await _applyCallback(CurrentPatch, stagger, true, scoped);
             if (!_isClosing) StatusText.Text = msg;
         }
         catch (Exception ex)

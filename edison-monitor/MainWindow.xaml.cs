@@ -186,7 +186,7 @@ public partial class MainWindow : Window
     private AccountFilterConfig _accountFilter = new();
     private MonitorSnapshot? _latestSnapshot;
     private MonitorSummary _lastSummary = new();
-    private int _lastAutoCnt, _lastIdleCnt, _lastPkCnt, _lastPathCnt, _lastDupCnt, _lastAlertCnt;
+    private int _lastAutoCnt, _lastIdleCnt, _lastTakeoverCnt, _lastPkCnt, _lastPathCnt, _lastDupCnt, _lastAlertCnt;
     private int _lastOpTotalCnt, _lastOpNormalCnt, _lastOpAbnormalCnt, _lastOpAutoStopCnt, _lastOpWrongMapCnt, _lastOpOfflineDeadCnt;
     private HashSet<string> _lastOpAbnormalKeys = new(StringComparer.Ordinal);
     private List<string> _lastOpAbnormalDetails = new();
@@ -295,12 +295,13 @@ public partial class MainWindow : Window
         UpdateSelectionScopeUi();
         var asmVer = typeof(MainWindow).Assembly.GetName().Version;
         if (FooterRightText != null && asmVer != null)
-            FooterRightText.Text = $"Edison Tactical Command Console v{asmVer.Major}.{asmVer.Minor}.{asmVer.Build} · Ctrl+K 指令面板 · Ctrl+Q 360°轉盤 · Alt+R 3D沙盤 · Ctrl+F 搜尋";
+            FooterRightText.Text = $"Edison Tactical Command Console v{asmVer.Major}.{asmVer.Minor}.{asmVer.Build} · F1 快捷鍵 · Ctrl+K 指令 · Ctrl+1~9 選組 · Alt+N 內建AUTO · Alt+G 練功總控";
     }
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         RestoreRoster();
+        LoadSelectionGroups();
         LoadSyncConfig();
         _rescueTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _rescueTimer.Tick += (_, _) => _ = CheckAutoRescueFrozenTabsAsync();
@@ -1058,6 +1059,11 @@ public partial class MainWindow : Window
             FilterIdle.Content = $"未掛 ({_lastIdleCnt})";
             FilterIdle.Foreground = _lastIdleCnt > 0 ? Fmt.BrushOf("#FCD34D") : Fmt.BrushOf("#B8C4D8");
         }
+        if (FilterTakeover != null)
+        {
+            FilterTakeover.Content = $"🖐 接管 ({_lastTakeoverCnt})";
+            FilterTakeover.Foreground = _lastTakeoverCnt > 0 ? Fmt.BrushOf("#FBBF24") : Fmt.BrushOf("#B8C4D8");
+        }
         RefreshOperationalStatusUi();
         FilterPk.Content = $"PK ({_lastPkCnt})";
         FilterPath.Content = $"路徑 ({_lastPathCnt})";
@@ -1204,7 +1210,7 @@ public partial class MainWindow : Window
         _latestDevIpAudit = BuildClientDeviceIpAudit(_latestChars, snap.DeviceIpAudit);
 
         // Single-pass aggregation across visible characters
-        int onlineCnt = 0, inWorldCnt = 0, autoEdisonCnt = 0, autoGameCnt = 0, autoCnt = 0, idleCnt = 0, pkCnt = 0, deadCnt = 0, dupCnt = 0, alertCnt = 0, pathCnt = 0;
+        int onlineCnt = 0, inWorldCnt = 0, autoEdisonCnt = 0, autoGameCnt = 0, autoCnt = 0, idleCnt = 0, takeoverCnt = 0, pkCnt = 0, deadCnt = 0, dupCnt = 0, alertCnt = 0, pathCnt = 0;
         long sumGold = 0, sumGold10m = 0, sumGoldHr = 0, sumGoldNet10m = 0, sumGoldNetHr = 0, sumGoldNetSess = 0, sumExp10m = 0, sumKills10m = 0;
         foreach (var c in _latestChars)
         {
@@ -1215,6 +1221,7 @@ public partial class MainWindow : Window
             if (c.HasLiveState && c.GameAutoOn) autoGameCnt++;
             if (c.HasLiveState && (c.EdisonAutoOn || c.GameAutoOn)) autoCnt++;
             if (IsCharOnlineIdle(c)) idleCnt++;
+            if (c.HasLiveState && c.ManualTakeover) takeoverCnt++;
             if (c.HasLiveState && c.PkEnabled) pkCnt++;
             if (connected && c.IsEffectivelyDead) deadCnt++;
             if (IsCharDupWarn(c)) dupCnt++;
@@ -1257,6 +1264,7 @@ public partial class MainWindow : Window
         _lastSummary.AlertCount = alertCnt;
         _lastAutoCnt = autoCnt;
         _lastIdleCnt = idleCnt;
+        _lastTakeoverCnt = takeoverCnt;
         _lastPkCnt = pkCnt;
         _lastPathCnt = pathCnt;
         _lastDupCnt = dupCnt;
@@ -1759,6 +1767,7 @@ public partial class MainWindow : Window
     private void RefreshGridView()
     {
         SyncHostFilterCombo();
+        SyncCohortFilterCombo();
         var query = (SearchBox.Text ?? "").Trim();
         var filtered = new List<CharacterTelemetry>(_latestChars.Count);
 
@@ -1767,8 +1776,10 @@ public partial class MainWindow : Window
             if (_hostFilterTag == "local" && !string.IsNullOrWhiteSpace(c.RemoteNodeId)) continue;
             if (_hostFilterTag.StartsWith("node:", StringComparison.Ordinal) &&
                 !string.Equals(c.RemoteNodeId ?? "", _hostFilterTag[5..], StringComparison.OrdinalIgnoreCase)) continue;
+            if (!MatchesCohortFilter(c)) continue;
             if (FilterAuto.IsChecked == true && !(c.HasLiveState && (c.EdisonAutoOn || c.GameAutoOn))) continue;
             if (FilterIdle?.IsChecked == true && !IsCharOnlineIdle(c)) continue;
+            if (FilterTakeover?.IsChecked == true && !(c.HasLiveState && c.ManualTakeover)) continue;
             if (FilterOpAbn?.IsChecked == true && !_lastOpAbnormalKeys.Contains(KeyOf(c))) continue;
             if (FilterPk.IsChecked == true && !(c.HasLiveState && c.PkEnabled)) continue;
             if (FilterPath.IsChecked == true && (!c.HasLiveState || string.IsNullOrWhiteSpace(c.PathHuntStage) || c.PathHuntStage == "idle")) continue;
@@ -1781,7 +1792,7 @@ public partial class MainWindow : Window
                           ContainsCI(c.StateSummary, query) || ContainsCI(c.AutoMessage, query) || ContainsCI(c.RemoteNodeLabel, query) ||
                           ContainsCI(c.CharSpot?.SpotLabel, query) || ContainsCI(c.CharSpot?.StageLabel, query) || ContainsCI(c.CharSpot?.Diagnosis, query) ||
                           ContainsCI(c.PathHuntStage, query) || ContainsCI(c.DevSpec, query) || ContainsCI(c.DevDetail, query) ||
-                          ContainsCI(c.DevFp, query) || ContainsCI(c.PublicIp, query);
+                          ContainsCI(c.DevFp, query) || ContainsCI(c.PublicIp, query) || ContainsCI(GetCharGroupTag(c), query);
                 if (!hit) continue;
             }
             filtered.Add(c);
@@ -1901,16 +1912,41 @@ public partial class MainWindow : Window
 
     private void CharGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (IsDescendantOfCheckBox(e.OriginalSource as DependencyObject))
+        var src = e.OriginalSource as DependencyObject;
+        if (IsDescendantOfCheckBox(src))
+        {
             _pendingShiftCheck = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+            return;
+        }
+        _pendingShiftCheck = false;
+        // Support Ctrl+Click anywhere on a row to toggle check, and Shift+Click on a row to range-check
+        var mods = Keyboard.Modifiers;
+        if (mods is not (ModifierKeys.Control or ModifierKeys.Shift)) return;
+        if (FindVisualAncestor<System.Windows.Controls.Primitives.ButtonBase>(src) != null) return;
+        var rowEl = FindVisualAncestor<DataGridRow>(src);
+        if (rowEl?.Item is not CharacterRowViewModel vm) return;
+        e.Handled = true;
+        CharGrid.SelectedItem = vm;
+        if (mods == ModifierKeys.Shift && !string.IsNullOrEmpty(_lastCheckedAnchorKey))
+        {
+            _pendingShiftCheck = true;
+            vm.IsChecked = true;
+            OnRowCheckedChanged(vm);
+        }
         else
-            _pendingShiftCheck = false;
+        {
+            vm.IsChecked = !vm.IsChecked;
+            OnRowCheckedChanged(vm);
+        }
     }
 
     private void UpdateSelectionScopeUi()
     {
         QueueCheckedRosterSort();
         if (!IsLoaded && SelectionScopeText == null) return;
+        RefreshSavedGroupsChipBar();
+        UpdatePetScopeCountBadge();
+        UpdateManualTakeoverBanner();
         var checkedChars = GetCheckedLiveChars();
         var total = _latestChars.Count;
         var missing = Math.Max(0, _checkedKeys.Count - checkedChars.Select(KeyOf).Distinct().Count());
@@ -2097,7 +2133,7 @@ public partial class MainWindow : Window
     }
 
     private static bool IsCharOnlineIdle(CharacterTelemetry c) =>
-        c.HasLiveState && !c.EdisonAutoOn && !c.GameAutoOn && !c.PkEnabled;
+        c.HasLiveState && !c.EdisonAutoOn && !c.GameAutoOn && !c.PkEnabled && !c.ManualTakeover;
 
     private void SelectSameMapOfChar(CharacterTelemetry? anchor)
     {
@@ -2208,6 +2244,21 @@ public partial class MainWindow : Window
 
     private void CharGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (Keyboard.Modifiers == ModifierKeys.Shift && (e.Key == Key.Down || e.Key == Key.Up) && _rows.Count > 0)
+        {
+            var curIdx = CharGrid.SelectedIndex;
+            if (curIdx < 0) curIdx = 0;
+            var nextIdx = e.Key == Key.Down ? Math.Min(_rows.Count - 1, curIdx + 1) : Math.Max(0, curIdx - 1);
+            e.Handled = true;
+            var curVm = _rows[curIdx];
+            if (!curVm.IsChecked) { curVm.IsChecked = true; OnRowCheckedChanged(curVm); }
+            var nextVm = _rows[nextIdx];
+            CharGrid.SelectedIndex = nextIdx;
+            CharGrid.ScrollIntoView(nextVm);
+            nextVm.IsChecked = !nextVm.IsChecked;
+            OnRowCheckedChanged(nextVm);
+            return;
+        }
         if (Keyboard.Modifiers != ModifierKeys.None) return;
         if (e.Key == Key.Space)
         {
@@ -5045,6 +5096,7 @@ public partial class MainWindow : Window
 
         if (BagEmptyOverlay != null)
             BagEmptyOverlay.Visibility = _bagRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SyncBagCopySourceCombo();
         UpdateBagSelectionText();
     }
 
@@ -5337,6 +5389,22 @@ public partial class MainWindow : Window
         }
 
         if (PetGridCountText != null) PetGridCountText.Text = $"顯示 {_petRows.Count} / {allPets.Count} 隻寵物";
+        if (PetSampleSourceCombo != null)
+        {
+            var prevTag = (PetSampleSourceCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+            PetSampleSourceCombo.Items.Clear();
+            int selIdx = 0;
+            for (int i = 0; i < allPets.Count; i++)
+            {
+                var pt = allPets[i];
+                var tag = $"{pt.TabId}|{pt.Name}";
+                var disp = $"{StripCloudPrefix(pt.CharName)} · {pt.Name}";
+                PetSampleSourceCombo.Items.Add(new ComboBoxItem { Content = disp, Tag = tag });
+                if (!string.IsNullOrEmpty(prevTag) && string.Equals(prevTag, tag, StringComparison.Ordinal)) selIdx = i;
+            }
+            if (PetSampleSourceCombo.Items.Count > 0) PetSampleSourceCombo.SelectedIndex = selIdx;
+        }
+        UpdatePetScopeCountBadge();
         if (PetEmptyOverlay != null)
         {
             PetEmptyOverlay.Visibility = _petRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -5459,7 +5527,12 @@ public partial class MainWindow : Window
 
     private void PetReadSampleBtn_Click(object sender, RoutedEventArgs e)
     {
-        var sample = (PetCatalogGrid?.SelectedItem as PetCatalogRowVm)?.Raw
+        PetCatalogItem? sample = null;
+        if (PetSampleSourceCombo?.SelectedItem is ComboBoxItem { Tag: string srcTag } && _latestSnapshot?.PetCatalog?.Pets != null)
+        {
+            sample = _latestSnapshot.PetCatalog.Pets.FirstOrDefault(p => string.Equals($"{p.TabId}|{p.Name}", srcTag, StringComparison.Ordinal));
+        }
+        sample ??= (PetCatalogGrid?.SelectedItem as PetCatalogRowVm)?.Raw
             ?? _latestSnapshot?.PetCatalog?.Pets?.FirstOrDefault();
         if (sample == null)
         {
@@ -5821,6 +5894,75 @@ public partial class MainWindow : Window
 
     private async void RowReload_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () => { var vm = GetSelectedRow(); if (vm != null) await ReloadSingleCharacterAsync(vm); }, "單人重整");
 
+    private void UpdateManualTakeoverBanner()
+    {
+        if (ManualTakeoverBanner == null || ManualTakeoverBannerText == null) return;
+        var paused = _latestChars.Where(c => c.Online && c.ManualTakeover).ToList();
+        if (paused.Count == 0)
+        {
+            ManualTakeoverBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var names = string.Join("、", paused.Take(5).Select(c =>
+        {
+            var nm = StripCloudPrefix(c.CharName);
+            var dur = Fmt.ElapsedSinceMs(c.ManualTakeoverAt);
+            var info = string.Join(" · ", new[] { c.ManualTakeoverReason, dur }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            return string.IsNullOrWhiteSpace(info) ? nm : $"{nm}({info})";
+        }));
+        if (paused.Count > 5) names += $" 等共 {paused.Count} 隻";
+        ManualTakeoverBannerText.Text = $"🖐 {paused.Count} 隻角色手動接管中（已禮讓所有自動協調）：{names}";
+        ManualTakeoverBanner.Visibility = Visibility.Visible;
+    }
+
+    private void SelectTakeoverCharsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var paused = _latestChars.Where(c => c.Online && c.ManualTakeover).ToList();
+        if (paused.Count == 0) { ShowToast("目前沒有處於手動接管狀態的角色"); return; }
+        _checkedKeys.Clear();
+        foreach (var vm in _rowByKey.Values) vm.SetCheckedSilent(false);
+        foreach (var c in paused)
+        {
+            var k = KeyOf(c);
+            _checkedKeys.Add(k);
+            if (_rowByKey.TryGetValue(k, out var vm)) vm.SetCheckedSilent(true);
+        }
+        UpdateSelectionScopeUi();
+        ShowToast($"☑ 已勾選 {paused.Count} 隻手動接管中的角色");
+    }
+
+    private async void ReleaseAllTakeoverBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        var tabs = _latestChars.Where(c => c.Online && c.ManualTakeover && !string.IsNullOrWhiteSpace(c.TabId))
+            .Select(c => c.TabId).Distinct().ToArray();
+        if (tabs.Length == 0) { ShowToast("目前沒有需要解除接管的角色"); return; }
+        var r = await SendServerControlAsync("manual-takeover", tabs, false, 0, new { active = false, resume = true });
+        ShowToast(r is { Ok: true }
+            ? $"▶ 已解除 {r.DispatchedCount}/{tabs.Length} 隻角色手動接管並恢復原本 AUTO{FormatRemoteErrorsSuffix(r)}"
+            : $"解除手動接管失敗：{r?.Error ?? "未連線"}{FormatRemoteErrorsSuffix(r)}", 4.5);
+    }, "全部解除手動接管");
+
+    private void MainTabsStrip_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (sender is ScrollViewer sv && e.Delta != 0)
+        {
+            sv.ScrollToHorizontalOffset(sv.HorizontalOffset - e.Delta * 0.55);
+            e.Handled = true;
+        }
+    }
+
+    private async void RowManualTakeoverOn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "進入手動接管", await SendServerControlAsync("manual-takeover", new[] { vm.Raw.TabId }, false, 0, new { active = true, reason = "主控台右鍵接管" }));
+    }, "手動接管此角色");
+
+    private async void RowManualTakeoverOff_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        var vm = GetSelectedRow(); if (vm == null) return;
+        ReportSingleControlResult(vm.CharName, "解除接管並恢復", await SendServerControlAsync("manual-takeover", new[] { vm.Raw.TabId }, false, 0, new { active = false, resume = true }));
+    }, "解除手動接管");
+
     private async void RowToggleGameAuto_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var vm = GetSelectedRow(); if (vm == null) return;
@@ -6032,10 +6174,28 @@ public partial class MainWindow : Window
         CharSpotProfile? existing = null;
         _charSpots.Spots?.TryGetValue(ck, out existing);
         var presets = _groupAutoPresets.Select(p => p.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
+        var otherChecked = GetCheckedLiveChars()
+            .Select(KeyOf)
+            .Where(k => !string.IsNullOrWhiteSpace(k) && !string.Equals(k, ck, StringComparison.Ordinal))
+            .Distinct()
+            .ToArray();
         var win = new CharSpotEditorWindow(
             ch, existing, BuildSpotCatalogChoices(), presets,
             async body => (await PostCharSpotsApiAsync("/set", body, $"🎯 已更新「{Fmt.CleanCharName(ch.CharName)}」專屬練功點")) != null,
-            async key => (await PostCharSpotsApiAsync("/batch", new { op = "reset-state", targets = new[] { key } }, "↺ 已重置此角色守點計數與休息狀態")) != null)
+            async key => (await PostCharSpotsApiAsync("/batch", new { op = "reset-state", targets = new[] { key } }, "↺ 已重置此角色守點計數與休息狀態")) != null,
+            otherChecked.Length,
+            async srcKey => (await PostCharSpotsApiAsync("/batch", new
+            {
+                op = "copy-from",
+                sourceCharKey = srcKey,
+                targets = otherChecked,
+                copyPrimary = true,
+                copyBackup = true,
+                copyGuard = true,
+                copySchedule = true,
+                copyGroupTag = true,
+                autoSpreadRadius = 2
+            }, $"📋 已同步複製練功點設定至主頁已勾選的 {otherChecked.Length} 隻角色")) != null)
         { Owner = this };
         win.ShowDialog();
         await Task.CompletedTask;
@@ -6164,7 +6324,9 @@ public partial class MainWindow : Window
                 obj["merge"] = true;
                 return await PostCharSpotsApiAsync("/import", obj, "📥 已匯入角色練功點與方案");
             },
-            ch => OpenCharSpotEditorForCharAsync(ch))
+            ch => OpenCharSpotEditorForCharAsync(ch),
+            _checkedKeys.ToList(),
+            _groupAutoPresets.Select(p => p.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList())
         { Owner = this };
         _spotManager = win;
         try { win.ShowDialog(); }
@@ -6551,6 +6713,7 @@ public partial class MainWindow : Window
     private async void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e) => await SafeUiAsync(async () =>
     {
         if (!IsLoaded || !ReferenceEquals(e.Source, MainTabs)) return;
+        (MainTabs.SelectedItem as FrameworkElement)?.BringIntoView();
         SyncRadarTimerState();
         FlushActiveTabUi();
         if (ReferenceEquals(MainTabs.SelectedItem, BrowserTabsTabItem) && _browserTabRows.Count == 0)
@@ -6559,6 +6722,10 @@ public partial class MainWindow : Window
             await LoadAiStatusAsync(forceHydrate: !_aiConfigHydrated, bypassCooldown: true);
         else if (ReferenceEquals(MainTabs.SelectedItem, AutoLoginTabItem))
             await LoadLoginAccountsAsync(silent: false);
+        else if (ReferenceEquals(MainTabs.SelectedItem, BagSettingsTabItem))
+            AutoSelectBagScopeForChecked();
+        else if (ReferenceEquals(MainTabs.SelectedItem, PetSettingsTabItem))
+            AutoSelectPetScopeForChecked();
     }, "切換分頁");
 
     private async void ScanTabsBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(ScanChromiumTabsAsync, "掃描分頁");
@@ -6830,7 +6997,20 @@ public partial class MainWindow : Window
     private async void BulkPathHuntStart_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("path-hunt-start", "全體啟動路徑掛機", new { smart = true }), "全體啟動路徑掛機");
     private async void BulkPathHuntStop_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("path-hunt-stop", "全體停止路徑掛機", new { }), "全體停止路徑掛機");
     private async void BulkPathHuntSkipRest_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("path-hunt-skip-rest", "全體跳過城鎮休息出發", new { }), "全體跳過休息");
-    private async void BulkTownRecall_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(() => RunBulkActionAsync("town-recall", "全體緊急回城", new { }), "全體緊急回城");
+    private async void BulkTownRecall_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ResolveBulkTargets(out _, out var matchedChars, out _, out var scopeLabel)) return;
+        if (matchedChars.Count > 1)
+        {
+            var ans = MessageBox.Show(
+                $"確定要對【{scopeLabel}】共 {matchedChars.Count} 隻角色下達「🏠 緊急回城」嗎？\n（會立即中斷目前掛機／移動並傳回安全區）",
+                "確認全體回城",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (ans != MessageBoxResult.Yes) return;
+        }
+        await SafeUiAsync(() => RunBulkActionAsync("town-recall", "全體緊急回城", new { }), "全體緊急回城");
+    }
 
     private async Task RunGroupHuntToLeaderAsync(bool forceEnableAuto)
     {
@@ -7525,79 +7705,8 @@ public partial class MainWindow : Window
             : "尚未設定群體內建 AUTO 配置（請先點擊「⚙ 內建AUTO設置」儲存配置）";
     }
 
-    private void OpenGroupAutoSettingsBtn_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var checkedChars = GetCheckedLiveChars();
-            var restrict = OnlyCheckedToggle.IsChecked == true || _checkedKeys.Count > 0;
-            var targetList = checkedChars.Count > 0
-                ? checkedChars
-                : (restrict ? new List<CharacterTelemetry>() : _latestChars.ToList());
-            var scopeTxt = checkedChars.Count > 0
-                ? $"🎯 將套用至：已勾選 {checkedChars.Count} / {_latestChars.Count} 隻帳號"
-                : (restrict
-                    ? $"🔒 僅勾選模式：尚未勾選帳號 (0 / {_latestChars.Count})"
-                    : $"🌐 將套用至：全部 {_latestChars.Count} 隻帳號");
-
-            var dlg = new GroupAutoSettingsWindow(
-                scopeTxt,
-                _latestChars.ToList(),
-                _groupAutoPresets,
-                _savedGroupNativeAutoPatch,
-                async (patch, staggerMs, alsoStartGameAuto) =>
-                {
-                    _savedGroupNativeAutoPatch = patch;
-                    UpdateGhApplyNaUi();
-                    if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel))
-                        return "⚠ 已啟用「僅對勾選做動」，請先勾選至少 1 個帳號！";
-                    if (patch.TryGetValue("sections", out var secsObj) && secsObj is List<string> sList && sList.Count == 0)
-                        return "⚠ 請至少勾選 1 個要套用的設定分區！";
-
-                    var sendPayload = new Dictionary<string, object?>(patch) { ["startGameAuto"] = alsoStartGameAuto };
-                    var res = await SendServerControlAsync("native-auto-settings", targets, skipPk: false, staggerMs: staggerMs, payload: sendPayload);
-                    var rErr = FormatRemoteErrorsSuffix(res);
-                    if (res == null || !res.Ok)
-                    {
-                        var errMsg = $"⚠ [{scopeLabel}] 同步內建 AUTO 失敗：{res?.Error ?? "本機服務未連線"}{rErr}";
-                        ShowToast(errMsg, 5);
-                        return errMsg;
-                    }
-                    if (res.DispatchedCount <= 0)
-                    {
-                        var zMsg = $"⚠ [{scopeLabel}] 沒有已升級的可遙控分頁{rErr}";
-                        ShowToast(zMsg, 5);
-                        return zMsg;
-                    }
-                    var okMsg = $"⚙ [{scopeLabel}] 已派發完整內建 AUTO 設置" + (alsoStartGameAuto ? "並開啟遊戲 AUTO" : "") + $"（{res.DispatchedCount} 隻）" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版）" : "") + rErr;
-                    ShowToast(okMsg, 5.5);
-                    AddAlertEvent("info", "內建AUTO設置", scopeLabel, $"批次套用內建 AUTO{(alsoStartGameAuto ? "並開掛" : "")}（{res.DispatchedCount} 隻）");
-                    return okMsg;
-                },
-                SaveOrDeleteAutoPresetAsync,
-                targetList)
-            {
-                Owner = this
-            };
-
-            if (dlg.ShowDialog() == true)
-            {
-                _savedGroupNativeAutoPatch = dlg.CurrentPatch;
-                UpdateGhApplyNaUi();
-                _ = SaveOrDeleteAutoPresetAsync("set-active", "", _savedGroupNativeAutoPatch);
-                ShowToast("✓ 已儲存群體內建 AUTO 配置（桌面／網頁共享，勾選「出發同步內建AUTO」即可於出發時一併套用）", 4.5);
-            }
-            else
-            {
-                _savedGroupNativeAutoPatch = dlg.CurrentPatch;
-                UpdateGhApplyNaUi();
-            }
-        }
-        catch (Exception ex)
-        {
-            ShowToast($"⚠ 開啟內建 AUTO 設置視窗失敗：{ex.Message}", 6);
-        }
-    }
+    private void OpenGroupAutoSettingsBtn_Click(object sender, RoutedEventArgs e) =>
+        OpenGroupAutoSettingsDialog(null);
 
     private async Task<List<GroupAutoPresetItem>?> SaveOrDeleteAutoPresetAsync(string action, string name, Dictionary<string, object?>? settings)
     {
@@ -10751,6 +10860,11 @@ public partial class MainWindow : Window
                 if (details.Count < 14) details.Add($"• {nm}：{r}");
                 continue;
             }
+            if (c.ManualTakeover)
+            {
+                normal++;
+                continue;
+            }
 
             var hasAuto = c.EdisonAutoOn || c.GameAutoOn;
             bool isWrongMap = false;
@@ -11261,6 +11375,12 @@ public partial class MainWindow : Window
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.F1 && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            ToggleShortcutHelpOverlay();
+            return;
+        }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.K)
         {
             e.Handled = true;
@@ -11291,6 +11411,18 @@ public partial class MainWindow : Window
             }
             return;
         }
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.A)
+        {
+            if (ReferenceEquals(MainTabs?.SelectedItem, OverviewTabItem)
+                && CmdKOverlay.Visibility != Visibility.Visible
+                && Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase
+                && Keyboard.FocusedElement is not PasswordBox)
+            {
+                e.Handled = true;
+                SelInvertBtn_Click(sender, new RoutedEventArgs());
+            }
+            return;
+        }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.A)
         {
             if (ReferenceEquals(MainTabs?.SelectedItem, OverviewTabItem)
@@ -11303,9 +11435,52 @@ public partial class MainWindow : Window
             }
             return;
         }
+        if (Keyboard.Modifiers is ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift)
+            && ReferenceEquals(MainTabs.SelectedItem, OverviewTabItem)
+            && CmdKOverlay.Visibility != Visibility.Visible
+            && Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase
+            && Keyboard.FocusedElement is not PasswordBox)
+        {
+            var grpNum = e.Key switch
+            {
+                Key.D1 or Key.NumPad1 => 0, Key.D2 or Key.NumPad2 => 1, Key.D3 or Key.NumPad3 => 2,
+                Key.D4 or Key.NumPad4 => 3, Key.D5 or Key.NumPad5 => 4, Key.D6 or Key.NumPad6 => 5,
+                Key.D7 or Key.NumPad7 => 6, Key.D8 or Key.NumPad8 => 7, Key.D9 or Key.NumPad9 => 8,
+                _ => -1
+            };
+            if (grpNum >= 0 && ApplySavedGroupByIndex(grpNum, Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)))
+            {
+                e.Handled = true;
+                return;
+            }
+        }
         if (Keyboard.Modifiers == ModifierKeys.Alt)
         {
             var realKey = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (realKey == Key.N)
+            {
+                e.Handled = true;
+                OpenGroupAutoSettingsDialog(null);
+                return;
+            }
+            if (realKey == Key.G)
+            {
+                e.Handled = true;
+                CharSpotOpenManager_Click(sender, new RoutedEventArgs());
+                return;
+            }
+            if (realKey == Key.H)
+            {
+                e.Handled = true;
+                OpenHumanSettingsShortcut_Click(sender, new RoutedEventArgs());
+                return;
+            }
+            if (realKey == Key.V)
+            {
+                e.Handled = true;
+                AccountSettingsBtn_Click(sender, new RoutedEventArgs());
+                return;
+            }
             if (realKey == Key.J)
             {
                 e.Handled = true;
@@ -11373,6 +11548,7 @@ public partial class MainWindow : Window
         }
         if (e.Key == Key.Escape)
         {
+            if (ShortcutHelpOverlay?.Visibility == Visibility.Visible) { e.Handled = true; ShortcutHelpOverlay.Visibility = Visibility.Collapsed; return; }
             if (CmdKOverlay.Visibility == Visibility.Visible) { e.Handled = true; CloseCmdK(); return; }
             if (RadialWheelOverlay.Visibility == Visibility.Visible) { e.Handled = true; CloseRadialWheel(); return; }
             if (SearchBox != null && SearchBox.IsKeyboardFocusWithin && !string.IsNullOrEmpty(SearchBox.Text))
@@ -11533,6 +11709,7 @@ public partial class MainWindow : Window
         AutoLoginTabItem.Header = iss > 0
             ? $"🔐 登入 ⚠{iss}"
             : (sum.Total > 0 ? $"🔐 登入 ({sum.InWorld}/{sum.Total})" : "🔐 登入");
+        UpdateLoginMissingPwdBadges();
 
         _syncingLoginUi = true;
         try
@@ -12215,6 +12392,12 @@ public partial class MainWindow : Window
     private async void FloatSelStopAuto_Click(object sender, RoutedEventArgs e) =>
         await SafeUiAsync(StopBothAutoAsync, "停掛");
 
+    private async void FloatSelUnstuck_Click(object sender, RoutedEventArgs e) =>
+        await SafeUiAsync(() => RunBulkActionAsync("squad-heal", "解卡重置跟隨／傳送暫存", new { }), "解卡重置");
+
+    private async void FloatSelReleaseTakeover_Click(object sender, RoutedEventArgs e) =>
+        await SafeUiAsync(() => RunBulkActionAsync("manual-takeover", "解除手動接管並恢復掛機", new { active = false, resume = true }), "解除手動接管");
+
     private void FloatSelClear_Click(object sender, RoutedEventArgs e)
     {
         _checkedKeys.Clear();
@@ -12789,6 +12972,20 @@ public partial class MainWindow : Window
                 if (isSingle) await ToggleSingleEdisonAutoAsync(target!, nm);
                 else await RunSwitchToEdisonAutoAsync();
             }),
+            ("🖐", isSingle ? (target!.ManualTakeover ? "解除接管" : "手動接管") : "解除接管", "#5E4612", "#FBBF24", async () =>
+            {
+                if (isSingle)
+                {
+                    var was = target!.ManualTakeover;
+                    ReportSingleControlResult(nm, was ? "解除接管並恢復" : "進入手動接管",
+                        await SendServerControlAsync("manual-takeover", new[] { target.TabId }, false, 0,
+                            was ? new { active = false, resume = true } : new { active = true, reason = "轉盤手動接管" }));
+                }
+                else
+                {
+                    await RunBulkActionAsync("manual-takeover", "解除手動接管並恢復", new { active = false, resume = true });
+                }
+            }),
             ("📍", isSingle ? "全體飛來" : "勾選集結", "#5E4612", "#F7C948", async () =>
             {
                 if (isSingle)
@@ -12929,6 +13126,25 @@ public partial class MainWindow : Window
             list.Add(new CmdKItemVm { Icon = ico, Title = title, Desc = desc, Tag = tag, Score = scoreBase + boost, ExecuteAsync = run });
         }
 
+        AddItem("⚙", "開啟完整內建 AUTO 批量設置 (Alt+N)", "對已勾選或分職業角色批次套用補水／逃生／魔法／BUFF／召喚設定", "批量設定", 98, () => { OpenGroupAutoSettingsDialog(null); return Task.CompletedTask; });
+        AddItem("🎯", "開啟專屬練功點批量總控 (Alt+G)", "批量指派練功點、複製單角設定、套用分組／AUTO預設／排程與艦隊方案", "批量設定", 97, () => { CharSpotOpenManager_Click(this, new RoutedEventArgs()); return Task.CompletedTask; });
+        AddItem("👤", "開啟帳號顯示與過濾設定 (Alt+V)", "設定主控台要顯示與受控的帳號白名單", "批量設定", 95, () => { AccountSettingsBtn_Click(this, new RoutedEventArgs()); return Task.CompletedTask; });
+        AddItem("🧠", "開啟擬人化與動作協調設定 (Alt+H)", "設定多開錯峰、同 IP 防撞與微歇防偵測策略", "批量設定", 94, () => { OpenHumanSettingsShortcut_Click(this, new RoutedEventArgs()); return Task.CompletedTask; });
+        AddItem("💾", "儲存目前勾選為常用選取組合", "把目前勾選清單命名儲存，之後一鍵套用", "快選分隊", 93, () => { PromptSaveSelectionGroup(); return Task.CompletedTask; });
+        foreach (var grp in _savedSelectionGroups)
+        {
+            var g = grp;
+            AddItem("⭐", $"載入選取組合：{g.Name}", $"一鍵勾選已儲存組合（共 {g.Keys.Count} 個帳號）", "常用選組", 92, () => { MainTabs.SelectedItem = OverviewTabItem; ApplySavedSelectionGroup(g, false); return Task.CompletedTask; });
+        }
+        if (!string.IsNullOrEmpty(q))
+        {
+            foreach (var cg in _rows.Select(r => GetCharClassLabel(r.Raw)).Where(s => !string.IsNullOrEmpty(s)).GroupBy(s => s))
+            {
+                var cls = cg.Key;
+                AddItem("⚔", $"勾選同職業：{cls} ({cg.Count()}隻)", $"快速圈選目前列表中所有「{cls}」角色", "快選分隊", 89, () => { MainTabs.SelectedItem = OverviewTabItem; ApplyPredicateSelection(r => string.Equals(GetCharClassLabel(r.Raw), cls, StringComparison.Ordinal), $"職業 {cls}", false); return Task.CompletedTask; });
+            }
+        }
+        AddItem("⌨", "開啟快捷鍵與批量設定速查表 (F1)", "一覽所有圈選、選組、批量設定與戰術快捷鍵", "說明", 90, () => { ToggleShortcutHelpOverlay(); return Task.CompletedTask; });
         AddItem("🌐", "切換至 3D 全息戰術沙盤", "開啟 3D 戰術雷達與空間星圖 (Alt+R)", "視覺沙盤", 96, () => { MainTabs.SelectedItem = TacticalRadarTabItem; return Task.CompletedTask; });
         AddItem("⛶", "切換專注監控模式（最大化角色表格）", "一鍵隱藏／還原上方 KPI 與戰術列，大視野監控多開艦隊 (Alt+Z)", "視圖佈局", 95, () => { ToggleFocusMode(); return Task.CompletedTask; });
         AddItem("☠", "開啟攻擊者黑名單分頁", "檢視遭其他玩家攻擊自動紀錄之名單、血盟與出沒座標", "安全防禦", 94, () => { if (AttackerBlacklistTabItem != null) MainTabs.SelectedItem = AttackerBlacklistTabItem; return Task.CompletedTask; });
@@ -12940,12 +13156,24 @@ public partial class MainWindow : Window
         AddItem("🤖", "切換至 AI 智慧指揮大腦", "開啟 AI 多開指令、全自動托管、劇本與艦隊診斷 (Alt+A)", "AI 控制", 96, () => { MainTabs.SelectedItem = AiControlTabItem; _ = LoadAiStatusAsync(false, true); Dispatcher.BeginInvoke(() => AiPromptBox?.Focus()); return Task.CompletedTask; });
         AddItem("📊", "AI 艦隊深度診斷健檢 (0ms)", "即時分析打幣時薪排行、停掛卡點、補給預警與一鍵處方", "AI 控制", 95, async () => { MainTabs.SelectedItem = AiControlTabItem; await RunAiFleetAnalyzeAsync(""); });
         AddItem("🤖", "開關 AI 全自動托管大腦 (Autopilot)", "一鍵切換 24/7 自主巡檢與自癒托管模式", "AI 控制", 94, async () => { var r = await PostAiApiAsync("autopilot", new { action = "toggle" }); if (r != null && r.Ok) { HydrateAiUi(r, false); ShowToast(r.Msg ?? "🤖 已切換全自動托管", 4.5); } });
+        AddItem("🔑", "批次輸入／自動帶入全部角色帳密", "統一密碼套用、逐角 Enter 連續快填、多行貼上並即時填入登入頁面", "自動登入", 97, async () =>
+        {
+            MainTabs.SelectedItem = AutoLoginTabItem;
+            await LoadLoginAccountsAsync(silent: false);
+            if (LoginQuickCredsPanel?.Visibility != Visibility.Visible)
+                LoginQuickCredsToggle_Click(this, new RoutedEventArgs());
+        });
+        AddItem("📥", "全部登入頁一鍵自動帶入帳密", "將加密金庫的帳密立即填入所有已開啟的登入畫面／維修頁分頁並記住於油猴", "自動登入", 95, () =>
+            DispatchLoginCommandAsync(new Dictionary<string, object?> { ["sub"] = "apply-login", ["filter"] = "not-in-world", ["triggerNow"] = false, ["skipInWorld"] = true, ["parallelByIp"] = true, ["staggerMs"] = 120 }));
         AddItem("⚡", "一鍵全機極速補登（開分頁＋秒登）", "自動於四台主機並行開啟缺少的專屬 Chrome 設定檔分頁，並同時極速秒登已開未進場分頁", "自動登入", 96, () => LaunchChromeAccountsAsync(new Dictionary<string, object?> { ["allOffline"] = true, ["turbo"] = true, ["alsoDispatchOpen"] = true }));
         AddItem("🚀", "僅批次登入已開未進場分頁", "跨出口 IP 並行錯峰派發帳密並自動登入", "自動登入", 93, () => DispatchLoginCommandAsync(new Dictionary<string, object?> { ["sub"] = "apply-login", ["filter"] = "not-in-world", ["skipInWorld"] = true, ["parallelByIp"] = true, ["staggerMs"] = ReadLoginStaggerMs() }));
         AddItem("🔄", "重試全部異常／被頂號帳號", "清除阻擋與頂號標記並立即重試登入", "自動登入", 92, () => DispatchLoginCommandAsync(new Dictionary<string, object?> { ["sub"] = "retry-now", ["filter"] = "stuck", ["staggerMs"] = ReadLoginStaggerMs() }));
         AddItem("⚙", "全體啟動修改器 AUTO（關閉內建 AUTO）", "先關閉遊戲內建 AUTO 再啟動修改器 AUTO（隊長優先防回彈）", "群控掛機", 91, RunSwitchToEdisonAutoAsync);
         AddItem("🤖", "全體開啟遊戲內建 AUTO", "對目前目標範圍全部開啟遊戲內建 AUTO（同時關閉修改器 AUTO）", "群控掛機", 90, RunSwitchToGameAutoAsync);
         AddItem("⏸", "停止範圍內所有 AUTO 掛機", "同時關閉遊戲 AUTO 與修改器 AUTO", "群控掛機", 88, StopBothAutoAsync);
+        AddItem("🖐", "解除範圍內角色的手動接管並恢復", "結束手動接管狀態並自動恢復原本 AUTO 與協調守護", "群控掛機", 89, () => RunBulkActionAsync("manual-takeover", "解除手動接管並恢復", new { active = false, resume = true }));
+        AddItem("🖐", "令範圍內角色進入手動接管（暫停）", "暫停所有自動化並讓主控台協調器禮讓玩家操作", "緊急處置", 87, () => RunBulkActionAsync("manual-takeover", "進入手動接管", new { active = true, reason = "指令面板手動接管" }));
+        AddItem("🔧", "清除範圍內卡點／傳送暫存狀態", "重置跟隨／傳送暫存，不中斷正常登入連線", "緊急處置", 86, () => RunBulkActionAsync("squad-heal", "解卡與重置暫存", new { }));
         AddItem("🗺", "勾選同圖所有角色", "快速選取與目前選取／首選角色位於同一地圖的所有顯示帳號", "快選分隊", 87, () => { MainTabs.SelectedItem = OverviewTabItem; SelectSameMapOfChar(null); return Task.CompletedTask; });
         AddItem("⏸", "勾選在線未掛機角色", "快速找出並勾選目前在線健康但未開 AUTO／未 PK 的待命角色", "快選分隊", 87, () => { MainTabs.SelectedItem = OverviewTabItem; SelIdleBtn_Click(this, new RoutedEventArgs()); return Task.CompletedTask; });
         AddItem("💫", "復活範圍內死亡角色", "對目前勾選或顯示範圍的死亡角色發送復活回城", "緊急處置", 86, () => ReviveScopedAsync(healIfNone: false));
@@ -12956,7 +13184,7 @@ public partial class MainWindow : Window
         foreach (var c in _latestChars)
         {
             var nm = StripCloudPrefix(c.CharName);
-            var st = c.Dead ? "💀死亡" : (c.PkEnabled ? "⚔PK" : (c.GameAutoOn ? "🎮遊戲AUTO" : (c.EdisonAutoOn ? "⚡修改AUTO" : "待命")));
+            var st = c.Dead ? "💀死亡" : (c.ManualTakeover ? "🖐接管中" : (c.PkEnabled ? "⚔PK" : (c.GameAutoOn ? "🎮遊戲AUTO" : (c.EdisonAutoOn ? "⚡修改AUTO" : "待命"))));
             AddItem("👤", $"{nm} · 全體飛往此人身邊", $"[{c.Server.ToUpperInvariant()}] {st} · {c.MapName} · HP {c.HpPct ?? 0}%", "角色集結", 75,
                 () => DispatchMoveAllAsync(new Dictionary<string, object?> { ["kind"] = "char", ["targetTabId"] = c.TabId, ["targetCharKey"] = c.CharKey, ["targetCharName"] = nm }, $"👤 {nm} 身邊"));
             if (!string.IsNullOrEmpty(q))

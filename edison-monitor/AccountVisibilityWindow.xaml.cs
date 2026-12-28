@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -51,6 +52,7 @@ public partial class AccountVisibilityWindow : Window
     private bool _filterEnabled;
     private bool _isBusy;
     private bool _isClosing;
+    private string _lastAnchorKey = "";
 
     public AccountFilterConfig? ResultFilter { get; private set; }
 
@@ -322,6 +324,90 @@ public partial class AccountVisibilityWindow : Window
     {
         try { DialogResult = false; } catch (InvalidOperationException) { }
         Close();
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? d) where T : DependencyObject
+    {
+        while (d != null)
+        {
+            if (d is T match) return match;
+            d = (d is Visual || d is System.Windows.Media.Media3D.Visual3D) ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+        }
+        return null;
+    }
+
+    private void AccountsGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var src = e.OriginalSource as DependencyObject;
+        var rowEl = FindAncestor<DataGridRow>(src);
+        if (rowEl?.Item is not AccountVisibilityRow row) return;
+        var isChk = FindAncestor<CheckBox>(src) != null;
+        var mods = Keyboard.Modifiers;
+        if (mods == ModifierKeys.Shift && !string.IsNullOrEmpty(_lastAnchorKey))
+        {
+            var i1 = -1;
+            var i2 = -1;
+            for (int i = 0; i < _viewRows.Count; i++)
+            {
+                if (string.Equals(_viewRows[i].CharKey, _lastAnchorKey, StringComparison.Ordinal)) i1 = i;
+                if (string.Equals(_viewRows[i].CharKey, row.CharKey, StringComparison.Ordinal)) i2 = i;
+            }
+            if (i1 >= 0 && i2 >= 0)
+            {
+                e.Handled = true;
+                var want = !row.IsChecked || isChk;
+                for (int i = Math.Min(i1, i2); i <= Math.Max(i1, i2); i++) _viewRows[i].SetCheckedSilent(want);
+                _lastAnchorKey = row.CharKey;
+                UpdateSummaryAndHosts();
+                return;
+            }
+        }
+        if (!isChk && mods == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            row.IsChecked = !row.IsChecked;
+            _lastAnchorKey = row.CharKey;
+            return;
+        }
+        if (isChk) _lastAnchorKey = row.CharKey;
+    }
+
+    private void AccountsGrid_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Space && AccountsGrid.SelectedItem is AccountVisibilityRow row)
+        {
+            e.Handled = true;
+            row.IsChecked = !row.IsChecked;
+            _lastAnchorKey = row.CharKey;
+        }
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            CancelBtn_Click(sender, new RoutedEventArgs());
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S)
+        {
+            e.Handled = true;
+            SaveApplyBtn_Click(sender, new RoutedEventArgs());
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F)
+        {
+            e.Handled = true;
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.A && Keyboard.FocusedElement is not TextBoxBase)
+        {
+            e.Handled = true;
+            SelectAllBtn_Click(sender, new RoutedEventArgs());
+        }
     }
 
     private void SetBusy(bool busy)

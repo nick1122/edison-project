@@ -750,3 +750,158 @@ test('move-all with edison AUTO locks stand-in-place and clears stale fixed spot
   assert.equal(env.context.myAutoOn,true);
 });
 
+test('live movement masks track mob density, exact monster tiles and wider boss threat radius', () => {
+  const mask = new vm.Script(section('let __autoMaskCache=', ';;try{__r0.__L1_autoWalkAdjacent=') + ';__autoBuildMasks()');
+  const me={x:100,y:100}, m1={x:101,y:100}, m2={x:102,y:101}, boss={x:105,y:100};
+  const context = {
+    In:{ me, mapId:530, objs:new Map([[1,me],[2,m1],[3,m2],[4,boss]]) },
+    __r0:{ L1_MOD:{autoAvoidPortalOn:false}, __L1_pkCtl:{ isMobTarget:o=>o!==me, isBoss:o=>o===boss } },
+    performance:{now:()=>100},
+    __navCollectDynBlocks:()=>({dynBlockInt:new Set(),dynHardInt:new Set()}), __emptyIntSet:new Set()
+  };
+  const out = mask.runInNewContext(context);
+  assert.equal(out.mobNear, 3);
+  assert.equal(out.mobAdj, 2);
+  assert.ok(out.mobInt.has(key(101,100)) && out.mobInt.has(key(105,100)));
+  assert.ok((out.mobRiskMap.get(key(109,100)) || 0) > 0, 'boss extends threat halo to radius 4');
+  assert.ok((out.mobRiskMap.get(key(105,100)) || 0) > (out.mobRiskMap.get(key(101,100)) || 0) * 1.2);
+});
+
+test('mob swarm blocking a corridor never freezes in yield-traffic and detours immediately', () => {
+  const env = setup(96), start = env.context.now;
+  for (let y = 1; y <= 27; y++) if (y !== 5) env.walls.add(key(7, y));
+  env.masks.mobInt = new Set([key(7, 5)]);
+  env.masks.occupiedInt.add(key(7, 5));
+  env.masks.mobNear = 4;
+  env.masks.mobAdj = 2;
+  env.masks.mobRiskMap.set(key(7, 5), 8.5);
+  const stats = { plans:0, turns:0, wide:0, obstacles:0, occupied:0, yields:0 };
+  const res = env.walk(20, 5, { run:'mob-gate', traffic:{}, stats, radius:1, allowBreakout:true });
+  assert.ok(res.ok, 'must immediately route around a mob-blocked corridor instead of waiting');
+  assert.equal(res.mobSurge, true);
+  assert.equal(stats.yields, 0);
+  assert.ok(!trace(env, env.In.path).cells.includes(key(7, 5)));
+});
+
+test('a dense mob swarm converging onto the cached path triggers preemptive rerouting', () => {
+  const env = setup(48);
+  const initial = env.walk(24, 5, { run:'preempt', radius:1 });
+  assert.equal(initial.ok, true);
+  assert.ok(trace(env, env.In.path).cells.includes(key(10, 5)));
+  // Simulate a mob pack surging onto (9..11, 5) while actor is still at (5,5)
+  for (let x = 9; x <= 11; x++) env.masks.mobRiskMap.set(key(x, 5), 6.5);
+  env.masks.mobNear = 5;
+  const replanned = env.walk(24, 5, { run:'preempt', radius:1 });
+  assert.ok(replanned.ok && replanned.replanned);
+  const cells = trace(env, env.In.path).cells;
+  assert.ok(!cells.includes(key(10, 5)), 'rerouted path avoids the newly converged mob pack');
+});
+
+test('corridor sealed by a mob swarm triggers legal BFS breakout, and 8-way surround reports mob-boxed', () => {
+  const env = setup(48);
+  env.In.me.x = 12; env.In.me.y = 12;
+  // Build a sealed wall at x=15 with a single opening at y=12 occupied by a mob pack
+  for (let y = 1; y < 47; y++) if (y !== 12) env.walls.add(key(15, y));
+  env.masks.mobInt = new Set([key(15, 12), key(14, 12), key(13, 12)]);
+  for (const k of env.masks.mobInt) env.masks.occupiedInt.add(k);
+  env.masks.mobNear = 5;
+  env.masks.mobAdj = 2;
+  env.masks.mobRiskMap.set(key(12, 12), 5.2);
+  env.masks.mobRiskMap.set(key(13, 12), 8.0);
+  env.masks.mobRiskMap.set(key(11, 12), 1.5);
+  const stats = { plans:0, turns:0, wide:0, obstacles:0, occupied:0, yields:0, breakouts:0 };
+  const brk = env.walk(25, 12, { run:'brk', stats, radius:1, allowBreakout:true });
+  assert.equal(brk.ok, true);
+  assert.equal(brk.breakout, true);
+  assert.equal(stats.breakouts, 1);
+  const end = trace(env, env.In.path);
+  assert.ok(end.x < 12 || end.y !== 12, 'breakout moves away from the mob choke into safer open space');
+  assert.ok((env.masks.mobRiskMap.get(key(end.x, end.y)) || 0) < 5.2);
+
+  // Now surround all 8 adjacent tiles with monsters -> immediate mob-boxed signal
+  for (let d = 0; d < 8; d++) {
+    const k = key(12 + u[d], 12 + f[d]);
+    env.masks.occupiedInt.add(k);
+    env.masks.mobInt.add(k);
+  }
+  env.masks.mobAdj = 8;
+  const boxed = env.walk(25, 12, { run:'brk2', stats, radius:1, allowBreakout:true });
+  assert.equal(boxed.ok, false);
+  assert.equal(boxed.wait, 'mob-boxed');
+  assert.equal(boxed.mobSurge, true);
+});
+
+test('move-all tightPack fills true circular Euclidean rings, fans incoming slots across cardinal tiles, and squeezes inward without oscillation', () => {
+  // Compile the real __L1_mapClosestFreePos helper from the userscript.
+  const closestSrc = section('__r0.__L1_mapClosestFreePos=', ';}catch(e){};try{__r0.__L1_autoStuckProbe=');
+  const env = setup(48);
+  const ctx = env.context;
+  ctx.In.objs = new Map();
+  ctx.zn.flags = (ox, oy) => (ox > 0 && oy > 0 && ox < 47 && oy < 47 && !env.walls.has(key(ox, oy))) ? 15 : 0;
+  ctx.__autoBuildMasks = () => env.masks;
+  ctx.__autoDirectLine = () => true;
+  ctx.__r0.__L1_isAutoPortalGuardActive = () => false;
+  vm.runInContext(closestSrc + ';', ctx);
+  const closest = ctx.__r0.__L1_mapClosestFreePos;
+
+  // 1) Center (20,20) occupied by static PC -> 4 incoming characters from the west with packSlot 0..3
+  //    fan out cleanly onto the 4 DISTINCT cardinal tiles (d2=1) instead of colliding on (19,20)!
+  const staticPc = (id, x, y) => ({ id, isPc:true, x, y, walking:false });
+  ctx.In.objs.set(100, staticPc(100, 20, 20));
+  ctx.In.me.x = 12; ctx.In.me.y = 20;
+  const picks = new Set();
+  for (let slot = 0; slot < 4; slot++) {
+    const p = closest(20, 20, 6, { tightPack:true, packSlot:slot, packTotal:4, packSeed:7 });
+    assert.equal(p.d2, 1, 'slot ' + slot + ' must land on cardinal ring d2=1');
+    picks.add(p.x + ',' + p.y);
+  }
+  assert.equal(picks.size, 4, '4 incoming slots must spread onto all 4 cardinal tiles without collision');
+
+  // 2) Pack 21 characters sequentially around (20,20) -> all 21 must fit tightly within d2 <= 5 (eu <= 2.24, Chebyshev <= 2)
+  ctx.In.objs.clear();
+  const placed = [];
+  for (let i = 0; i < 21; i++) {
+    ctx.In.me.x = 10; ctx.In.me.y = 20;
+    const p = closest(20, 20, 6, { tightPack:true, packSlot:i, packTotal:21, packSeed:11 });
+    assert.ok(p && p.d2 <= 5, 'char #' + i + ' must pack within d2<=5, got d2=' + p?.d2);
+    placed.push(p);
+    ctx.In.objs.set(200 + i, staticPc(200 + i, p.x, p.y));
+  }
+  assert.equal(new Set(placed.map(p => p.x + ',' + p.y)).size, 21, 'all 21 packed tiles are distinct');
+
+  // 3) Diagonal (21,21) [d2=2] tightens to cardinal (21,20) [d2=1] when cardinal opens up;
+  //    once all d2<=1 are occupied, (21,21) stays put (alreadyBest=true) with zero oscillation.
+  ctx.In.objs.clear();
+  ctx.In.objs.set(300, staticPc(300, 20, 20));
+  ctx.In.me.x = 21; ctx.In.me.y = 21;
+  const tighten = closest(20, 20, 6, { tightPack:true });
+  assert.equal(tighten.d2, 1, 'corner (21,21) [d2=2] must tighten into open cardinal [d2=1]');
+  assert.ok(!tighten.alreadyBest);
+
+  ctx.In.objs.set(301, staticPc(301, 21, 20));
+  ctx.In.objs.set(302, staticPc(302, 19, 20));
+  ctx.In.objs.set(303, staticPc(303, 20, 21));
+  ctx.In.objs.set(304, staticPc(304, 20, 19));
+  const settled = closest(20, 20, 6, { tightPack:true });
+  assert.equal(settled.alreadyBest, true, 'must stay at (21,21) with zero musical chairs when d2<=1 is full');
+  assert.equal(settled.x, 21);
+  assert.equal(settled.y, 21);
+
+  // 4) groupHunt settle squeeze check pulls (21,21) [d2=2] inward when cardinal (21,20) [d2=1] opens during settle
+  ctx.In.objs.delete(301); // free (21,20)
+  ctx.__r0.L1_MOD.squadHumanCmdOn = false;
+  ctx.In.me.x = 21; ctx.In.me.y = 21; ctx.In.me.walking = false;
+  env.cmd(9, 'group-hunt', { mapId:42, x:20, y:20, autoMode:'none', tightPack:true, packSlot:2, packTotal:10, arriveRadius:2 });
+  assert.equal(env.hunt.tightPack, true);
+  assert.equal(env.hunt.packSlot, 2);
+  // Start in settle at (21,21) -> squeeze check must detect freed (21,20) and resume walk inward!
+  env.hunt.stage = 'settle';
+  env.hunt.arrivalAt = ctx.now;
+  env.hunt.stageAt = ctx.now;
+  env.tick(ctx.now + 300);
+  assert.equal(env.hunt.stage, 'walk', 'settle squeeze check must step inward from d2=2 to freed d2=1');
+  assert.equal(env.hunt.walkTargetD2, 1);
+});
+
+
+

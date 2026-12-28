@@ -88,6 +88,43 @@ function retainMoveBudget(previous, next) {
   return next;
 }
 
+function classifyMoveAllMovingState(c, m, { dueAt = 0, now = Date.now(), curLoc = '', dist = null, defaultCat = '' } = {}) {
+  const debList = Array.isArray(c?.debuffs) ? c.debuffs : [];
+  const ccHit = debList.find(d => /麻痺|衝暈|冰凍|沉睡|束縛|木乃伊/.test(String(d || '')));
+  const stageName = String(c?.groupHuntStage || '');
+  let detail = c?.groupHuntStatus || ('目前在 ' + curLoc + (dist != null ? (' · 剩 ' + dist + ' 格') : ''));
+  let category = defaultCat || ('🧭 ' + stageName);
+  const isLoadingWait = /等待載圖|地圖載入中|切圖同步|等待切圖確認|傳點目的地衝突/.test(detail);
+  const isReviveWait = stageName === 'reviving' || /自動復活|等待回血|復活回城/.test(detail);
+  const isWarpOrSettle = stageName === 'warp' || /-warp$/.test(stageName) || stageName === 'settle' || /-settle$/.test(stageName);
+  const isYieldWait = /避讓|等待行人|等待通道|等待當前動作/.test(detail);
+  const moveClockBase = Math.max(Number(m?.lastMovedAt) || 0, Number(dueAt) || 0, Number(m?.ackAt) || 0);
+  const stalledSec = Math.max(0, Math.round((now - moveClockBase) / 1000));
+  const stallLimitSec = String(c?.tabId || '').startsWith('remote:') ? 28 : 25;
+  let stalled = false;
+  let resetMovedAt = false;
+  if (ccHit || /異常狀態|等待解除/.test(detail)) {
+    category = '⚡ 異常受控中';
+    if (!/異常狀態|等待解除/.test(detail)) detail = '受「' + ccHit + '」控制暫無法移動 · ' + detail;
+    resetMovedAt = true;
+  } else if (/保命逃生/.test(detail)) {
+    category = '🛡 保命暫停';
+    resetMovedAt = true;
+  } else if (isLoadingWait) {
+    category = '🗺 載圖同步中';
+    resetMovedAt = true;
+  } else if (isReviveWait || c?.walking || isYieldWait) {
+    resetMovedAt = true;
+  } else if (isWarpOrSettle && stalledSec < 35) {
+    // Normal warp/settle transitions are not movement stalls.
+  } else if (stalledSec >= stallLimitSec) {
+    stalled = true;
+    category = '⚠ 移動停滯 ' + stalledSec + 's';
+    detail = '原地停滯 ' + stalledSec + 's（' + curLoc + (dist != null ? (' · 距 ' + dist + ' 格') : '') + '）· ' + detail;
+  }
+  return { category, detail, stalled, stalledSec, resetMovedAt };
+}
+
 function shouldMarkMoveAllArrivedFromAck(autoMode, detail) {
   const text = String(detail || '');
   if (!/✓\s*已抵達|已抵達/.test(text)) return false;
@@ -170,11 +207,14 @@ function expandBridgeRow(row, prev) {
 // Dispatched recoveries can wait behind commands for another tab. Bind them
 // to a verified live identity, and let the page recheck it at execution.
 function recoveryTarget(tab, acct, shortcut = false) {
+  const allowedStages = shortcut
+    ? ['login-screen', 'idle', 'char-select', 'error', 'maint']
+    : ['login-screen', 'idle', 'char-select', 'error'];
   if (!tab || !acct || acct.enabled === false || acct.autoLoginOn === false ||
       !tab.controlCapable || tab.inWorld || tab.reconnecting || tab.pkEnabled ||
       tab.stale || tab.online === false || tab.loginManualPause || tab.loginBlocked ||
       tab.loginKicked || tab.loginRetryInSec > 0 || tab.loginQueuePos >= 0 ||
-      !['login-screen', 'idle', 'char-select', 'error'].includes(tab.loginStage)) return null;
+      !allowedStages.includes(tab.loginStage)) return null;
   if (!shortcut && (!tab.loginAutoOn || tab.online !== true)) return null;
   const account = String(tab.loginAccount || '').trim();
   const server = String(tab.server || '').trim().toLowerCase();
@@ -853,8 +893,8 @@ function readScriptSnapshot(filePath, cacheRef, forceCheck = false) {
       return cacheRef.entry;
     }
     const sha1 = crypto.createHash('sha1').update(buf).digest('hex');
-    const version = (/EDISON_VERSION='([^']+)'/.exec(headText)?.[1]) || (/@version\s+(\S+)/.exec(headText)?.[1]) || 'unknown';
-    const coreAbi = (/EDISON_CORE_ABI='([^']+)'/.exec(headText)?.[1]) || '';
+    const version = (/EDISON_VERSION\s*=\s*['"]([^'"]+)['"]/.exec(headText)?.[1]) || (/@version\s+(\S+)/.exec(headText)?.[1]) || 'unknown';
+    const coreAbi = (/EDISON_CORE_ABI\s*=\s*['"]([^'"]+)['"]/.exec(headText)?.[1]) || '';
     let gzBuf = null;
     try { gzBuf = zlib.gzipSync(buf, { level: 6 }); } catch (_) {}
     cacheRef.entry = { filePath, buf, gzBuf, etag: '"' + sha1 + '"', version, coreAbi, sha1, size: st.size, byteLen: buf.length, mtimeMs: st.mtimeMs };
@@ -1064,7 +1104,7 @@ function startServer(opts = {}) {
   const MONITOR_STALE_MS = 30000;
   const MONITOR_EXPIRE_MS = 180000; // keep frozen/stale tabs visible 3m for 60s auto-rescue; closed tabs vanish instantly via telemetry-bye
   const MONITOR_CMD_TTL_MS = 60000;
-  const MONITOR_VALID_ACTIONS = new Set(['reload', 'hot-update', 'game-auto', 'edison-auto', 'town-recall', 'ping-title', 'pin-tab-identity', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-sync', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'follow-char', 'follow-char-sync', 'follow-char-stop', 'follow-anchor', 'native-auto-settings', 'auto-party-join', 'auto-party-leader', 'auto-party-stop', 'ai-exec', 'ai-exec-stop', 'reset-auto-loot', 'rotate-device-fp', 'bag-auto-sell', 'pet-settings', 'revive-char', 'auto-revive-cfg', 'login-control']);
+  const MONITOR_VALID_ACTIONS = new Set(['reload', 'hot-update', 'game-auto', 'edison-auto', 'town-recall', 'manual-takeover', 'ping-title', 'pin-tab-identity', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-sync', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'follow-char', 'follow-char-sync', 'follow-char-stop', 'follow-anchor', 'native-auto-settings', 'auto-party-join', 'auto-party-leader', 'auto-party-stop', 'ai-exec', 'ai-exec-stop', 'reset-auto-loot', 'rotate-device-fp', 'bag-auto-sell', 'pet-settings', 'revive-char', 'auto-revive-cfg', 'sync-pk-blacklist', 'login-control']);
   const MONITOR_HUMAN_PROFILES = {
     fast: { id: 'fast', label: '⚡ 緊急快速', mult: 0.55, lo: 95, hi: 250, emergLo: 55, emergHi: 150, pauseProb: 0.06, capMs: 8000, sameIpGapMs: 160 },
     natural: { id: 'natural', label: '🧑 標準擬人', mult: 1.00, lo: 200, hi: 540, emergLo: 95, emergHi: 245, pauseProb: 0.18, capMs: 18000, sameIpGapMs: 380 },
@@ -2213,6 +2253,7 @@ function startServer(opts = {}) {
       dueAt: 0, returningSince: 0, returnAt: 0, arrivedAt: 0, autoEnsureAt: 0, autoAttempts: 0,
       lastDispatchAt: 0, townRecoverSince: 0, landingMap: null, everAtSpot: false, bootDetectedAt: now,
       restedAt: 0, restReason: '', diagnosis: '', recovering: false, consecutiveFails: 0, recoveryAttempts: 0,
+      consecutiveDeaths: 0, deathTimes: [], lastDeathAt: 0, deathBackoffSec: 0, onBackupRoute: false, avoidLasMaps: [],
       lastDriftReason: '', lastDriftAt: 0, returnTimes: [], autoConfirmed: false, lastTravelStage: ''
     });
   };
@@ -2237,6 +2278,13 @@ function startServer(opts = {}) {
     for (const c of characters) {
       const q = monitorCmdQueues.get(c.tabId);
       if (q) monitorCmdQueues.set(c.tabId, q.filter(cmd => !cmd.payload?.spotRun));
+      const ck = String(c.charKey || c.tabId || '').trim();
+      if (monitorMoveAll?.members) {
+        const mRec = monitorMoveAll.members.get(ck) || [...monitorMoveAll.members.values()].find(m => m && (m.tabId === c.tabId || (ck && m.charKey === ck)));
+        if (mRec) { mRec.stoppedManually = true; mRec.ackDetail = '⏹ 已由練功點停止／熔斷中止'; }
+      }
+      const dw = ck ? monitorDeadWatch.get(ck) : null;
+      if (dw) dw.wasInMoveAll = false;
     }
     const targets = characters.filter(c => c.tabId && c.online && !c.stale && c.controlCapable && !c.basicOnly);
     const send = (action, list, more = {}) => dispatchMonitorControl({
@@ -2347,7 +2395,10 @@ function startServer(opts = {}) {
       stageLabel = '等待其他移動任務完成';
     } else if (!c.controlCapable || c.basicOnly || spotRuntime.busy(c) || spotRuntime.held(c) || monitorSustainedMode.mode !== 'off') {
       stage = 'waiting-task';
-      stageLabel = !c.controlCapable || c.basicOnly ? '等待可控制的分頁' : spotRuntime.held(c) ? '等待解除受控或休息' : '等待其他任務完成';
+      stageLabel = !c.controlCapable || c.basicOnly ? '等待可控制的分頁'
+        : c.manualTakeover ? ('🖐 玩家手動接管中（已禮讓' + (c.manualTakeoverReason ? (' · ' + c.manualTakeoverReason) : '') + '）')
+        : spotRuntime.held(c) ? '等待解除受控或休息'
+        : '等待其他任務完成';
     } else if (trk.stage === 'town-recover') {
       const minHp = prof.minHpToReturnPct ?? 60;
       stage = 'town-recover';
@@ -2534,16 +2585,20 @@ function startServer(opts = {}) {
       for (const charKey of removals) forwardCharSpotsToRemotes('/api/monitor/char-spots/set', { charKey, remove: true }, nodeId);
     }
   };
-  const spotPayload = (dest, attempt = 0) => {
+  const spotPayload = (dest, attempt = 0, extra = null) => {
     const nativeAutoPatch = resolveNativeAutoPatchByName(dest.nativeAutoPreset);
+    const avoidLasMaps = Array.isArray(extra?.avoidLasMaps) && extra.avoidLasMaps.length ? extra.avoidLasMaps : null;
+    const onBackupRoute = !!extra?.onBackupRoute;
     return {
       spotRun: true, routeAttempt: Math.min(8, attempt), noAntiStack: true,
       mapId: dest.mapId, x: dest.x, y: dest.y, teleportId: dest.teleportId || 0,
       toiFloor: dest.toiFloor || ((dest.mapId >= 101 && dest.mapId <= 200) ? dest.mapId - 100 : 0),
       spotName: dest.spotName, autoMode: dest.autoMode === 'path' ? 'none' : dest.autoMode,
       patrolRadius: dest.patrolRadius, arriveRadius: dest.arriveRadius, tightPack: !!dest.tightPack,
-      autoRevive: monitorCharSpotsState.config.autoRevive && !!monitorAutoReviveState.enabled,
+      autoRevive: false,
       reviveDelaySec: monitorAutoReviveState.delaySec, reviveMaxRetries: monitorAutoReviveState.maxRetries,
+      ...(avoidLasMaps ? { avoidLasMaps } : {}),
+      ...(onBackupRoute ? { onBackupRoute: true } : {}),
       ...(nativeAutoPatch ? { nativeAutoPatch } : {})
     };
   };
@@ -4701,7 +4756,8 @@ function startServer(opts = {}) {
       eligibleTargets.push(c);
     }
     const isAiTownOrStop = action === 'ai-exec' && Array.isArray(payload?.steps) && payload.steps.some(s => s && ['town-recall', 'stop-all', 'npc-learn-skill', 'elf-attr', 'group-hunt'].includes(s.op));
-    if (eligibleTargets.length > 0 && (action === 'town-recall' || action === 'group-hunt-stop' || isAiTownOrStop || (action === 'game-auto' && payload?.on === false) || (action === 'edison-auto' && payload?.on === false))) {
+    const isExplicitMoveOrTakeover = ['town-recall', 'group-hunt-stop', 'manual-takeover', 'follow-char', 'group-find', 'path-hunt-start', 'auto-party-join', 'group-hunt'].includes(action) && payload?.autoCoordinator !== true && payload?.spotRun !== true;
+    if (eligibleTargets.length > 0 && (isExplicitMoveOrTakeover || isAiTownOrStop || (action === 'game-auto' && payload?.on === false) || (action === 'edison-auto' && payload?.on === false))) {
       suppressHitReturnForTargets(eligibleTargets, isAiTownOrStop ? 90000 : 25000, now);
     }
 
@@ -4817,7 +4873,20 @@ function startServer(opts = {}) {
       let cmdPayload = isGroupFind
         ? { ...payload, sectorIndex: assignedSector, sectorTotal }
         : (fallbackToReload ? {} : payload);
-      if (canAntiStackGroupHunt && !fallbackToReload) {
+      const isTightPackGroupHunt = action === 'group-hunt'
+        && !fallbackToReload
+        && payload?.tightPack === true
+        && antiStackTotal >= 2
+        && Number.isFinite(Number(payload?.x)) && Number(payload.x) > 0
+        && Number.isFinite(Number(payload?.y)) && Number(payload.y) > 0;
+      if (isTightPackGroupHunt) {
+        cmdPayload = {
+          ...cmdPayload,
+          packSlot: antiStackOffset + (localAntiStackIdx++),
+          packTotal: antiStackTotal,
+          packSeed: antiStackSeed
+        };
+      } else if (canAntiStackGroupHunt && !fallbackToReload) {
         const scatter = computeAntiStackOffset(antiStackOffset + (localAntiStackIdx++), antiStackTotal, humanPolicy.antiStackRadius, antiStackSeed);
         if (scatter.dx !== 0 || scatter.dy !== 0) {
           cmdPayload = {
@@ -5954,7 +6023,7 @@ function startServer(opts = {}) {
 
       if (c && c.inWorld && c.mapId != null) {
         const posSig = c.mapId + ':' + (c.x ?? '') + ',' + (c.y ?? '');
-        if (posSig !== m.lastPosSig) {
+        if (posSig !== m.lastPosSig || c.walking) {
           m.lastPosSig = posSig;
           m.lastMovedAt = now;
         }
@@ -6339,20 +6408,11 @@ function startServer(opts = {}) {
           'portal-settle': '📍 過門離點'
         };
         let mCat = stMap[c.groupHuntStage] || ('🧭 ' + c.groupHuntStage);
-        const debList = Array.isArray(c.debuffs) ? c.debuffs : [];
-        const ccHit = debList.find(d => /麻痺|衝暈|冰凍|沉睡|束縛|木乃伊/.test(String(d || '')));
-        const stalledSec = Math.round((now - (m.lastMovedAt || dueAt)) / 1000);
-        let detail = c.groupHuntStatus || ('目前在 ' + curLoc + (dist != null ? (' · 剩 ' + dist + ' 格') : ''));
-        if (ccHit || /異常狀態/.test(detail)) {
-          mCat = '⚡ 異常受控中';
-          if (!/異常狀態/.test(detail)) detail = '受「' + ccHit + '」控制暫無法移動 · ' + detail;
-        } else if (/保命逃生/.test(detail)) {
-          mCat = '🛡 保命暫停';
-        } else if (stalledSec >= 12) {
-          mCat = '⚠ 移動停滯 ' + stalledSec + 's';
-          detail = '原地停滯 ' + stalledSec + 's（' + curLoc + (dist != null ? (' · 距 ' + dist + ' 格') : '') + '）· ' + detail;
-          retryableCount++;
-        }
+        const mv = classifyMoveAllMovingState(c, m, { dueAt, now, curLoc, dist, defaultCat: mCat });
+        mCat = mv.category;
+        let detail = mv.detail;
+        if (mv.resetMovedAt) m.lastMovedAt = now;
+        if (mv.stalled) retryableCount++;
         if (c.weightWarn === 'over' || (c.weightPct != null && c.weightPct >= 82)) {
           detail += ' · ⚠負重 ' + Math.round(Number(c.weightPct) || 82) + '%';
         }
@@ -6373,7 +6433,7 @@ function startServer(opts = {}) {
           x: c.x,
           y: c.y,
           dist,
-          retryable: stalledSec >= 12
+          retryable: mv.stalled
         });
         continue;
       }
@@ -6607,7 +6667,7 @@ function startServer(opts = {}) {
   };
 
   let moveAllAutoRetryBusy = false;
-  const MOVE_ALL_PERMANENT_CODES = new Set(['no-gold', 'low-level', 'missing-item', 'pk', 'pk-skipped', 'cancelled', 'diff-server', 'legacy-script', 'dead', 'no-warp']);
+  const MOVE_ALL_PERMANENT_CODES = new Set(['no-gold', 'low-level', 'missing-item', 'pk', 'pk-skipped', 'cancelled', 'diff-server', 'legacy-script', 'dead', 'no-warp', 'death-loop-stop']);
   const runMoveAllAutoRetryTick = async (now = Date.now()) => {
     if (moveAllAutoRetryBusy || !monitorMoveAll.active || monitorMoveAll.autoRetry === false || !monitorMoveAll.members.size) return;
     if ((now - (monitorMoveAll.startedAt || 0)) < 4500 || (now - (monitorMoveAll.startedAt || 0)) > MOVE_ALL_TTL_MS) return;
@@ -6631,7 +6691,7 @@ function startServer(opts = {}) {
           const waitBase = Math.max(m.lastAutoKickAt || 0, m.ackAt || 0, (m.dispatchedAt || 0) + (m.delayMs || 0));
           if ((now - waitBase) < 3500) continue;
           const c = allChars.find(x => x && (x.tabId === m.tabId || (m.charKey && x.charKey === m.charKey)));
-          if (!c || !c.online || c.stale || !c.inWorld || c.dead || c.pkEnabled || c.zoneKind === 'safe') continue;
+          if (!c || !c.online || c.stale || !c.inWorld || c.dead || c.pkEnabled || c.zoneKind === 'safe' || c.manualTakeover || c.tripStage || c.deathReturnStage || c.followCharStage || c.groupFindStage || c.autoPartyStage || c.aiExecStage || c.marketRunActive || c.newbieAutoActive) continue;
           if (reqAuto === 'game' && c.gameAutoOn) continue;
           if (reqAuto === 'edison' && c.edisonAutoOn) continue;
           m.lastAutoKickAt = now;
@@ -6643,8 +6703,8 @@ function startServer(opts = {}) {
             action: reqAuto === 'game' ? 'game-auto' : 'edison-auto',
             targets: needAutoTabs,
             payload: reqAuto === 'edison'
-              ? { on: true, closeGameAuto: true, inPlace: monitorMoveAll.inPlaceAuto !== false }
-              : { on: true, ...(monitorMoveAll.inPlaceAuto ? { inPlace: true } : {}) },
+              ? { on: true, closeGameAuto: true, inPlace: monitorMoveAll.inPlaceAuto !== false, autoCoordinator: true }
+              : { on: true, autoCoordinator: true, ...(monitorMoveAll.inPlaceAuto ? { inPlace: true } : {}) },
             skipPk: true,
             staggerMs: 0,
             humanStagger: true
@@ -6671,7 +6731,14 @@ function startServer(opts = {}) {
         if ((now - lastTry) < 8000) continue;
         const c = allChars.find(x => x && (x.tabId === m.tabId || (m.charKey && x.charKey === m.charKey)));
         if (!c || !c.online || c.stale || !c.inWorld || c.reconnecting || c.dead) continue;
-        if (c.groupHuntStage || c.tripStage || c.aiExecStage) continue;
+        if (c.hpPct != null && c.hpPct < 70) continue;
+        const dwChk = monitorDeadWatch.get(mKey);
+        if (dwChk && dwChk.blocked) {
+          m.stoppedManually = true;
+          m.ackDetail = '🛑 連死熔斷，停止自動補派';
+          continue;
+        }
+        if (c.manualTakeover || c.groupHuntStage || c.tripStage || c.deathReturnStage || c.followCharStage || c.groupFindStage || c.autoPartyStage || c.aiExecStage || c.marketRunActive || c.newbieAutoActive || (c.pathHuntStage && c.pathHuntStage !== 'idle' && c.pathHuntStage !== 'armed')) continue;
         if (monitorMoveAll.skipPk !== false && c.pkEnabled) continue;
         retryList.push({ m, c });
       }
@@ -7047,7 +7114,7 @@ function startServer(opts = {}) {
         }
         continue;
       }
-      if (c.groupHuntStage || c.tripStage || c.aiExecStage) continue;
+      if (c.manualTakeover || c.groupHuntStage || c.tripStage || c.deathReturnStage || c.groupFindStage || c.autoPartyStage || c.aiExecStage || c.marketRunActive || c.newbieAutoActive || (c.pathHuntStage && c.pathHuntStage !== 'idle' && c.pathHuntStage !== 'armed')) continue;
       if (monitorFollowChar.skipPk !== false && c.pkEnabled) continue;
       if (!meta) {
         meta = { tabId: c.tabId, charKey: c.charKey || '', charName: stripRemoteCharTag(c.charName), server: String(c.server || 's2'), attachedAt: monitorFollowChar.startedAt || now, lastReattachAt: 0, reattachCount: 0 };
@@ -7078,7 +7145,8 @@ function startServer(opts = {}) {
           lastTransit: lt,
           mode: monitorFollowChar.mode,
           followDist: monitorFollowChar.followDist,
-          crossMap: !!monitorFollowChar.crossMap
+          crossMap: !!monitorFollowChar.crossMap,
+          autoCoordinator: true
         },
         skipPk: monitorFollowChar.skipPk !== false,
         staggerMs: 140
@@ -8673,8 +8741,8 @@ function startServer(opts = {}) {
     const visible = visSet ? list.filter(c => visSet.has(String(c?.charKey || c?.tabId || '').trim())) : list;
     const wantKey = String(monitorAutoParty.leaderCharKey || 'auto').trim();
     const isOtherPartyMember = (c) => !!(c && c.inParty && !c.partyIsLeader);
-    const isLeaderReady = (c) => !!(c && c.online && c.inWorld && !c.stale && !c.dead && !c.reconnecting && !c.pkEnabled && c.controlCapable && !c.basicOnly && !isOtherPartyMember(c));
-    const isMemberEligible = (c) => !!(c && c.online && c.inWorld && !c.stale && !c.dead && !c.reconnecting && !c.pkEnabled && c.controlCapable && !c.basicOnly && !c.inParty && !c.tripStage && !c.deathReturnStage);
+    const isLeaderReady = (c) => !!(c && c.online && c.inWorld && !c.stale && !c.dead && !c.reconnecting && !c.pkEnabled && !c.manualTakeover && c.controlCapable && !c.basicOnly && !isOtherPartyMember(c));
+    const isMemberEligible = (c) => !!(c && c.online && c.inWorld && !c.stale && !c.dead && !c.reconnecting && !c.pkEnabled && !c.manualTakeover && c.controlCapable && !c.basicOnly && !c.inParty && !c.tripStage && !c.deathReturnStage && !c.groupHuntStage && !c.followCharStage && !c.groupFindStage && !c.aiExecStage && !c.marketRunActive && !c.newbieAutoActive && !(c.pathHuntStage && c.pathHuntStage !== 'idle' && c.pathHuntStage !== 'armed'));
     const partyCountOf = (c) => c ? (c.inParty ? Math.max(1, Math.min(8, Number(c.partyCount) || 1)) : 1) : 0;
 
     if (wantKey && wantKey !== 'auto') {
@@ -9516,12 +9584,49 @@ function startServer(opts = {}) {
             : 1600;
           if (!dw) {
             const inMa = !!(monitorMoveAll.active && monitorMoveAll.members.has(ck));
-            dw = { deadSince: now, lastReviveAt: 0, tries: 0, wasInMoveAll: inMa, revivedAt: 0, resumedAt: 0, reviveWaitMs: makeRevWait(), resumeWaitMs: makeResWait() };
+            dw = { deadSince: now, lastReviveAt: 0, tries: 0, wasInMoveAll: inMa, revivedAt: 0, resumedAt: 0, deathTimes: [now], onBackupRoute: false, avoidLasMaps: [], blocked: false, reviveWaitMs: makeRevWait(), resumeWaitMs: makeResWait() };
             monitorDeadWatch.set(ck, dw);
           } else if (dw.revivedAt > 0) {
+            const recentDeaths = (Array.isArray(dw.deathTimes) ? dw.deathTimes : []).filter(ts => (now - ts) < 600000);
+            recentDeaths.push(now);
+            dw.deathTimes = recentDeaths;
             dw.deadSince = now; dw.lastReviveAt = 0; dw.tries = 0; dw.revivedAt = 0; dw.resumedAt = 0;
             dw.reviveWaitMs = makeRevWait(); dw.resumeWaitMs = makeResWait();
-            dw.wasInMoveAll = !!(monitorMoveAll.active && monitorMoveAll.members.has(ck));
+            const maActive = !!(monitorMoveAll.active && monitorMoveAll.members.has(ck));
+            const maTargetMap = monitorMoveAll?.mapId != null ? Math.round(Number(monitorMoveAll.mapId)) : null;
+            const curDeadMap = c.mapId != null ? Math.round(Number(c.mapId)) : null;
+            let stopNow = false;
+            let stopMsg = '';
+            if (dw.onBackupRoute) {
+              stopNow = true;
+              stopMsg = '🛑 備用路線陣亡 1 次，已自動熔斷停止送死';
+            } else if (recentDeaths.length >= 2) {
+              const canLasBackup = maTargetMap != null && curDeadMap != null && curDeadMap !== maTargetMap &&
+                spotRuntime.LAS_BACKUP_ROUTE_MAPS.has(maTargetMap) && spotRuntime.LAS_BACKUP_ROUTE_MAPS.has(curDeadMap);
+              if (canLasBackup) {
+                dw.onBackupRoute = true;
+                dw.avoidLasMaps = [...new Set([...(dw.avoidLasMaps || []), curDeadMap])];
+                dw.deathTimes = [];
+                const mRec = monitorMoveAll.members?.get(ck);
+                if (mRec) { mRec.ackDetail = `🔄 主路線陣亡 2 次（圖${curDeadMap}），改走備用路線`; monitorMoveAll.updatedAt = now; scheduleMonitorBroadcast(true); }
+                eventLog.add('warn', 'control', 'backup-route', `主路線陣亡 2 次（圖${curDeadMap}），改走備用路線（備用再死 1 次即停止）`, c);
+              } else {
+                stopNow = true;
+                stopMsg = '🛑 主路線連續陣亡 2 次且無備用路線，已自動熔斷停止送死';
+              }
+            }
+            dw.blocked = stopNow;
+            dw.wasInMoveAll = !stopNow && maActive;
+            if (stopNow) {
+              const mRec = monitorMoveAll.members?.get(ck);
+              if (mRec && !mRec.stoppedManually) {
+                mRec.stoppedManually = true;
+                mRec.ackDetail = stopMsg;
+                monitorMoveAll.updatedAt = now;
+                scheduleMonitorBroadcast(true);
+              }
+              eventLog.add('warn', 'control', 'death-loop-stop', stopMsg + '（僅執行安全復活回城）', c);
+            }
           }
           const effWait = Number(dw.reviveWaitMs) || baseDelayMs;
           const retryCooldown = revHumanOn ? Math.round(5800 + Math.random() * 1400) : 6000;
@@ -9532,7 +9637,7 @@ function startServer(opts = {}) {
               await dispatchMonitorControl({
                 action: 'revive-char',
                 targets: [c.tabId],
-                payload: { resumeMoveAll: !!monitorAutoReviveState.resumeMoveAll, source: 'server-watchdog' },
+                payload: { resumeMoveAll: !dw.blocked && !!monitorAutoReviveState.resumeMoveAll, source: 'server-watchdog' },
                 skipPk: false,
                 staggerMs: 0,
                 humanStagger: revHumanOn
@@ -9542,8 +9647,14 @@ function startServer(opts = {}) {
           }
         } else if (dw && !isDead && c.inWorld && c.online) {
           if (!dw.revivedAt) dw.revivedAt = now;
+          const recentDeaths = (Array.isArray(dw.deathTimes) ? dw.deathTimes : []).filter(ts => (now - ts) < 600000);
+          dw.deathTimes = recentDeaths;
+          const spotOwnsChar = !!(monitorCharSpotsState.config.enabled && resolveCharSpotProfile(ck)?.enabled && !['blocked', 'resting', 'schedule-rest'].includes(getCharSpotTrack(ck).stage));
+          const hpReady = c.hpPct == null || c.hpPct >= 75;
           const effResumeWait = Number(dw.resumeWaitMs) || 1600;
-          if (dw.wasInMoveAll && !dw.resumedAt && monitorAutoReviveState.resumeMoveAll && monitorMoveAll.active && monitorMoveAll.members.has(ck) && (now - dw.revivedAt) >= effResumeWait) {
+          if (dw.wasInMoveAll && !dw.resumedAt && !dw.blocked && !spotOwnsChar && hpReady &&
+              monitorAutoReviveState.resumeMoveAll && monitorMoveAll.active && monitorMoveAll.members.has(ck) &&
+              !monitorMoveAll.members.get(ck)?.stoppedManually && (now - dw.revivedAt) >= effResumeWait) {
             dw.resumedAt = now;
             try {
               const ma = monitorMoveAll;
@@ -9555,6 +9666,8 @@ function startServer(opts = {}) {
                   spotName: ma.spotName || ma.destLabel, autoMode: ma.autoMode || 'none',
                   patrolRadius: ma.patrolRadius || 0, arriveRadius: ma.arriveRadius || 2,
                   autoRevive: true, reviveDelaySec: monitorAutoReviveState.delaySec, reviveMaxRetries: monitorAutoReviveState.maxRetries,
+                  ...(Array.isArray(dw.avoidLasMaps) && dw.avoidLasMaps.length ? { avoidLasMaps: dw.avoidLasMaps } : {}),
+                  ...(dw.onBackupRoute ? { onBackupRoute: true } : {}),
                   ...(ma.targetCharId ? { followLeaderId: ma.targetCharId } : {}),
                   ...(ma.targetCharName ? { followLeaderName: ma.targetCharName } : {}),
                   ...(ma.nativeAutoPatch ? { nativeAutoPatch: ma.nativeAutoPatch } : {})
@@ -9585,7 +9698,7 @@ function startServer(opts = {}) {
               }
             } catch (_) {}
           }
-          if ((now - dw.revivedAt) > 15000) monitorDeadWatch.delete(ck);
+          if ((now - dw.revivedAt) > 15000 && !dw.onBackupRoute && !dw.blocked && (!dw.deathTimes || dw.deathTimes.length === 0)) monitorDeadWatch.delete(ck);
         }
       }
       for (const [k, v] of monitorDeadWatch) {
@@ -9705,7 +9818,7 @@ function startServer(opts = {}) {
           }
 
           if (rec.stage === 'waiting-return') {
-            if (isDead) continue;
+            if (isDead || c.manualTakeover || (cfg.skipPk !== false && c.pkEnabled) || c.tripStage || c.aiExecStage || c.groupFindStage || c.autoPartyStage || c.marketRunActive || c.newbieAutoActive) continue;
             if (now < (rec.returnAt || 0)) continue;
             if (isSafe && !tSafe && c.hpPct != null && c.hpPct < 55 && (now - (rec.returnAt || now)) < 20000) continue;
             if ((now - (rec.lastDispatchAt || 0)) < 6000) continue;
@@ -9732,7 +9845,8 @@ function startServer(opts = {}) {
                   mode: cfg.follow.followMode || 'assist',
                   followDist: cfg.follow.followDist || 2,
                   crossMap: cfg.follow.crossMap !== false,
-                  skipPk: cfg.skipPk !== false
+                  skipPk: cfg.skipPk !== false,
+                  autoCoordinator: true
                 },
                 skipPk: cfg.skipPk !== false,
                 staggerMs: 0
@@ -9743,7 +9857,7 @@ function startServer(opts = {}) {
 
           // Deviation detection for follow-char
           if (cfg.skipPk !== false && c.pkEnabled) continue;
-          if (c.tripStage || c.aiExecStage) continue;
+          if (c.manualTakeover || c.tripStage || c.aiExecStage || c.groupFindStage || c.autoPartyStage || c.marketRunActive || c.newbieAutoActive) continue;
           if (!rec.everAtAnchor && (now - (cfg.startedAt || 0)) < 30000) continue;
           if (tJustTransited) continue;
 
@@ -9793,7 +9907,7 @@ function startServer(opts = {}) {
         const isDead = !!(c.dead || (c.hp != null && c.maxHp > 0 && c.hp <= 0));
         const isAutoOn = !!(c.gameAutoOn || c.edisonAutoOn);
         const isMovingGh = !!(c.groupHuntStage && c.groupHuntStage !== 'idle');
-        const isBusyTask = !!(c.tripStage || c.deathReturnStage || c.followCharStage || c.groupFindStage || c.aiExecStage);
+        const isBusyTask = !!(c.manualTakeover || c.tripStage || c.deathReturnStage || c.followCharStage || c.groupFindStage || c.autoPartyStage || c.aiExecStage || c.marketRunActive || c.newbieAutoActive || (c.pathHuntStage && c.pathHuntStage !== 'idle' && c.pathHuntStage !== 'armed'));
         const prevPos = rec.prevPos;
         rec.prevPos = (curMap != null && curX != null && curY != null) ? { mapId: curMap, x: curX, y: curY, safe: isSafe, auto: isAutoOn, dead: isDead, at: now } : prevPos;
 
@@ -9838,10 +9952,10 @@ function startServer(opts = {}) {
             const wantAuto = anchor.autoMode || cfg.autoMode || 'game';
             if (wantAuto === 'game' && !c.gameAutoOn && (now - (rec.autoEnsureAt || 0)) >= 15000) {
               rec.autoEnsureAt = now;
-              dispatchMonitorControl({ action: 'game-auto', targets: [c.tabId], payload: { on: true }, skipPk: true, staggerMs: 0 }).catch(() => {});
+              dispatchMonitorControl({ action: 'game-auto', targets: [c.tabId], payload: { on: true, autoCoordinator: true }, skipPk: true, staggerMs: 0 }).catch(() => {});
             } else if (wantAuto === 'edison' && !c.edisonAutoOn && (now - (rec.autoEnsureAt || 0)) >= 15000) {
               rec.autoEnsureAt = now;
-              dispatchMonitorControl({ action: 'edison-auto', targets: [c.tabId], payload: { on: true }, skipPk: true, staggerMs: 0 }).catch(() => {});
+              dispatchMonitorControl({ action: 'edison-auto', targets: [c.tabId], payload: { on: true, autoCoordinator: true }, skipPk: true, staggerMs: 0 }).catch(() => {});
             }
           }
         }
@@ -9858,7 +9972,7 @@ function startServer(opts = {}) {
 
         // 3. Execute waiting-return once delay elapsed + alive + healthy HP
         if (rec.stage === 'waiting-return') {
-          if (isDead) continue;
+          if (isDead || isBusyTask || c.pkEnabled) continue;
           if (now < (rec.returnAt || 0)) continue;
           if (isSafe && c.hpPct != null && c.hpPct < 55 && (now - (rec.returnAt || now)) < 20000) continue;
           if ((now - (rec.lastDispatchAt || 0)) < 6000) continue;
@@ -9876,6 +9990,7 @@ function startServer(opts = {}) {
                 y: anchor.y,
                 teleportId: anchor.teleportId || 0,
                 toiFloor: anchor.toiFloor || ((anchor.mapId >= 101 && anchor.mapId <= 200) ? (anchor.mapId - 100) : 0),
+                autoCoordinator: true,
                 spotName: anchor.spotName || ('地圖 ' + anchor.mapId),
                 autoMode: anchor.autoMode || cfg.autoMode || 'game',
                 patrolRadius: 12,
@@ -9883,7 +9998,8 @@ function startServer(opts = {}) {
                 tightPack: cfg.mode === 'move-all',
                 autoRevive: !!monitorAutoReviveState.enabled,
                 reviveDelaySec: monitorAutoReviveState.delaySec,
-                reviveMaxRetries: monitorAutoReviveState.maxRetries
+                reviveMaxRetries: monitorAutoReviveState.maxRetries,
+                autoCoordinator: true
               },
               skipPk: cfg.skipPk !== false,
               staggerMs: 0
@@ -10087,23 +10203,48 @@ function startServer(opts = {}) {
 
         if (isDead) {
           spotRuntime.suspend(trk, now);
+          if (trk.stage !== 'reviving') {
+            const outcome = spotRuntime.recordDeath(trk, prof, now, { destMapId: dest.mapId, deathMapId: curMap, windowMs: 600000 });
+            dirty = true;
+            if (outcome.action === 'blocked') {
+              log('error', 'death-loop-stop', outcome.reason, { deaths: outcome.count, onBackup: !!outcome.onBackup });
+              await stopSpotTasks([c]);
+              if (cfg.autoRevive && !monitorAutoReviveState.enabled && (now - trk.lastReviveAt) >= 12000) {
+                trk.lastReviveAt = now;
+                await dispatchMonitorControl({ action: 'revive-char', targets: [c.tabId], payload: { spotRun: false, resumeMoveAll: false }, skipPk: false, humanStagger: false });
+              }
+              return;
+            }
+            if (outcome.action === 'backup-route') {
+              log('warn', 'backup-route', outcome.reason, { deaths: outcome.count, avoidLasMaps: outcome.avoidLasMaps });
+              trk.deathBackoffSec = outcome.backoffSec || 12;
+            } else if (outcome.action === 'fallback') {
+              log('warn', 'fallback', outcome.reason + ' → 「' + prof.backup.spotName + '」', { deaths: outcome.count });
+              trk.deathBackoffSec = outcome.backoffSec || 12;
+            } else {
+              trk.deathBackoffSec = outcome.backoffSec || 10;
+            }
+            trk.stage = 'reviving';
+          }
           if (cfg.autoRevive && (now - trk.lastReviveAt) >= 12000) {
             trk.lastReviveAt = now;
             trk.stage = 'reviving';
             dirty = true;
-            log('warn', 'reviving', '角色陣亡，等待復活後返場');
+            const roleTag = (trk.onBackupRoute || trk.activeSlot === 'backup') ? '備用路線待命' : `主路線第 ${(trk.deathTimes || []).length || 1}/2 次`;
+            log('warn', 'reviving', `角色陣亡（${roleTag}），等待復活回血後返場`);
             // The global watchdog already issues revive when enabled.
             if (!monitorAutoReviveState.enabled) {
-              await dispatchMonitorControl({ action: 'revive-char', targets: [c.tabId], payload: { spotRun: true }, skipPk: false, humanStagger: false });
+              await dispatchMonitorControl({ action: 'revive-char', targets: [c.tabId], payload: { spotRun: true, resumeMoveAll: false }, skipPk: false, humanStagger: false });
             }
           }
           return;
         }
         if (trk.stage === 'reviving') {
           trk.stage = trk.everAtSpot ? 'waiting-return' : 'boot-wait';
-          trk.returnAt = now + townReturnSec * 1000;
+          const waitSec = Math.max(townReturnSec, Number(trk.deathBackoffSec) || 10);
+          trk.returnAt = now + waitSec * 1000;
           trk.townRecoverSince = now;
-          log('info', 'revived', '已復活，等待回血返場');
+          log('info', 'revived', `已復活，等待回血與冷卻 ${waitSec} 秒後返場`);
           dirty = true;
           return;
         }
@@ -10140,6 +10281,7 @@ function startServer(opts = {}) {
             if (on) trk.autoConfirmed = true;
             trk.autoAttempts = 0;
             if (!trk.idleProbe && (want === 'none' || now - trk.arrivedAt >= 15000)) trk.consecutiveFails = 0;
+            if (!trk.idleProbe && now - trk.arrivedAt >= 30000) { trk.consecutiveDeaths = 0; trk.deathBackoffSec = 0; trk.onBackupRoute = false; trk.avoidLasMaps = []; }
             if (on || want === 'none') trk.diagnosis = '';
           } else if (now - trk.arrivedAt >= 2500 && now - trk.autoEnsureAt >= 6000) {
             trk.idleProbe = null;
@@ -10172,10 +10314,11 @@ function startServer(opts = {}) {
 
         if (['boot-wait', 'waiting-return', 'town-recover'].includes(trk.stage)) {
           if (now < trk.returnAt || (isMovingGh && !trk.recovering)) return;
-          if (isSafe && c.hpPct != null && c.hpPct < prof.minHpToReturnPct) {
+          const effMinHp = Math.max(Number(prof.minHpToReturnPct) || 0, Number(trk.deathBackoffSec) > 0 ? 75 : 0);
+          if ((isSafe || Number(trk.deathBackoffSec) > 0) && c.hpPct != null && c.hpPct < effMinHp) {
             if (trk.stage !== 'town-recover') {
               trk.stage = 'town-recover';
-              log('info', 'town-recover', '等待生命值達到返場門檻');
+              log('info', 'town-recover', `等待生命值達到返場門檻（${Math.round(c.hpPct)}% < ${effMinHp}%）`);
               dirty = true;
             }
             return;
@@ -10197,7 +10340,7 @@ function startServer(opts = {}) {
           }
           const sentAt = Date.now();
           const result = await dispatchMonitorControl({
-            action: 'group-hunt', targets: [c.tabId], payload: spotPayload(dest, trk.consecutiveFails),
+            action: 'group-hunt', targets: [c.tabId], payload: spotPayload(dest, trk.consecutiveFails, { avoidLasMaps: trk.avoidLasMaps, onBackupRoute: trk.onBackupRoute }),
             skipPk: cfg.skipPk, staggerMs: 0, humanStagger: cfg.respectHumanStagger
           });
           if (!current()) return;
@@ -10331,7 +10474,7 @@ function startServer(opts = {}) {
         const isSafe = c.zoneKind === 'safe';
         const isDead = !!(c.dead || (c.hp != null && c.maxHp > 0 && c.hp <= 0));
         const isAutoOn = !!(c.gameAutoOn || c.edisonAutoOn);
-        const isBusyTask = !!(c.tripStage || c.deathReturnStage || c.followCharStage || c.groupFindStage || c.aiExecStage || (c.pathHuntStage && c.pathHuntStage !== 'idle' && c.pathHuntStage !== 'armed'));
+        const isBusyTask = !!(c.manualTakeover || c.tripStage || c.deathReturnStage || c.followCharStage || c.groupFindStage || c.autoPartyStage || c.aiExecStage || c.marketRunActive || c.newbieAutoActive || (c.pathHuntStage && c.pathHuntStage !== 'idle' && c.pathHuntStage !== 'armed'));
         const isMovingGh = !!(c.groupHuntStage && c.groupHuntStage !== 'idle');
 
         // 1. Track stable hunting spot auto-anchor (when hunting outside safe zone >= 10s)
@@ -10381,7 +10524,7 @@ function startServer(opts = {}) {
 
         // 3. If waiting-return, execute return once delay elapsed + alive + healthy HP
         if (rec.stage === 'waiting-return') {
-          if (isDead) continue; // wait for revive first
+          if (isDead || isBusyTask || c.pkEnabled) continue; // wait for revive / busy task / manual takeover
           if (now < (rec.returnAt || 0)) continue;
           const hpLowInSafe = isSafe && c.hpPct != null && c.hpPct < 65 && (now - (rec.returnAt || now)) < 25000;
           if (hpLowInSafe) continue;
@@ -10402,7 +10545,8 @@ function startServer(opts = {}) {
                 patrolRadius: 16, arriveRadius: 2,
                 autoRevive: !!monitorAutoReviveState.enabled,
                 reviveDelaySec: monitorAutoReviveState.delaySec,
-                reviveMaxRetries: monitorAutoReviveState.maxRetries
+                reviveMaxRetries: monitorAutoReviveState.maxRetries,
+                autoCoordinator: true
               },
               skipPk: true,
               staggerMs: 0
@@ -10946,6 +11090,11 @@ function startServer(opts = {}) {
       edisonAutoOn: !!raw.edisonAutoOn,
       gameAutoOn: !!raw.gameAutoOn,
       autoMode: String(raw.autoMode || 'off').slice(0, 16),
+      manualTakeover: raw.manualTakeover === true,
+      manualTakeoverReason: raw.manualTakeover === true ? String(raw.manualTakeoverReason || '').slice(0, 48) : '',
+      manualTakeoverAt: raw.manualTakeover === true ? Math.max(0, Math.round(Number(raw.manualTakeoverAt) || 0)) : 0,
+      marketRunActive: raw.marketRunActive === true,
+      newbieAutoActive: raw.newbieAutoActive === true,
       autoHuntMode: String(raw.autoHuntMode || '').slice(0, 16),
       autoMessage: String(raw.autoMessage || '').slice(0, 120),
       autoStopReason: String(raw.autoStopReason || '').slice(0, 80),
@@ -11153,9 +11302,9 @@ function startServer(opts = {}) {
       }
     }
     // Auto-handshake for per-account Desktop Chrome shortcuts (#ed_acct=...&ed_auto=1)
-    if (raw.loginUrlAuto && (!rec.loginHasPassword || !rec.loginAutoOn) && !rec.inWorld && rec.loginAccount && rec.controlCapable && (rec.loginStage === 'login-screen' || rec.loginStage === 'idle' || rec.loginStage === 'char-select')) {
+    if (raw.loginUrlAuto && (!rec.loginHasPassword || !rec.loginAutoOn) && !rec.inWorld && rec.loginAccount && rec.controlCapable && (rec.loginStage === 'login-screen' || rec.loginStage === 'idle' || rec.loginStage === 'char-select' || rec.loginStage === 'maint')) {
       const lastPush = monitorUrlAutoPushed.get(tabId) || 0;
-      if ((now - lastPush) >= 45000) {
+      if ((now - lastPush) >= 30000) {
         const acctLow = rec.loginAccount.toLowerCase();
         const matches = monitorAccountsStore.items.filter(x => x.account.toLowerCase() === acctLow);
         const acctObj = matches.find(x => x.server && x.server.toLowerCase() === srv)
@@ -11168,6 +11317,7 @@ function startServer(opts = {}) {
           if (monitorUrlAutoPushed.size > 200) {
             for (const [k, t] of monitorUrlAutoPushed) if ((now - t) > 120000) monitorUrlAutoPushed.delete(k);
           }
+          const isMaintStage = rec.loginStage === 'maint';
           enqueueMonitorCmd(tabId, {
             type: 'monitor-cmd',
             id: 'mc_' + (++monitorCmdSeq) + '_' + now,
@@ -11184,12 +11334,12 @@ function startServer(opts = {}) {
               postLoginAuto: acctObj.postLoginAuto || 'none',
               remember: acctObj.rememberOnClient !== false,
               loginAutoOn: true,
-              triggerNow: true,
+              triggerNow: !isMaintStage,
               forceSwitch: false
             },
             issuedAt: now
           });
-          pushMonitorLoginEvent({ at: now, sev: 'info', kind: 'shortcut-auto', account: acctObj.account, charName: rec.loginCharName || acctObj.charName, hostLabel: '本機', stage: 'apply-login', msg: '⚡ 捷徑秒握手 → 零延遲自動派發加密憑證登入' });
+          pushMonitorLoginEvent({ at: now, sev: 'info', kind: 'shortcut-auto', account: acctObj.account, charName: rec.loginCharName || acctObj.charName, hostLabel: '本機', stage: 'apply-login', msg: isMaintStage ? '⚡ 捷徑秒握手 → 已自動帶入帳密至登入畫面（維修中待命）' : '⚡ 捷徑秒握手 → 零延遲自動派發加密憑證登入' });
         }
       }
     }
@@ -14136,21 +14286,37 @@ function startServer(opts = {}) {
     if (!isAllowedHostHeader(hostHdr)) {
       return sendJson(res, 403, { ok: false, error: 'FORBIDDEN_HOST' });
     }
-    if (req.method === 'OPTIONS') {
-      return sendJson(res, 403, { ok: false, error: 'FORBIDDEN_PREFLIGHT' });
-    }
     const urlPath = String(req.url || '/').split('?')[0];
     const originHdr = String(req.headers.origin || '').trim();
-    const isExtOrEmptyOrigin = !originHdr || /^(?:chrome|moz|edge)-extension:\/\//i.test(originHdr);
+    const isExtOrigin = /^(?:chrome|moz|edge)-extension:\/\//i.test(originHdr);
+    const isExtOrEmptyOrigin = !originHdr || isExtOrigin;
+    if (req.method === 'OPTIONS') {
+      // Allow CORS/PNA preflight strictly from local browser extensions (never arbitrary web origins)
+      if (isExtOrigin && isLoopbackRemote(req) && isLoopbackHostHeader(hostHdr)) {
+        res.writeHead(204, {
+          'Access-Control-Allow-Origin': originHdr,
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type, X-Edison-Loader, X-Edison-Token, If-None-Match',
+          'Access-Control-Allow-Private-Network': 'true',
+          'Access-Control-Max-Age': '600',
+          'Vary': 'Origin'
+        });
+        res.end();
+        return;
+      }
+      return sendJson(res, 403, { ok: false, error: 'FORBIDDEN_PREFLIGHT' });
+    }
     const activePort = server.address()?.port || listenPort || PORT;
     const activeUrl = 'http://' + HOST + ':' + activePort;
 
     if (req.method === 'GET' && urlPath === '/') {
       const snap = readScriptSnapshot(latestScriptFile, latestCache);
+      const lSnap = readScriptSnapshot(loaderScriptFile, loaderCache);
       const html = '<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>Edison 本機同步與自動載入服務</title>' +
         '<style>body{font-family:system-ui,"Microsoft JhengHei",sans-serif;background:#0d1522;color:#e6f0ff;padding:28px;line-height:1.6}a.btn{display:inline-block;margin-top:12px;padding:12px 22px;border-radius:10px;background:#23c4a7;color:#05201b;font-weight:700;text-decoration:none}code{background:#19283e;padding:2px 6px;border-radius:4px}</style></head><body>' +
         '<h2>🟢 Edison 本機同步與自動載入服務運行中</h2>' +
-        '<p>目前硬碟最新版本：<code>' + (snap ? snap.version : '未找到 Edison修改器-latest.user.js') + '</code>（rev #' + globalRev + ' · 角色 ' + Object.keys(profilesState.profiles || {}).length + ' 組）</p>' +
+        '<p>目前硬碟最新版本：<code>' + (snap ? snap.version : '未找到 Edison修改器-latest.user.js') + '</code>（rev #' + globalRev + ' · 角色 ' + Object.keys(profilesState.profiles || {}).length + ' 組）<br>' +
+        '本機載入殼版本：<code>' + (lSnap ? lSnap.version : '未找到') + '</code></p>' +
         '<p>點擊下方按鈕即可由 Tampermonkey <b>一鍵安裝／更新</b>「本機自動載入殼」（完全免設定 <code>file://</code> 權限）：</p>' +
         '<a class="btn" href="/monitor" style="background:#3ee0cf;margin-right:10px">👑 開啟組隊指揮中心（Web 監控台）</a>' +
         '<a class="btn" href="/install/loader.user.js">⚡ 一鍵安裝／更新 Edison 本機自動載入殼</a>' +
@@ -14218,7 +14384,18 @@ function startServer(opts = {}) {
     if (req.method === 'GET' && urlPath === '/install/loader.user.js') {
       const lSnap = readScriptSnapshot(loaderScriptFile, loaderCache);
       if (!lSnap) return sendJson(res, 404, { ok: false, error: 'LOADER_NOT_FOUND' });
-      return sendText(res, 200, 'application/javascript; charset=utf-8', lSnap.buf);
+      const loaderHdrs = {
+        'ETag': lSnap.etag,
+        'X-Edison-Loader-Version': lSnap.version,
+        'X-Edison-Sha1': lSnap.sha1,
+        'Cache-Control': 'no-cache'
+      };
+      if (req.headers['if-none-match'] && String(req.headers['if-none-match']).trim() === lSnap.etag) {
+        res.writeHead(304, loaderHdrs);
+        res.end();
+        return;
+      }
+      return sendText(res, 200, 'application/javascript; charset=utf-8', lSnap.buf, loaderHdrs);
     }
 
     if (req.method === 'GET' && (urlPath === '/script/meta' || urlPath === '/script/latest.js')) {
@@ -14231,10 +14408,15 @@ function startServer(opts = {}) {
       if (!isExtOrEmptyOrigin) {
         return sendJson(res, 403, { ok: false, error: 'FORBIDDEN_ORIGIN' });
       }
+      const extCorsHdrs = isExtOrigin ? {
+        'Access-Control-Allow-Origin': originHdr,
+        'Access-Control-Allow-Private-Network': 'true',
+        'Vary': 'Origin'
+      } : {};
       const snap = readScriptSnapshot(latestScriptFile, latestCache);
       if (!snap) return sendJson(res, 404, { ok: false, error: 'LATEST_SCRIPT_NOT_FOUND' });
       if (urlPath === '/script/meta') {
-        return sendJson(res, 200, {
+        return sendText(res, 200, 'application/json; charset=utf-8', JSON.stringify({
           ok: true,
           version: snap.version,
           coreAbi: snap.coreAbi || '',
@@ -14247,14 +14429,15 @@ function startServer(opts = {}) {
             enabled: true,
             syncSecrets: true
           }
-        });
+        }), { 'Cache-Control': 'no-store', ...extCorsHdrs });
       }
       if (req.headers['if-none-match'] && String(req.headers['if-none-match']).trim() === snap.etag) {
         res.writeHead(304, {
           'ETag': snap.etag,
           'X-Edison-Version': snap.version,
           'X-Edison-Sha1': snap.sha1,
-          'Cache-Control': 'no-cache'
+          'Cache-Control': 'no-cache',
+          ...extCorsHdrs
         });
         res.end();
         return;
@@ -14265,7 +14448,8 @@ function startServer(opts = {}) {
         'ETag': snap.etag,
         'X-Edison-Version': snap.version,
         'X-Edison-Sha1': snap.sha1,
-        ...(wantsGz ? { 'Content-Encoding': 'gzip', 'Vary': 'Accept-Encoding' } : {})
+        ...(wantsGz ? { 'Content-Encoding': 'gzip', 'Vary': 'Accept-Encoding, Origin' } : {}),
+        ...extCorsHdrs
       });
     }
 
@@ -14420,6 +14604,22 @@ function startServer(opts = {}) {
         return sendJson(res, 400, { ok: false, error: 'EMPTY_SECTIONS' });
       }
       const r = await dispatchMonitorControl(body);
+      if (r.ok && body?.action === 'follow-char-stop' && monitorFollowChar.active) {
+        const stopSet = new Set((r.dispatched || []).map(d => d.tabId).filter(Boolean));
+        if (stopSet.size > 0) {
+          monitorFollowChar.followerTabs = monitorFollowChar.followerTabs.filter(tid => !stopSet.has(tid));
+          if (monitorFollowChar.followerMeta) for (const tid of stopSet) monitorFollowChar.followerMeta.delete(tid);
+          if (monitorFollowChar.followerTabs.length === 0) {
+            monitorFollowChar.active = false;
+            monitorFollowChar.targetTabId = '';
+            monitorFollowChar.targetCharKey = '';
+            monitorFollowChar.targetCharId = 0;
+            monitorFollowChar.targetCharName = '';
+          }
+          monitorFollowChar.updatedAt = Date.now();
+          scheduleMonitorBroadcast(true);
+        }
+      }
       if (r.ok && body?.action === 'native-auto-settings' && body?.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)) {
         const cleanCfg = { ...body.payload };
         delete cleanCfg.startGameAuto;
@@ -14772,8 +14972,210 @@ function startServer(opts = {}) {
           stage: 'saved',
           msg: (prev ? '已更新帳號設定' : '已新增帳號至管理庫') + (clean.charName ? ('（' + clean.charName + ' · 欄' + clean.slot + '）') : '')
         });
+        if (!body?._fromHub && clean.password) {
+          const nowFwd = Date.now();
+          for (const ns of remoteNodeStates.values()) {
+            if (!isRemoteNodeReachable(ns, nowFwd)) continue;
+            const base = String(ns.cfg.url || ns.cfg.httpBase || ('http://127.0.0.1:' + ns.cfg.localPort)).replace(/\/+$/, '');
+            if (!base) continue;
+            fetch(base + '/api/monitor/accounts', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-Edison-Token': ns.cfg.token || keys.token },
+              body: JSON.stringify({
+                action: 'batch-credentials',
+                _fromHub: true,
+                createMissing: false,
+                items: [{ account: clean.account, password: clean.password, server: clean.server, charName: clean.charName, slot: clean.slot }]
+              }),
+              signal: AbortSignal.timeout(4000)
+            }).catch(() => {});
+          }
+        }
         scheduleMonitorBroadcast(true);
         return sendJson(res, 200, { ok: true, savedId: clean.id, ...buildMonitorAccountsView(liveChars, now) });
+      }
+
+      if (action === 'batch-credentials') {
+        const uniformPassword = typeof body?.uniformPassword === 'string' ? body.uniformPassword.slice(0, 128) : '';
+        const reqIds = Array.isArray(body?.ids) && body.ids.length ? new Set(body.ids.map(String)) : null;
+        const missingOnly = body?.missingOnly === true;
+        const createMissing = body?.createMissing !== false;
+        const rawItems = Array.isArray(body?.items) ? body.items.slice(0, 200) : [];
+        const touchedAccounts = [];
+        let updatedCount = 0;
+        let createdCount = 0;
+        let secretsDirty = false;
+        const mirrorSecret = (acctName, pwd) => {
+          const k = String(acctName || '').trim().toLowerCase();
+          if (!k || !pwd || isUnsafeObjKey(k)) return;
+          if (!secretsState.accountSecrets || typeof secretsState.accountSecrets !== 'object') secretsState.accountSecrets = Object.create(null);
+          if (!secretsState.deletedSecrets || typeof secretsState.deletedSecrets !== 'object') secretsState.deletedSecrets = Object.create(null);
+          const prevObj = secretsState.accountSecrets[k];
+          const prevPw = typeof prevObj === 'string' ? prevObj : (prevObj && typeof prevObj.p === 'string' ? prevObj.p : '');
+          if (prevPw !== pwd || typeof prevObj !== 'object') {
+            secretsState.accountSecrets[k] = { p: pwd, updatedAt: now };
+            delete secretsState.deletedSecrets['acct:' + k];
+            secretsState.updatedAt = now;
+            secretsDirty = true;
+          }
+        };
+
+        if (uniformPassword) {
+          const curView = buildMonitorAccountsView(liveChars, now);
+          const viewById = new Map((curView.accounts || []).map(a => [a.id, a]));
+          for (const it of monitorAccountsStore.items) {
+            if (reqIds && !reqIds.has(it.id)) continue;
+            if (missingOnly) {
+              const v = viewById.get(it.id);
+              const sec = resolveServerSecretForAccount(it);
+              if (sec.password || v?.hasPassword) continue;
+            }
+            it.password = uniformPassword;
+            it.rememberOnClient = true;
+            it.updatedAt = now;
+            mirrorSecret(it.account, uniformPassword);
+            touchedAccounts.push(it);
+            updatedCount++;
+          }
+        }
+
+        for (const raw of rawItems) {
+          if (!raw || typeof raw !== 'object') continue;
+          const rawId = String(raw.id || '').trim();
+          const rawAcct = String(raw.account || '').trim().slice(0, 80);
+          const rawPwd = typeof raw.password === 'string' ? raw.password.slice(0, 128) : '';
+          const rawSrv = typeof raw.server === 'string' && raw.server.trim()
+            ? raw.server.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16)
+            : '';
+          let existIdx = rawId ? monitorAccountsStore.items.findIndex(x => x.id === rawId) : -1;
+          if (existIdx < 0 && rawAcct) {
+            const aLow = rawAcct.toLowerCase();
+            existIdx = monitorAccountsStore.items.findIndex(x => x.account.toLowerCase() === aLow && (!rawSrv || x.server.toLowerCase() === rawSrv));
+            if (existIdx < 0) existIdx = monitorAccountsStore.items.findIndex(x => x.account.toLowerCase() === aLow);
+          }
+          if (existIdx >= 0) {
+            const prev = monitorAccountsStore.items[existIdx];
+            if (rawAcct) prev.account = rawAcct;
+            if (rawPwd) { prev.password = rawPwd; prev.rememberOnClient = true; mirrorSecret(prev.account, rawPwd); }
+            if (rawSrv) prev.server = rawSrv;
+            if (typeof raw.charName === 'string' && raw.charName.trim()) prev.charName = raw.charName.trim().slice(0, 48);
+            if (raw.slot != null && Number.isFinite(Number(raw.slot))) prev.slot = Math.max(1, Math.min(5, Math.round(Number(raw.slot))));
+            if (typeof raw.groupTag === 'string') prev.groupTag = raw.groupTag.trim().slice(0, 32);
+            if (typeof raw.hostTag === 'string' && raw.hostTag.trim()) prev.hostTag = raw.hostTag.trim().slice(0, 32);
+            if (typeof raw.chromeProfile === 'string' && raw.chromeProfile.trim()) prev.chromeProfile = raw.chromeProfile.trim().slice(0, 48);
+            if (typeof raw.postLoginAuto === 'string' && ['none', 'game', 'edison', 'path'].includes(raw.postLoginAuto)) prev.postLoginAuto = raw.postLoginAuto;
+            if (typeof raw.autoLoginOn === 'boolean') prev.autoLoginOn = raw.autoLoginOn;
+            prev.updatedAt = now;
+            touchedAccounts.push(prev);
+            updatedCount++;
+          } else if (createMissing && rawAcct && monitorAccountsStore.items.length < 200) {
+            const clean = sanitizeMonitorAccount({
+              account: rawAcct,
+              password: rawPwd,
+              server: rawSrv || 's3',
+              charName: String(raw.charName || '').trim().slice(0, 48),
+              slot: Number(raw.slot) || 1,
+              groupTag: String(raw.groupTag || '').trim().slice(0, 32),
+              hostTag: String(raw.hostTag || '').trim().slice(0, 32),
+              chromeProfile: String(raw.chromeProfile || '').trim().slice(0, 48),
+              postLoginAuto: ['none', 'game', 'edison', 'path'].includes(raw.postLoginAuto) ? raw.postLoginAuto : monitorAccountsStore.config.defaultPostLoginAuto,
+              autoLoginOn: raw.autoLoginOn !== false,
+              rememberOnClient: true
+            }, null, now);
+            if (clean) {
+              monitorAccountsStore.items.push(clean);
+              if (clean.password) mirrorSecret(clean.account, clean.password);
+              touchedAccounts.push(clean);
+              createdCount++;
+            }
+          }
+        }
+
+        if (updatedCount > 0 || createdCount > 0) {
+          saveMonitorAccountsStore();
+          if (secretsDirty) persistAll(false, true);
+          pushMonitorLoginEvent({
+            at: now, sev: 'ok', kind: 'batch-cred', account: '', charName: '', hostLabel: '管理庫', stage: 'saved',
+            msg: `🔑 已批次更新 ${updatedCount} 筆` + (createdCount ? `、新增 ${createdCount} 筆` : '') + '加密帳密（同步寫入密鑰庫）'
+          });
+          if (!body?._fromHub && touchedAccounts.length > 0) {
+            const fwdItems = touchedAccounts.filter(x => x.password).map(x => ({
+              account: x.account, password: x.password, server: x.server, charName: x.charName, slot: x.slot
+            }));
+            if (fwdItems.length) {
+              const nowFwd = Date.now();
+              for (const ns of remoteNodeStates.values()) {
+                if (!isRemoteNodeReachable(ns, nowFwd)) continue;
+                const base = String(ns.cfg.url || ns.cfg.httpBase || ('http://127.0.0.1:' + ns.cfg.localPort)).replace(/\/+$/, '');
+                if (!base) continue;
+                fetch(base + '/api/monitor/accounts', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'X-Edison-Token': ns.cfg.token || keys.token },
+                  body: JSON.stringify({ action: 'batch-credentials', _fromHub: true, createMissing: false, items: fwdItems }),
+                  signal: AbortSignal.timeout(5000)
+                }).catch(() => {});
+              }
+            }
+          }
+        }
+
+        let filledTabsCount = 0;
+        if (body?.alsoFillLiveTabs === true && !body?._fromHub) {
+          const freshView = buildMonitorAccountsView(liveChars, now);
+          const touchedIdSet = new Set(touchedAccounts.map(x => x.id));
+          const triggerLogin = body?.triggerLogin === true;
+          const fillTasks = [];
+          for (const row of freshView.accounts) {
+            if (!row.matchedTabId || row.inWorld) continue;
+            if (touchedIdSet.size && !touchedIdSet.has(row.id) && body?.fillAllOpenTabs !== true) continue;
+            const acctObj = monitorAccountsStore.items.find(x => x.id === row.id);
+            if (!acctObj) continue;
+            const sec = resolveServerSecretForAccount(acctObj);
+            if (!sec.password && !acctObj.account) continue;
+            const isMaint = row.loginStage === 'maint';
+            fillTasks.push(dispatchMonitorControl({
+              action: 'login-control',
+              targets: [row.matchedTabId],
+              payload: {
+                sub: 'apply-login',
+                account: acctObj.account,
+                ...(sec.password ? { password: sec.password } : {}),
+                charName: acctObj.charName,
+                slot: acctObj.slot,
+                autoMatchChar: acctObj.autoMatchChar,
+                stopOnKick: acctObj.stopOnKick,
+                watchdogOn: acctObj.watchdogOn,
+                postLoginAuto: acctObj.postLoginAuto,
+                remember: acctObj.rememberOnClient !== false,
+                loginAutoOn: acctObj.autoLoginOn,
+                triggerNow: triggerLogin && !isMaint,
+                forceSwitch: false
+              },
+              skipPk: false,
+              humanStagger: false,
+              staggerMs: 0,
+              _staggerSlots: [fillTasks.length * 80]
+            }).catch(() => null));
+          }
+          if (fillTasks.length) {
+            const fRes = await Promise.all(fillTasks);
+            filledTabsCount = fRes.filter(r => r?.ok && (Number(r.dispatchedCount) || 0) > 0).length;
+            if (filledTabsCount > 0) {
+              pushMonitorLoginEvent({
+                at: Date.now(), sev: 'ok', kind: 'auto-fill', account: '', charName: '', hostLabel: '跨主機', stage: 'apply-login',
+                msg: `📥 已立即自動帶入帳密至 ${filledTabsCount} 個登入畫面分頁` + (triggerLogin ? '並觸發登入' : '')
+              });
+            }
+          }
+        }
+        scheduleMonitorBroadcast(true);
+        return sendJson(res, 200, {
+          ok: true,
+          updatedCount,
+          createdCount,
+          filledTabsCount,
+          ...buildMonitorAccountsView(liveChars, Date.now())
+        });
       }
 
       if (action === 'delete') {
@@ -14813,6 +15215,9 @@ function startServer(opts = {}) {
 
       if (action === 'batch-update') {
         const ids = Array.isArray(body?.ids) ? new Set(body.ids.map(String)) : null;
+        const cleanServer = typeof body?.server === 'string'
+          ? body.server.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16)
+          : '';
         let updatedCount = 0;
         for (const it of monitorAccountsStore.items) {
           if (ids && ids.size && !ids.has(it.id)) continue;
@@ -14820,8 +15225,11 @@ function startServer(opts = {}) {
           if (typeof body?.stopOnKick === 'boolean') it.stopOnKick = body.stopOnKick;
           if (typeof body?.watchdogOn === 'boolean') it.watchdogOn = body.watchdogOn;
           if (typeof body?.enabled === 'boolean') it.enabled = body.enabled;
+          if (typeof body?.autoMatchChar === 'boolean') it.autoMatchChar = body.autoMatchChar;
           if (typeof body?.postLoginAuto === 'string' && ['none', 'game', 'edison', 'path'].includes(body.postLoginAuto)) it.postLoginAuto = body.postLoginAuto;
           if (typeof body?.groupTag === 'string') it.groupTag = body.groupTag.trim().slice(0, 32);
+          if (cleanServer) it.server = cleanServer;
+          if (typeof body?.hostTag === 'string') it.hostTag = body.hostTag.trim().slice(0, 32);
           it.updatedAt = now;
           updatedCount++;
         }
@@ -14990,7 +15398,7 @@ function startServer(opts = {}) {
       const skippedInWorld = [];
       const errors = [];
       const subLabelMap = {
-        'apply-login': '套用帳密並自動登入',
+        'apply-login': body?.triggerNow === false ? '自動帶入帳密至登入畫面' : '套用帳密並自動登入',
         'retry-now': '立即重試登入',
         'toggle-auto': (body?.on === false ? '關閉自動重登' : (body?.on === true ? '開啟自動重登' : '切換自動重登')),
         'force-reconnect': '強制重置連線重登',
@@ -15640,6 +16048,19 @@ function startServer(opts = {}) {
       if (!targetPool.length) {
         return { ok: false, error: 'NO_TARGETS', msg: '目前範圍內沒有可操作的線上角色' };
       }
+      if (!isRetry && monitorFollowChar.active) {
+        const moveSet = new Set(targetPool.map(c => c.tabId).filter(Boolean));
+        monitorFollowChar.followerTabs = monitorFollowChar.followerTabs.filter(tid => !moveSet.has(tid));
+        if (monitorFollowChar.followerMeta) for (const tid of moveSet) monitorFollowChar.followerMeta.delete(tid);
+        if (monitorFollowChar.followerTabs.length === 0) {
+          monitorFollowChar.active = false;
+          monitorFollowChar.targetTabId = '';
+          monitorFollowChar.targetCharKey = '';
+          monitorFollowChar.targetCharId = 0;
+          monitorFollowChar.targetCharName = '';
+        }
+        monitorFollowChar.updatedAt = now;
+      }
 
       const autoMode = ['none', 'game', 'edison'].includes(body?.autoMode) ? body.autoMode : 'none';
       const patrolRadius = Math.max(0, Math.min(60, Math.round(Number(body?.patrolRadius) || 0)));
@@ -15920,7 +16341,7 @@ function startServer(opts = {}) {
             : null;
           const inPlaceReadyNow = !inPlaceAuto || autoMode !== 'game' || !!(c.nativeAuto && c.nativeAuto.roamOn === true && Number(c.nativeAuto.roamRange) === 0 && Number(c.nativeAuto.chase) === 1 && !c.nativeAuto.noMobTpOn && !c.nativeAuto.follow);
           const alreadyAutoOk = autoMode === 'none' ? true : (autoMode === 'game' ? (!!c.gameAutoOn && inPlaceReadyNow) : !!c.edisonAutoOn);
-          const alreadyHere = sameStartMap && alreadyAutoOk && (hasDstXY ? (startDist != null && startDist <= 1) : (!payload.teleportId));
+          const alreadyHere = sameStartMap && alreadyAutoOk && (hasDstXY ? (startDist != null && startDist === 0) : (!payload.teleportId));
           preMembers.set(mk, {
             key: mk,
             tabId: c.tabId,
@@ -16382,11 +16803,13 @@ function startServer(opts = {}) {
         if (Array.isArray(body?.targets)) {
           const want = new Set(body.targets.map(x => String(x || '').trim()).filter(Boolean));
           const selected = allChars.filter(c => c && (want.has(String(c.tabId || '')) || want.has(String(c.charKey || ''))));
-          if (['start-auto-hunt', 'pause-auto-hunt', 'stop-auto-hunt'].includes(op)) {
+          if (['start-auto-hunt', 'pause-auto-hunt', 'stop-auto-hunt', 'copy-from', 'update-fields', 'clear', 'set-auto-mode', 'swap-backup', 'switch-slot'].includes(op)) {
             for (const key of want) {
               if (selected.some(c => c.charKey === key || c.tabId === key)) continue;
               const p = monitorCharSpotsState.spots[key];
-              if (p?.primary) selected.push({ charKey: key, charName: p.charName, online: false });
+              if (p && (p.primary || op === 'copy-from' || op === 'update-fields' || op === 'clear')) {
+                selected.push({ charKey: key, charName: p.charName, server: p.server, online: false });
+              }
             }
           }
           return selected;
@@ -16543,6 +16966,121 @@ function startServer(opts = {}) {
           updatedProfiles.push(prof);
           affected++;
         }
+      } else if (op === 'copy-from') {
+        const rawSrc = String(body?.sourceCharKey || body?.source || '').trim();
+        const srcChar = allChars.find(c => c && (String(c.charKey || '') === rawSrc || String(c.tabId || '') === rawSrc));
+        const srcKey = (srcChar && srcChar.charKey) ? String(srcChar.charKey) : rawSrc;
+        const srcProf = srcKey ? monitorCharSpotsState.spots[srcKey] : null;
+        if (!srcProf) return sendJson(res, 400, { ok: false, error: 'MISSING_SOURCE_PROFILE' });
+        const copyPrimary = body?.copyPrimary !== false;
+        const copyBackup = body?.copyBackup !== false;
+        const copyGuard = body?.copyGuard !== false;
+        const copySchedule = body?.copySchedule !== false;
+        const copyGroupTag = body?.copyGroupTag !== false;
+        const copyFavorites = body?.copyFavorites === true;
+        const spreadRad = Math.max(0, Math.min(8, Math.round(Number(body?.autoSpreadRadius) || 0)));
+        const seed = now % 997;
+        const targetPool = pool.filter(c => {
+          const ck = String(c.charKey || c.tabId || '').trim();
+          return ck && ck !== srcKey;
+        });
+        for (let idx = 0; idx < targetPool.length; idx++) {
+          const c = targetPool[idx];
+          const ck = String(c.charKey || c.tabId || '').trim();
+          const prev = monitorCharSpotsState.spots[ck] || null;
+          const patch = {
+            charName: stripRemoteCharTag(c.charName || prev?.charName || ''),
+            server: c.server || prev?.server || srcProf.server || 's2',
+            ...(body?.dispatchAfter ? { runState: 'running' } : {})
+          };
+          if (copyPrimary && srcProf.primary) {
+            const pDest = { ...srcProf.primary };
+            if (spreadRad > 0 && targetPool.length >= 1 && pDest.x != null && pDest.y != null) {
+              const off = computeAntiStackOffset(idx + 1, targetPool.length + 1, Math.min(4, spreadRad), seed);
+              pDest.x = Math.max(1, pDest.x + off.dx);
+              pDest.y = Math.max(1, pDest.y + off.dy);
+            }
+            patch.primary = pDest;
+          }
+          if (copyBackup) {
+            if (srcProf.backup) {
+              const bDest = { ...srcProf.backup };
+              if (spreadRad > 0 && targetPool.length >= 1 && bDest.x != null && bDest.y != null) {
+                const off = computeAntiStackOffset(idx + 1, targetPool.length + 1, Math.min(4, spreadRad), seed);
+                bDest.x = Math.max(1, bDest.x + off.dx);
+                bDest.y = Math.max(1, bDest.y + off.dy);
+              }
+              patch.backup = bDest;
+            } else {
+              patch.backup = null;
+            }
+          }
+          if (copyGuard) {
+            patch.onLimitAction = srcProf.onLimitAction;
+            patch.driftRadius = srcProf.driftRadius;
+            patch.maxReturns = srcProf.maxReturns;
+            patch.retryDelaySec = srcProf.retryDelaySec;
+            patch.autoEnsureAutoOn = srcProf.autoEnsureAutoOn;
+            patch.minHpToReturnPct = srcProf.minHpToReturnPct;
+            patch.minGoldToDepart = srcProf.minGoldToDepart;
+            patch.priority = srcProf.priority;
+          }
+          if (copySchedule) {
+            patch.scheduleEnabled = srcProf.scheduleEnabled;
+            patch.activeHours = srcProf.activeHours;
+          }
+          if (copyGroupTag) {
+            patch.groupTag = srcProf.groupTag;
+            patch.note = srcProf.note;
+          }
+          if (copyFavorites && Array.isArray(srcProf.favorites)) {
+            patch.favorites = srcProf.favorites.map(f => ({ ...f }));
+          }
+          const clean = sanitizeCharSpotProfile(ck, patch, prev, now);
+          if (clean) {
+            monitorCharSpotsState.spots[ck] = clean;
+            const trk = getCharSpotTrack(ck);
+            if (copyPrimary || body?.dispatchAfter) {
+              resetSpotTrip(trk, now);
+              trk.activeSlot = 'primary';
+            }
+            updatedProfiles.push(clean);
+            affected++;
+          }
+        }
+      } else if (op === 'update-fields') {
+        const f = (body?.fields && typeof body.fields === 'object') ? body.fields : body;
+        const metaKeys = ['groupTag', 'priority', 'note', 'onLimitAction', 'driftRadius', 'maxReturns', 'retryDelaySec', 'autoEnsureAutoOn', 'minHpToReturnPct', 'minGoldToDepart', 'scheduleEnabled', 'activeHours'];
+        const destKeys = ['autoMode', 'patrolRadius', 'arriveRadius', 'tightPack', 'nativeAutoPreset'];
+        const hasAny = metaKeys.some(k => f[k] !== undefined) || destKeys.some(k => f[k] !== undefined);
+        if (!hasAny) return sendJson(res, 400, { ok: false, error: 'NO_FIELDS_PROVIDED' });
+        for (const c of pool) {
+          const ck = String(c.charKey || c.tabId || '').trim();
+          if (!ck) continue;
+          const prev = monitorCharSpotsState.spots[ck] || null;
+          const hasMeta = metaKeys.some(k => f[k] !== undefined);
+          if (!prev && !hasMeta) continue;
+          const patch = {
+            charName: stripRemoteCharTag(c.charName || prev?.charName || ''),
+            server: c.server || prev?.server || 's2'
+          };
+          for (const k of metaKeys) {
+            if (f[k] !== undefined) patch[k] = f[k];
+          }
+          if (prev?.primary && destKeys.some(k => f[k] !== undefined)) {
+            const nextPrimary = { ...prev.primary };
+            for (const k of destKeys) {
+              if (f[k] !== undefined) nextPrimary[k] = f[k];
+            }
+            patch.primary = nextPrimary;
+          }
+          const clean = sanitizeCharSpotProfile(ck, patch, prev, now);
+          if (clean) {
+            monitorCharSpotsState.spots[ck] = clean;
+            updatedProfiles.push(clean);
+            affected++;
+          }
+        }
       } else if (op === 'clear') {
         for (const c of pool) {
           const ck = String(c.charKey || c.tabId || '').trim();
@@ -16557,7 +17095,7 @@ function startServer(opts = {}) {
         return sendJson(res, 400, { ok: false, error: 'INVALID_BATCH_OP' });
       }
 
-      if (affected && (op === 'start-auto-hunt' || (op === 'assign-spot' && body.dispatchAfter))) {
+      if (affected && (op === 'start-auto-hunt' || ((op === 'assign-spot' || op === 'copy-from') && body.dispatchAfter))) {
         armSpotTargets(updatedProfiles.map(p => p.charKey), now);
       }
       const saved = saveMonitorCharSpots();

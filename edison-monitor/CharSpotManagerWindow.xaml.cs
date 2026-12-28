@@ -6,6 +6,9 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
 
 namespace EdisonMonitor;
 
@@ -26,6 +29,10 @@ public sealed class CharSpotMgrRow : INotifyPropertyChanged
     public CharacterTelemetry Telemetry { get; set; } = new();
     public string CharKey { get; init; } = "";
     public string CharHost { get; init; } = "";
+    public string HostTag { get; init; } = "本機";
+    public string GroupTag { get; init; } = "";
+    public bool IsAssigned { get; init; }
+    public bool IsIssue => Telemetry.CharSpot?.Stage is "blocked" or "dead" or "drifted" or "recovering" or "paused" or "waiting-gold" or "waiting-hp";
     public string CurrentLoc => (string.IsNullOrWhiteSpace(Telemetry.MapName) ? $"圖{Telemetry.MapId?.ToString() ?? "?"}" : Telemetry.MapName)
         + (Telemetry.X.HasValue && Telemetry.Y.HasValue ? $" ({Telemetry.X},{Telemetry.Y})" : "");
     public string PrimarySummary { get; init; } = "";
@@ -55,6 +62,13 @@ public sealed class CharSpotMgrRow : INotifyPropertyChanged
 
 public partial class CharSpotManagerWindow : Window
 {
+    private sealed class CopySrcItem
+    {
+        public string CharKey { get; init; } = "";
+        public string Display { get; init; } = "";
+        public override string ToString() => Display;
+    }
+
     private MonitorCharSpotsState _state;
     private readonly Func<List<CharacterTelemetry>> _getChars;
     private readonly List<SpotCatalogChoice> _catalog;
@@ -64,6 +78,11 @@ public partial class CharSpotManagerWindow : Window
     private readonly Func<Dictionary<string, object?>, Task<MonitorCharSpotsState?>> _onPlanAsync;
     private readonly Func<string, Task<MonitorCharSpotsState?>> _onImportJsonAsync;
     private readonly Func<CharacterTelemetry, Task<MonitorCharSpotsState?>> _onEditCharAsync;
+    private readonly HashSet<string> _mainInitialKeys;
+    private readonly List<string> _nativePresets;
+    private List<CharSpotMgrRow> _allRows = new();
+    private string _lastAnchorKey = "";
+    private bool _hydratingFilters;
 
     public CharSpotManagerWindow(
         MonitorCharSpotsState state,
@@ -74,7 +93,9 @@ public partial class CharSpotManagerWindow : Window
         Func<Dictionary<string, object?>, Task<MonitorCharSpotsState?>> onDispatchAsync,
         Func<Dictionary<string, object?>, Task<MonitorCharSpotsState?>> onPlanAsync,
         Func<string, Task<MonitorCharSpotsState?>> onImportJsonAsync,
-        Func<CharacterTelemetry, Task<MonitorCharSpotsState?>> onEditCharAsync)
+        Func<CharacterTelemetry, Task<MonitorCharSpotsState?>> onEditCharAsync,
+        IEnumerable<string>? initialCheckedKeys = null,
+        List<string>? nativePresets = null)
     {
         InitializeComponent();
         _state = state;
@@ -86,13 +107,49 @@ public partial class CharSpotManagerWindow : Window
         _onPlanAsync = onPlanAsync;
         _onImportJsonAsync = onImportJsonAsync;
         _onEditCharAsync = onEditCharAsync;
+        _mainInitialKeys = initialCheckedKeys != null
+            ? new HashSet<string>(initialCheckedKeys.Where(k => !string.IsNullOrWhiteSpace(k)), StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _nativePresets = nativePresets ?? new List<string>();
 
+        PopulateBatchSpotCombo("");
+        PopulateBatchPresets();
+        ImportMainSelBtn.Visibility = _mainInitialKeys.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ImportMainSelBtn.Content = $"📌 帶入主頁勾選 ({_mainInitialKeys.Count})";
+
+        HydrateState(state, true, useMainInitialSelection: _mainInitialKeys.Count > 0);
+    }
+
+    private void PopulateBatchSpotCombo(string filter)
+    {
+        var q = (filter ?? "").Trim();
         var items = new List<object> { "— 選擇批次指派目的地 —" };
-        items.AddRange(_catalog);
+        foreach (var it in _catalog)
+        {
+            if (!string.IsNullOrEmpty(q) && !it.Label.Contains(q, StringComparison.OrdinalIgnoreCase) && !(it.Dest.MapId?.ToString() ?? "").Contains(q))
+                continue;
+            items.Add(it);
+        }
         BatchSpotCombo.ItemsSource = items;
-        BatchSpotCombo.SelectedIndex = 0;
+        BatchSpotCombo.SelectedIndex = items.Count > 1 && !string.IsNullOrEmpty(q) ? 1 : 0;
+    }
 
-        HydrateState(state, true);
+    private void BatchSpotSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (BatchSpotCombo != null) PopulateBatchSpotCombo(BatchSpotSearchBox.Text);
+    }
+
+    private void PopulateBatchPresets()
+    {
+        var items = new List<ComboBoxItem>
+        {
+            new() { Content = "預設:不變", Tag = "__unchanged__" },
+            new() { Content = "（清除預設）", Tag = "" }
+        };
+        foreach (var n in _nativePresets.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct())
+            items.Add(new ComboBoxItem { Content = n, Tag = n });
+        BatchPresetCombo.ItemsSource = items;
+        BatchPresetCombo.SelectedIndex = 0;
     }
 
     public void ShowControlResult(string text) => FooterStatusText.Text = text;
@@ -105,7 +162,7 @@ public partial class CharSpotManagerWindow : Window
         var current = new Dictionary<string, CharacterTelemetry>(StringComparer.Ordinal);
         foreach (var ch in _getChars())
             current[string.IsNullOrWhiteSpace(ch.CharKey) ? ch.TabId : ch.CharKey] = ch;
-        foreach (var row in GetFleetRows()) row.UpdateTelemetry(current.GetValueOrDefault(row.CharKey));
+        foreach (var row in _allRows) row.UpdateTelemetry(current.GetValueOrDefault(row.CharKey));
     }
 
     private void UpdateSummary(MonitorCharSpotsState st)
@@ -114,7 +171,7 @@ public partial class CharSpotManagerWindow : Window
         SummaryText.Text = $"已設 {sum.AssignedCount}/{sum.TotalOnline} · 掛機 {sum.HuntingCount} · 移動 {sum.MovingCount} · 修復 {sum.RecoveringCount} · 受阻 {sum.BlockedCount} · 暫停 {sum.PausedCount} · 停止 {sum.StoppedCount}";
     }
 
-    public void HydrateState(MonitorCharSpotsState st, bool hydrateCfg)
+    public void HydrateState(MonitorCharSpotsState st, bool hydrateCfg, bool useMainInitialSelection = false)
     {
         _state = st;
         UpdateSummary(st);
@@ -166,9 +223,12 @@ public partial class CharSpotManagerWindow : Window
             }
         }
 
-        var prevChecked = (FleetGrid.ItemsSource as IEnumerable<CharSpotMgrRow>)?.Where(r => r.IsSelected).Select(r => r.CharKey).ToHashSet(StringComparer.OrdinalIgnoreCase) ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var prevChecked = useMainInitialSelection
+            ? new HashSet<string>(_mainInitialKeys, StringComparer.OrdinalIgnoreCase)
+            : _allRows.Where(r => r.IsSelected).Select(r => r.CharKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var chars = _getChars();
         var rows = new List<CharSpotMgrRow>();
+        var copySources = new List<object> { "— 選擇來源角色 —" };
         foreach (var c in chars)
         {
             var ck = string.IsNullOrWhiteSpace(c.CharKey) ? c.TabId : c.CharKey;
@@ -177,33 +237,108 @@ public partial class CharSpotManagerWindow : Window
             CharSpotProfile? prof = null;
             st.Spots?.TryGetValue(ck, out prof);
             var assigned = (cs != null && cs.Assigned) || (prof?.Primary != null);
+            var gTag = (cs?.GroupTag ?? prof?.GroupTag ?? "").Trim();
             var pLbl = cs != null && cs.Assigned
                 ? $"{cs.PrimaryLabel} [{cs.AutoMode}{(string.IsNullOrWhiteSpace(cs.NativeAutoPreset) ? "" : "/" + cs.NativeAutoPreset)}]"
                 : (prof?.Primary != null ? $"{prof.Primary.SpotName} [{prof.Primary.AutoMode}]" : "尚未設定");
             var bLbl = cs != null && cs.BackupEnabled
                 ? $"{cs.BackupLabel} ({(cs.OnLimitAction == "fallback" ? "自動切" : "手動")})"
                 : (prof?.Backup?.Enabled == true ? prof.Backup.SpotName : "—");
-            rows.Add(new CharSpotMgrRow
+            var row = new CharSpotMgrRow
             {
                 IsSelected = prevChecked.Contains(ck),
                 Telemetry = c,
                 CharKey = ck,
                 CharHost = $"{Fmt.CleanCharName(c.CharName)} ({host})",
+                HostTag = host,
+                GroupTag = gTag,
+                IsAssigned = assigned,
                 PrimarySummary = pLbl,
                 BackupSummary = bLbl,
-                MetaTag = assigned ? $"P{cs?.Priority ?? prof?.Priority ?? 5}{(string.IsNullOrWhiteSpace(cs?.GroupTag ?? prof?.GroupTag) ? "" : " · #" + (cs?.GroupTag ?? prof?.GroupTag))}" : "—",
+                MetaTag = assigned ? $"P{cs?.Priority ?? prof?.Priority ?? 5}{(string.IsNullOrWhiteSpace(gTag) ? "" : " · #" + gTag)}" : (string.IsNullOrWhiteSpace(gTag) ? "—" : "#" + gTag),
                 GoVis = assigned ? Visibility.Visible : Visibility.Collapsed
-            });
+            };
+            row.PropertyChanged += (_, ev) => { if (ev.PropertyName == nameof(CharSpotMgrRow.IsSelected)) SyncFleetHeaderCheck(); };
+            rows.Add(row);
+            if (assigned)
+                copySources.Add(new CopySrcItem { CharKey = ck, Display = $"{Fmt.CleanCharName(c.CharName)} · {pLbl}" });
         }
-        FleetGrid.ItemsSource = rows;
+        _allRows = rows;
+
+        var prevSrcKey = (CopySrcCharCombo.SelectedItem as CopySrcItem)?.CharKey;
+        CopySrcCharCombo.ItemsSource = copySources;
+        var srcIdx = string.IsNullOrEmpty(prevSrcKey) ? 0 : copySources.FindIndex(x => x is CopySrcItem ci && string.Equals(ci.CharKey, prevSrcKey, StringComparison.OrdinalIgnoreCase));
+        CopySrcCharCombo.SelectedIndex = srcIdx >= 0 ? srcIdx : 0;
+
+        RebuildFilterDropdowns();
+        ApplyFleetFilter();
+    }
+
+    private void RebuildFilterDropdowns()
+    {
+        _hydratingFilters = true;
+        try
+        {
+            var curHost = (FleetHostFilterCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
+            FleetHostFilterCombo.Items.Clear();
+            FleetHostFilterCombo.Items.Add(new ComboBoxItem { Content = "主機:全部", Tag = "all" });
+            foreach (var h in _allRows.Select(r => r.HostTag).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x))
+                FleetHostFilterCombo.Items.Add(new ComboBoxItem { Content = h, Tag = h });
+            var hi = 0;
+            for (int i = 0; i < FleetHostFilterCombo.Items.Count; i++)
+                if (FleetHostFilterCombo.Items[i] is ComboBoxItem cbi && string.Equals(cbi.Tag?.ToString(), curHost, StringComparison.OrdinalIgnoreCase)) { hi = i; break; }
+            FleetHostFilterCombo.SelectedIndex = hi;
+
+            var curGrp = (FleetGroupFilterCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
+            FleetGroupFilterCombo.Items.Clear();
+            FleetGroupFilterCombo.Items.Add(new ComboBoxItem { Content = "分組:全部", Tag = "all" });
+            foreach (var g in _allRows.Select(r => r.GroupTag).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x))
+                FleetGroupFilterCombo.Items.Add(new ComboBoxItem { Content = $"#{g}", Tag = g });
+            var gi = 0;
+            for (int i = 0; i < FleetGroupFilterCombo.Items.Count; i++)
+                if (FleetGroupFilterCombo.Items[i] is ComboBoxItem cbi && string.Equals(cbi.Tag?.ToString(), curGrp, StringComparison.OrdinalIgnoreCase)) { gi = i; break; }
+            FleetGroupFilterCombo.SelectedIndex = gi;
+        }
+        finally { _hydratingFilters = false; }
+    }
+
+    private void ApplyFleetFilter()
+    {
+        var q = (FleetSearchBox?.Text ?? "").Trim();
+        var hostTag = (FleetHostFilterCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
+        var grpTag = (FleetGroupFilterCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
+        var stTag = (FleetStatusFilterCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
+        var filtered = _allRows.Where(r =>
+        {
+            if (hostTag != "all" && !string.Equals(r.HostTag, hostTag, StringComparison.OrdinalIgnoreCase)) return false;
+            if (grpTag != "all" && !string.Equals(r.GroupTag, grpTag, StringComparison.OrdinalIgnoreCase)) return false;
+            if (stTag == "assigned" && !r.IsAssigned) return false;
+            if (stTag == "unassigned" && r.IsAssigned) return false;
+            if (stTag == "issue" && !r.IsIssue) return false;
+            if (!string.IsNullOrEmpty(q))
+            {
+                var hay = $"{r.CharHost} {r.CurrentLoc} {r.PrimarySummary} {r.BackupSummary} {r.MetaTag} {r.StatusLabel}";
+                if (!hay.Contains(q, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            return true;
+        }).ToList();
+        FleetGrid.ItemsSource = filtered;
         SyncFleetHeaderCheck();
     }
 
+    private void FleetFilter_Changed(object sender, EventArgs e)
+    {
+        if (!_hydratingFilters && IsLoaded) ApplyFleetFilter();
+    }
+
     private List<CharSpotMgrRow> GetFleetRows() => (FleetGrid.ItemsSource as IEnumerable<CharSpotMgrRow>)?.ToList() ?? new List<CharSpotMgrRow>();
-    private string[] GetCheckedRowKeys() => GetFleetRows().Where(r => r.IsSelected && !string.IsNullOrWhiteSpace(r.CharKey)).Select(r => r.CharKey).ToArray();
+    private string[] GetCheckedRowKeys() => _allRows.Where(r => r.IsSelected && !string.IsNullOrWhiteSpace(r.CharKey)).Select(r => r.CharKey).ToArray();
 
     private void SyncFleetHeaderCheck()
     {
+        var totalChecked = _allRows.Count(r => r.IsSelected);
+        if (FleetSelCountText != null)
+            FleetSelCountText.Text = totalChecked > 0 ? $"🎯 已勾選 {totalChecked} / {_allRows.Count} 隻" : $"未勾選（操作沿用主頁範圍）";
         if (FleetHeaderCheckAll == null) return;
         var rows = GetFleetRows();
         if (rows.Count == 0) FleetHeaderCheckAll.IsChecked = false;
@@ -216,21 +351,183 @@ public partial class CharSpotManagerWindow : Window
     {
         var want = FleetHeaderCheckAll?.IsChecked == true;
         foreach (var r in GetFleetRows()) r.IsSelected = want;
-        FooterStatusText.Text = want ? $"☑ 已全選 {GetFleetRows().Count} 位角色" : "☐ 已取消全部勾選";
+        SyncFleetHeaderCheck();
+        FooterStatusText.Text = want ? $"☑ 已全選目前顯示的 {GetFleetRows().Count} 位角色" : "☐ 已取消目前顯示角色的勾選";
     }
 
     private void SelectAllRows_Click(object sender, RoutedEventArgs e)
     {
         foreach (var r in GetFleetRows()) r.IsSelected = true;
         SyncFleetHeaderCheck();
-        FooterStatusText.Text = $"☑ 已全選 {GetFleetRows().Count} 位角色";
+        FooterStatusText.Text = $"☑ 已全選目前顯示的 {GetFleetRows().Count} 位角色（總計已勾選 {GetCheckedRowKeys().Length} 隻）";
+    }
+
+    private void InvertRows_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var r in GetFleetRows()) r.IsSelected = !r.IsSelected;
+        SyncFleetHeaderCheck();
+        FooterStatusText.Text = $"🔄 已反選目前顯示角色（總計已勾選 {GetCheckedRowKeys().Length} 隻）";
     }
 
     private void ClearRows_Click(object sender, RoutedEventArgs e)
     {
-        foreach (var r in GetFleetRows()) r.IsSelected = false;
+        foreach (var r in _allRows) r.IsSelected = false;
         SyncFleetHeaderCheck();
         FooterStatusText.Text = "☐ 已取消全部勾選";
+    }
+
+    private void ImportMainSel_Click(object sender, RoutedEventArgs e)
+    {
+        int cnt = 0;
+        foreach (var r in _allRows)
+        {
+            var hit = _mainInitialKeys.Contains(r.CharKey);
+            r.IsSelected = hit;
+            if (hit) cnt++;
+        }
+        SyncFleetHeaderCheck();
+        FooterStatusText.Text = $"📌 已帶入主頁勾選名單（命中 {cnt} 位角色）";
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? d) where T : DependencyObject
+    {
+        while (d != null)
+        {
+            if (d is T match) return match;
+            d = (d is Visual || d is System.Windows.Media.Media3D.Visual3D) ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+        }
+        return null;
+    }
+
+    private void FleetGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var src = e.OriginalSource as DependencyObject;
+        if (FindAncestor<ButtonBase>(src) != null && FindAncestor<CheckBox>(src) == null) return;
+        var rowEl = FindAncestor<DataGridRow>(src);
+        if (rowEl?.Item is not CharSpotMgrRow row) return;
+        var mods = Keyboard.Modifiers;
+        var isChk = FindAncestor<CheckBox>(src) != null;
+        if (mods == ModifierKeys.Shift && !string.IsNullOrEmpty(_lastAnchorKey))
+        {
+            var vis = GetFleetRows();
+            var i1 = vis.FindIndex(x => string.Equals(x.CharKey, _lastAnchorKey, StringComparison.OrdinalIgnoreCase));
+            var i2 = vis.FindIndex(x => string.Equals(x.CharKey, row.CharKey, StringComparison.OrdinalIgnoreCase));
+            if (i1 >= 0 && i2 >= 0)
+            {
+                e.Handled = true;
+                var want = !row.IsSelected || isChk;
+                for (int i = Math.Min(i1, i2); i <= Math.Max(i1, i2); i++) vis[i].IsSelected = want;
+                _lastAnchorKey = row.CharKey;
+                SyncFleetHeaderCheck();
+                return;
+            }
+        }
+        if (!isChk && mods == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            row.IsSelected = !row.IsSelected;
+            _lastAnchorKey = row.CharKey;
+            SyncFleetHeaderCheck();
+            return;
+        }
+        if (isChk) _lastAnchorKey = row.CharKey;
+    }
+
+    private void FleetGrid_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Space && FleetGrid.SelectedItem is CharSpotMgrRow r)
+        {
+            e.Handled = true;
+            r.IsSelected = !r.IsSelected;
+            _lastAnchorKey = r.CharKey;
+            SyncFleetHeaderCheck();
+        }
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Close();
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F)
+        {
+            e.Handled = true;
+            FleetSearchBox.Focus();
+            FleetSearchBox.SelectAll();
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.A && Keyboard.FocusedElement is not TextBoxBase)
+        {
+            e.Handled = true;
+            SelectAllRows_Click(sender, new RoutedEventArgs());
+        }
+    }
+
+    private async void BatchUpdateFields_Click(object sender, RoutedEventArgs e)
+    {
+        var fields = new Dictionary<string, object?>();
+        var grpTxt = (BatchGroupBox.Text ?? "").Trim();
+        if (!string.IsNullOrEmpty(grpTxt))
+            fields["groupTag"] = grpTxt == "-" ? "" : grpTxt;
+        var presetTag = (BatchPresetCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "__unchanged__";
+        if (presetTag != "__unchanged__")
+            fields["nativeAutoPreset"] = presetTag;
+        var onLimTag = (BatchOnLimitCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+        if (!string.IsNullOrEmpty(onLimTag))
+            fields["onLimitAction"] = onLimTag;
+        var schedTag = (BatchSchedCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+        if (schedTag == "on") fields["scheduleEnabled"] = true;
+        else if (schedTag == "off") fields["scheduleEnabled"] = false;
+        var hoursTxt = (BatchSchedHoursBox.Text ?? "").Trim();
+        if (!string.IsNullOrEmpty(hoursTxt))
+            fields["activeHours"] = hoursTxt;
+
+        if (fields.Count == 0)
+        {
+            FooterStatusText.Text = "⚠ 請先填寫或選擇至少一個要批量套用的欄位（分組／AUTO預設／上限動作／排程）";
+            return;
+        }
+        var req = new Dictionary<string, object?> { ["op"] = "update-fields", ["fields"] = fields };
+        var keys = GetCheckedRowKeys();
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null)
+        {
+            HydrateState(ns, false);
+            FooterStatusText.Text = $"🛠 已批量套用 {fields.Count} 項欄位（保留各角色原地圖與座標）";
+        }
+    }
+
+    private async void BatchCopyFrom_Click(object sender, RoutedEventArgs e)
+    {
+        if (CopySrcCharCombo.SelectedItem is not CopySrcItem src)
+        {
+            FooterStatusText.Text = "⚠ 請先選擇一位已設點的角色作為複製範本來源";
+            return;
+        }
+        var spread = int.TryParse((BatchSpreadCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
+        var req = new Dictionary<string, object?>
+        {
+            ["op"] = "copy-from",
+            ["sourceCharKey"] = src.CharKey,
+            ["copyPrimary"] = true,
+            ["copyBackup"] = true,
+            ["copyGuard"] = true,
+            ["copySchedule"] = true,
+            ["copyGroupTag"] = true,
+            ["autoSpreadRadius"] = spread
+        };
+        var keys = GetCheckedRowKeys();
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null)
+        {
+            HydrateState(ns, false);
+            FooterStatusText.Text = $"📋 已將來源角色練功點設定複製至目標角色（散點半徑 {spread} 格）";
+        }
     }
 
     private async void SaveCfg_Click(object sender, RoutedEventArgs e)

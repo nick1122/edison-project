@@ -1611,6 +1611,11 @@ public sealed class CharacterTelemetry
     [JsonPropertyName("edisonAutoOn")] public bool EdisonAutoOn { get; set; }
     [JsonPropertyName("gameAutoOn")] public bool GameAutoOn { get; set; }
     [JsonPropertyName("autoMode")] public string AutoMode { get; set; } = "off";
+    [JsonPropertyName("manualTakeover")] public bool ManualTakeover { get; set; }
+    [JsonPropertyName("manualTakeoverReason")] public string ManualTakeoverReason { get; set; } = "";
+    [JsonPropertyName("manualTakeoverAt")] public long ManualTakeoverAt { get; set; }
+    [JsonPropertyName("marketRunActive")] public bool MarketRunActive { get; set; }
+    [JsonPropertyName("newbieAutoActive")] public bool NewbieAutoActive { get; set; }
     [JsonPropertyName("autoHuntMode")] public string AutoHuntMode { get; set; } = "";
     [JsonPropertyName("autoMessage")] public string AutoMessage { get; set; } = "";
     [JsonPropertyName("autoStopReason")] public string AutoStopReason { get; set; } = "";
@@ -1804,6 +1809,15 @@ public static class Fmt
             if (end > 0 && end + 1 < s.Length) s = s[(end + 1)..].Trim();
         }
         return s;
+    }
+
+    public static string ElapsedSinceMs(long sinceUnixMs)
+    {
+        if (sinceUnixMs <= 0) return "";
+        var sec = Math.Max(0, (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - sinceUnixMs) / 1000);
+        if (sec >= 3600) return $"{sec / 3600}h{(sec % 3600) / 60}m";
+        if (sec >= 60) return $"{sec / 60}m{sec % 60:00}s";
+        return sec > 0 ? $"{sec}s" : "";
     }
 
     public static string Compact(long val, bool signed = false)
@@ -2273,6 +2287,14 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         else if (!t.Online) { StateBadge = t.BasicOnly ? "待分頁回報" : "🔌 分頁離線"; StateBrush = CMuted; RowBackground = BgStale; }
         else if (!t.InWorld) { StateBadge = t.BasicOnly ? "待角色回報" : "尚未進圖"; StateBrush = CMuted; RowBackground = BgNormal; }
         else if (t.IsEffectivelyDead) { StateBadge = "💀 角色死亡"; StateBrush = CRed; RowBackground = BgAlert; }
+        else if (t.ManualTakeover)
+        {
+            var mtDur = Fmt.ElapsedSinceMs(t.ManualTakeoverAt);
+            var mtTail = string.IsNullOrWhiteSpace(t.ManualTakeoverReason) ? "" : $"·{t.ManualTakeoverReason}";
+            StateBadge = string.IsNullOrEmpty(mtDur) ? $"🖐 手動接管{mtTail}" : $"🖐 接管 {mtDur}{mtTail}";
+            StateBrush = CGold;
+            RowBackground = BgNormal;
+        }
         else if (t.SustainedStage == "resting") { StateBadge = $"💤 偏離休息 ({t.SustainedReturnCount}/{Math.Max(1, t.SustainedMaxReturns)})"; StateBrush = CRed; RowBackground = BgAlert; }
         else if (t.SustainedStage == "waiting-return" || t.SustainedStage == "returning") { StateBadge = $"{(t.SustainedStage == "returning" ? "🔄 回點中" : "⏳ 待回點")} ({t.SustainedReturnCount}/{Math.Max(1, t.SustainedMaxReturns)})"; StateBrush = COrange; RowBackground = BgNormal; }
         else if (t.HitReturnStage == "stopped-limit") { StateBadge = $"🛑 打飛停掛 ({t.HitReturnCount}/>{Math.Max(1, t.HitReturnMax)})"; StateBrush = CRed; RowBackground = BgAlert; }
