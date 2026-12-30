@@ -240,12 +240,16 @@ test('respects safety guards (off, safe zone, no-tp map, enemy on brief cooldown
   assert.match(errOut.msg, /MP 不足/);
 });
 
-test('PK random whitelist pre-populates all 23 names, migrates v0/v1/v2 profiles, supports batch add/remove/clear, and filters in pkRandomLockScan', () => {
+test('PK random whitelist pre-populates all 38 names, migrates v0/v1/v2/v3/v4 profiles, supports batch add/remove/clear, and filters in pkRandomLockScan', () => {
   const EXPECTED_V1 = ['三小', '林老酥', '林老娘', '林妹妹', '林一', '林二', '林三', '小甜青青', '甜甜青青', '甜兒青青'];
   const EXPECTED_V2 = ['可愛的女生', '我不是男生不要打我', '我是女生不要打我', 'aaaaaa', '勃大莖深', '名字', '王老先生有塊地', '大杯冰奶茶', '大杯冰紅茶', '大杯冰卡布', '菊島之星'];
   const EXPECTED_V3 = ['魯拉克斯部落', '早安唷'];
-  const EXPECTED_ALL = [...EXPECTED_V1, ...EXPECTED_V2, ...EXPECTED_V3];
+  const EXPECTED_V4 = ['BBB', 'CCC', 'DDD', 'kissmyass', 'kissmydick', 'suckmydick', '包皮', '包魚', '安估安估', '懶登空賽包', '篤嘛買', '鮭頭'];
+  const EXPECTED_V5 = ['是咘咘唷', '東區小騷妹', '超可愛的辣'];
+  const EXPECTED_ALL = [...EXPECTED_V1, ...EXPECTED_V2, ...EXPECTED_V3, ...EXPECTED_V4, ...EXPECTED_V5];
   assert.match(SRC, /const PK_RANDOM_WL_V3_ADD=\['魯拉克斯部落','早安唷'\]/);
+  assert.match(SRC, /const PK_RANDOM_WL_V4_ADD=\['BBB','CCC','DDD','kissmyass','kissmydick','suckmydick','包皮','包魚','安估安估','懶登空賽包','篤嘛買','鮭頭'\]/);
+  assert.match(SRC, /const PK_RANDOM_WL_V5_ADD=\['是咘咘唷','東區小騷妹','超可愛的辣'\]/);
   assert.match(SRC, /id="l1-pkf-tab-white"/);
   assert.match(SRC, /id="l1-pkf-pane-white"/);
   assert.match(SRC, /id="l1-pk-rand-wl-box"/);
@@ -271,7 +275,7 @@ test('PK random whitelist pre-populates all 23 names, migrates v0/v1/v2 profiles
     pkRandomLockSyncUI: () => syncCount++,
     pkFinishRandomEngagement: (reason, putOnCd) => finishCalls.push({ reason, putOnCd }),
     pk: { enabled: true, fromRandom: true, targetId: 888, targetName: '測試路人', targetRawName: '測試路人' },
-    __r0: { L1_MOD: { pkRandomWhitelist: [...EXPECTED_ALL], pkRandomWhitelistVer: 3 } },
+    __r0: { L1_MOD: { pkRandomWhitelist: [...EXPECTED_ALL], pkRandomWhitelistVer: 5 } },
   };
   ctx.globalThis = ctx;
   vm.runInNewContext(
@@ -283,26 +287,36 @@ test('PK random whitelist pre-populates all 23 names, migrates v0/v1/v2 profiles
     ctx
   );
 
-  // Legacy profile (no ver) gets all 23 defaults merged with any existing custom entries
+  // Legacy profile (no ver) gets all 38 defaults merged with any existing custom entries
   const migrated = ctx.__sanitize({ pkRandomWhitelist: ['自訂友軍'] });
-  assert.equal(migrated.pkRandomWhitelistVer, 3);
+  assert.equal(migrated.pkRandomWhitelistVer, 5);
   assert.deepEqual([...migrated.pkRandomWhitelist], [...EXPECTED_ALL, '自訂友軍']);
 
-  // v1 profile automatically merges v2 + v3 names
+  // v1 profile automatically merges v2 + v3 + v4 + v5 names
   const migratedV1 = ctx.__sanitize({ pkRandomWhitelistVer: 1, pkRandomWhitelist: ['三小', '林一'] });
-  assert.equal(migratedV1.pkRandomWhitelistVer, 3);
-  assert.deepEqual([...migratedV1.pkRandomWhitelist], ['三小', '林一', ...EXPECTED_V2, ...EXPECTED_V3]);
+  assert.equal(migratedV1.pkRandomWhitelistVer, 5);
+  assert.deepEqual([...migratedV1.pkRandomWhitelist], ['三小', '林一', ...EXPECTED_V2, ...EXPECTED_V3, ...EXPECTED_V4, ...EXPECTED_V5]);
 
-  // v2 profile automatically merges v3 names while preserving existing list
+  // v2 profile automatically merges v3 + v4 + v5 names while preserving existing list
   const migratedV2 = ctx.__sanitize({ pkRandomWhitelistVer: 2, pkRandomWhitelist: ['三小', '菊島之星'] });
-  assert.equal(migratedV2.pkRandomWhitelistVer, 3);
-  assert.deepEqual([...migratedV2.pkRandomWhitelist], ['三小', '菊島之星', ...EXPECTED_V3]);
+  assert.equal(migratedV2.pkRandomWhitelistVer, 5);
+  assert.deepEqual([...migratedV2.pkRandomWhitelist], ['三小', '菊島之星', ...EXPECTED_V3, ...EXPECTED_V4, ...EXPECTED_V5]);
 
-  // Already-migrated profile (ver=3) preserves user edits/removals
-  const edited = ctx.__sanitize({ pkRandomWhitelistVer: 3, pkRandomWhitelist: ['三小', '林一'] });
+  // v3 profile automatically merges v4 + v5 names while preserving existing list
+  const migratedV3 = ctx.__sanitize({ pkRandomWhitelistVer: 3, pkRandomWhitelist: ['三小', '早安唷'] });
+  assert.equal(migratedV3.pkRandomWhitelistVer, 5);
+  assert.deepEqual([...migratedV3.pkRandomWhitelist], ['三小', '早安唷', ...EXPECTED_V4, ...EXPECTED_V5]);
+
+  // v4 profile automatically merges v5 names while preserving existing list
+  const migratedV4 = ctx.__sanitize({ pkRandomWhitelistVer: 4, pkRandomWhitelist: ['三小', '鮭頭'] });
+  assert.equal(migratedV4.pkRandomWhitelistVer, 5);
+  assert.deepEqual([...migratedV4.pkRandomWhitelist], ['三小', '鮭頭', ...EXPECTED_V5]);
+
+  // Already-migrated profile (ver=5) preserves user edits/removals
+  const edited = ctx.__sanitize({ pkRandomWhitelistVer: 5, pkRandomWhitelist: ['三小', '林一'] });
   assert.deepEqual([...edited.pkRandomWhitelist], ['三小', '林一']);
 
-  // All 23 default names are whitelisted
+  // All 38 default names are whitelisted
   for (const nm of EXPECTED_ALL) {
     assert.equal(ctx.__out.pkRandomIsWhitelisted(nm), true, 'expected whitelisted: ' + nm);
   }
@@ -608,4 +622,67 @@ test('core PK pathfinding guards safe zones in blockers, uses smartAstar fallbac
   assert.match(SRC, /const negTtl=cached\.dynamicBlock\?900:3500;/);
   assert.match(SRC, /const smartChaseFn=__r0\.__L1_navCtl\?\.smartAstar;/);
   assert.match(SRC, /const randOsc=pk\.fromRandom&&__r0\.__L1_navCtl\?\.isOscillating\?\.\(\);/);
+});
+
+test('AUTO range PK whitelist links with PK quick-lock whitelist (autoPkIsWhitelisted + live abort + UI sync)', () => {
+  // Source wiring checks
+  assert.match(SRC, /autoPkIsWhitelisted\(p\.name\)\|\|autoPkIsWhitelisted\(p\.rawName\)/);
+  assert.match(SRC, /pk\.enabled&&pk\.fromAuto&&!pk\.fromBlacklist&&pk\.targetId&&\(pkRandomIsWhitelisted\(pk\.targetName\)\|\|pkRandomIsWhitelisted\(pk\.targetRawName\)\)/);
+  assert.match(SRC, /__r0\.__L1_renderAutoPkWhitelist=renderAutoPkWhitelist;/);
+  assert.match(SRC, /已連動 PK 快鎖白名單/);
+
+  // Behavioral test of autoPkIsWhitelisted & autoPkAddWhitelist + pkRandomWhitelistAdd stopping active AUTO PK
+  const autoWlCode = sliceBetween(SRC, 'function autoPkIsWhitelisted(', 'function autoPkRemoveWhitelist(');
+  const randWlCode = sliceBetween(SRC, 'function pkRandomIsWhitelisted(', 'function pkRandomWhitelistRenderPanel(');
+
+  const finishAutoCalls = [];
+  const finishRandCalls = [];
+  const ctx = {
+    Set,
+    Array,
+    String,
+    Boolean,
+    AUTO_PK_WL_LIMIT: 100,
+    PK_RANDOM_WL_LIMIT: 100,
+    autoPkWhitelistKeys: new Set(['自訂友軍']),
+    pkRandomWhitelistKeys: new Set(['三小', '菊島之星']),
+    cleanMobName: (v) => String(v ?? '').trim(),
+    mobNameKey: (v) => String(v ?? '').normalize('NFKC').trim().toLocaleLowerCase(),
+    saveSettings: () => {},
+    pkRandomLockSyncUI: () => {},
+    pkFinishRandomEngagement: (reason, cd) => finishRandCalls.push({ reason, cd }),
+    pkFinishAutoEngagement: (reason, cd) => finishAutoCalls.push({ reason, cd }),
+    pk: { enabled: true, fromAuto: true, fromRandom: false, fromBlacklist: false, targetId: 777, targetName: '新加入友軍', targetRawName: '新加入友軍' },
+    __r0: { L1_MOD: { autoPkWhitelist: ['自訂友軍'], pkRandomWhitelist: ['三小', '菊島之星'], pkRandomWhitelistVer: 3 } },
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(
+    autoWlCode +
+      '\n' +
+      randWlCode +
+      '\nglobalThis.__out = { autoPkIsWhitelisted, autoPkAddWhitelist, pkRandomWhitelistAdd, pkRandomWhitelistRemove };',
+    ctx
+  );
+
+  // 1) Own AUTO whitelist and linked PK quick-lock whitelist are BOTH protected
+  assert.equal(ctx.__out.autoPkIsWhitelisted('自訂友軍'), true);
+  assert.equal(ctx.__out.autoPkIsWhitelisted('三小'), true);
+  assert.equal(ctx.__out.autoPkIsWhitelisted('菊島之星'), true);
+  assert.equal(ctx.__out.autoPkIsWhitelisted('陌生敵人'), false);
+
+  // 2) Adding a name already in PK quick-lock whitelist avoids duplicating into autoPkWhitelist
+  const dupRes = ctx.__out.autoPkAddWhitelist('三小');
+  assert.equal(dupRes.ok, false);
+  assert.match(dupRes.message, /PK 快鎖白名單/);
+
+  // 3) Adding the active AUTO PK target to PK quick-lock whitelist immediately stops AUTO PK on them
+  const addRes = ctx.__out.pkRandomWhitelistAdd('新加入友軍');
+  assert.equal(addRes.ok, true);
+  assert.equal(ctx.__out.autoPkIsWhitelisted('新加入友軍'), true);
+  assert.equal(finishAutoCalls.length, 1);
+  assert.match(finishAutoCalls[0].reason, /PK 快鎖白名單/);
+
+  // 4) Removing from PK quick-lock whitelist immediately unprotects in AUTO PK as well
+  assert.equal(ctx.__out.pkRandomWhitelistRemove('新加入友軍'), true);
+  assert.equal(ctx.__out.autoPkIsWhitelisted('新加入友軍'), false);
 });

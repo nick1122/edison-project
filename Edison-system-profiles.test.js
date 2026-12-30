@@ -58,7 +58,7 @@ function setup() {
     loginResetDomTouch:noop, loginFillGameForm:noop, saveLoginSecret:a=>effects.push('save:'+a),
     readGmSecretMap:()=>({bob:'new-secret'}), readGmProfileSecretMap:()=>({A:{a:'alice',p:'old-secret'}}),
     readSessionSecretStore:()=>({map:{},profMap:{},def:'unbound-secret'}), GM_getValue:()=>'unbound-secret',
-    PK_RANDOM_WL_DEFAULTS:[], PK_RANDOM_WL_V2_ADD:[], PK_RANDOM_WL_V3_ADD:[]
+    PK_RANDOM_WL_DEFAULTS:[], PK_RANDOM_WL_V2_ADD:[], PK_RANDOM_WL_V3_ADD:[], PK_RANDOM_WL_V4_ADD:[], PK_RANDOM_WL_V5_ADD:[]
   };
   for (const name of ['AutoSpellRules','PkBlacklist','PkRandomWhitelist','PkSpellRules','PkBuffRules','PkEquipSet','AutoPkWhitelist',
     'AutoWaypoints','Blacklist','BlacklistAction','BlacklistRules','TownTypeNames','MarketItemFloors',

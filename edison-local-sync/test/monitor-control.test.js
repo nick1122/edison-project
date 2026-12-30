@@ -345,3 +345,63 @@ test('move-all stall classifier never flags active walking, stagger start, map l
   assert.equal(stuck.stalled, true);
   assert.match(stuck.category, /⚠ 移動停滯 30s/);
 });
+
+test('master-control humanization profiles scale delays upward, separate per-action curves, enforce same-IP gap and per-tab cooldown', async t => {
+  // 1) Verify profile definitions and per-action curves in server.js
+  assert.match(source, /fast:\s*\{[^}]*lo:\s*220,\s*hi:\s*560,[^}]*sameIpGapMs:\s*360/);
+  assert.match(source, /natural:\s*\{[^}]*lo:\s*450,\s*hi:\s*1200,[^}]*sameIpGapMs:\s*850/);
+  assert.match(source, /relaxed:\s*\{[^}]*lo:\s*680,\s*hi:\s*1750,[^}]*sameIpGapMs:\s*1250/);
+  assert.match(source, /stealth:\s*\{[^}]*lo:\s*950,\s*hi:\s*2400,[^}]*sameIpGapMs:\s*1800/);
+  assert.match(source, /const MENU_CONFIG_STAGGER_ACTS = new Set\(/);
+
+  const userJs = fs.readFileSync(path.join(__dirname, '..', '..', 'Edison修改器-latest.user.js'), 'utf8');
+  assert.match(userJs, /Math\.min\(95000,Math\.round\(Number\(cmd\.delayMs\)\|\|0\)\)/);
+
+  // 2) Live isolated server dispatch check: same-IP gap + rapid per-tab cooldown padding + action spread
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edison-human-'));
+  const previous = process.env.EDISON_SYNC_DATA_DIR;
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  let instance;
+  t.after(async () => {
+    if (instance?.server.listening) await new Promise(resolve => instance.shutdown(resolve));
+    if (previous == null) delete process.env.EDISON_SYNC_DATA_DIR;
+    else process.env.EDISON_SYNC_DATA_DIR = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const { startServer } = require('../server');
+  instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  await once(instance.server, 'listening');
+  const api = async (route, body) => {
+    const res = await fetch('http://127.0.0.1:' + instance.server.address().port + '/api/monitor/' + route, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    return res.json();
+  };
+
+  for (const n of [1, 2, 3, 4]) {
+    await api('report', {
+      server: 's2', charId: 50 + n, tabId: 'htab' + n, charName: '擬人' + n,
+      controlCapable: true, inWorld: true, mapId: 4, x: 33000 + n, y: 33000, hp: 100, maxHp: 100,
+      publicIp: '203.0.113.10'
+    });
+  }
+
+  // Natural profile batch dispatch on 4 chars sharing same IP -> every consecutive pair must be separated by >= 850ms
+  const r1 = await api('control', { action: 'bag-auto-sell', targets: ['htab1', 'htab2', 'htab3', 'htab4'], payload: {} });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.dispatchedCount, 4);
+  const delays = r1.dispatched.map(d => Number(d.delayMs) || 0).sort((a, b) => a - b);
+  assert.ok(delays[0] >= 120, `first actor should have human reaction offset, got ${delays[0]}`);
+  for (let i = 1; i < delays.length; i++) {
+    assert.ok(delays[i] - delays[i - 1] >= 800, `same-IP gap too narrow: ${delays[i - 1]} -> ${delays[i]}`);
+  }
+
+  // Immediate follow-up command on htab1 must get padded after previous scheduled execution (per-tab cooldown)
+  const firstDelayForTab1 = Number(r1.dispatched.find(d => d.tabId === 'htab1').delayMs) || 0;
+  const r2 = await api('control', { action: 'game-auto', targets: ['htab1'], payload: { on: true } });
+  assert.equal(r2.ok, true);
+  const secondDelayForTab1 = Number(r2.dispatched[0].delayMs) || 0;
+  assert.ok(secondDelayForTab1 >= firstDelayForTab1 + 350, `expected tab cooldown pad: first=${firstDelayForTab1}, second=${secondDelayForTab1}`);
+});

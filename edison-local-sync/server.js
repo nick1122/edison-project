@@ -1103,13 +1103,13 @@ function startServer(opts = {}) {
   const MONITOR_WINDOW_MS = 600000; // 10 minutes
   const MONITOR_STALE_MS = 30000;
   const MONITOR_EXPIRE_MS = 180000; // keep frozen/stale tabs visible 3m for 60s auto-rescue; closed tabs vanish instantly via telemetry-bye
-  const MONITOR_CMD_TTL_MS = 60000;
+  const MONITOR_CMD_TTL_MS = 120000;
   const MONITOR_VALID_ACTIONS = new Set(['reload', 'hot-update', 'game-auto', 'edison-auto', 'town-recall', 'manual-takeover', 'ping-title', 'pin-tab-identity', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-sync', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'follow-char', 'follow-char-sync', 'follow-char-stop', 'follow-anchor', 'native-auto-settings', 'auto-party-join', 'auto-party-leader', 'auto-party-stop', 'ai-exec', 'ai-exec-stop', 'reset-auto-loot', 'rotate-device-fp', 'bag-auto-sell', 'pet-settings', 'revive-char', 'auto-revive-cfg', 'sync-pk-blacklist', 'login-control']);
   const MONITOR_HUMAN_PROFILES = {
-    fast: { id: 'fast', label: '⚡ 緊急快速', mult: 0.55, lo: 95, hi: 250, emergLo: 55, emergHi: 150, pauseProb: 0.06, capMs: 8000, sameIpGapMs: 160 },
-    natural: { id: 'natural', label: '🧑 標準擬人', mult: 1.00, lo: 200, hi: 540, emergLo: 95, emergHi: 245, pauseProb: 0.18, capMs: 18000, sameIpGapMs: 380 },
-    relaxed: { id: 'relaxed', label: '🌿 舒緩擬人', mult: 1.40, lo: 290, hi: 780, emergLo: 120, emergHi: 310, pauseProb: 0.23, capMs: 24000, sameIpGapMs: 540 },
-    stealth: { id: 'stealth', label: '🥷 深度防偵測', mult: 1.75, lo: 390, hi: 1080, emergLo: 150, emergHi: 380, pauseProb: 0.28, capMs: 32000, sameIpGapMs: 820 },
+    fast: { id: 'fast', label: '⚡ 緊急快速', mult: 0.60, lo: 220, hi: 560, emergLo: 110, emergHi: 270, pauseProb: 0.10, capMs: 18000, sameIpGapMs: 360 },
+    natural: { id: 'natural', label: '🧑 標準擬人', mult: 1.00, lo: 450, hi: 1200, emergLo: 180, emergHi: 460, pauseProb: 0.22, capMs: 42000, sameIpGapMs: 850 },
+    relaxed: { id: 'relaxed', label: '🌿 舒緩擬人', mult: 1.45, lo: 680, hi: 1750, emergLo: 240, emergHi: 580, pauseProb: 0.28, capMs: 60000, sameIpGapMs: 1250 },
+    stealth: { id: 'stealth', label: '🥷 深度防偵測', mult: 1.90, lo: 950, hi: 2400, emergLo: 300, emergHi: 740, pauseProb: 0.34, capMs: 85000, sameIpGapMs: 1800 },
     off: { id: 'off', label: '🔓 關閉錯峰', mult: 0, lo: 0, hi: 0, emergLo: 0, emergHi: 0, pauseProb: 0, capMs: 0, sameIpGapMs: 0 }
   };
   const defaultMonitorHumanPolicy = () => ({
@@ -1292,7 +1292,7 @@ function startServer(opts = {}) {
     if (monitorLoginEvents.length > MONITOR_LOGIN_EVENTS_MAX) monitorLoginEvents.length = MONITOR_LOGIN_EVENTS_MAX;
   };
   const defaultMonitorAccountsConfig = () => ({
-    staggerMs: 1000,
+    staggerMs: 1800,
     parallelByIp: true,
     defaultPostLoginAuto: 'none',
     defaultStopOnKick: true,
@@ -2719,7 +2719,7 @@ function startServer(opts = {}) {
       if (sameIpGap > 0 && ipKey) {
         const prevIp = ipLastMs.get(ipKey);
         if (prevIp !== undefined && dMs < prevIp + sameIpGap) {
-          dMs = Math.min(48000, prevIp + sameIpGap + Math.round(Math.random() * 150));
+          dMs = Math.min(90000, prevIp + sameIpGap + Math.round(150 + Math.random() * 280));
         }
         ipLastMs.set(ipKey, dMs);
       }
@@ -4035,8 +4035,10 @@ function startServer(opts = {}) {
     const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
     const logN = Math.max(0, Math.min(1, (Math.exp(z * 0.42) - 0.52) / 1.45));
     const skew = 0.58 * logN + 0.42 * Math.pow(Math.random(), 1.38);
-    let step = Math.round(lo + skew * Math.max(40, hi - lo));
-    if (Math.random() < pauseProb) step += Math.round(Math.max(40, hi - lo) * (0.30 + Math.random() * 0.46));
+    const span = Math.max(60, hi - lo);
+    let step = Math.round(lo + skew * span);
+    if (Math.random() < pauseProb) step += Math.round(span * (0.38 + Math.random() * 0.46));
+    if (pauseProb >= 0.18 && Math.random() < 0.06) step += Math.round(280 + Math.random() * 480);
     return Math.max(lo, step);
   };
   const STAGGER_EXEMPT_ACTS = new Set(['ping-title', 'pin-tab-identity']);
@@ -4124,23 +4126,25 @@ function startServer(opts = {}) {
   const localIpRefreshTimer = setInterval(() => { refreshLocalNodePublicIp(); }, 600000);
   if (typeof localIpRefreshTimer.unref === 'function') localIpRefreshTimer.unref();
   const EMERG_STAGGER_ACTS = new Set(['town-recall', 'squad-stop-all', 'group-find-converge']);
-  const UI_LIGHT_STAGGER_ACTS = new Set(['game-auto', 'edison-auto', 'native-auto-settings', 'pet-settings', 'bag-auto-sell', 'squad-human-profile', 'auto-revive-cfg', 'reset-auto-loot', 'squad-duty', 'squad-ping', 'squad-fix-leader-name']);
+  const UI_LIGHT_STAGGER_ACTS = new Set(['game-auto', 'edison-auto', 'squad-duty', 'squad-ping']);
+  const MENU_CONFIG_STAGGER_ACTS = new Set(['native-auto-settings', 'pet-settings', 'bag-auto-sell', 'squad-human-profile', 'auto-revive-cfg', 'reset-auto-loot', 'squad-fix-leader-name', 'sync-pk-blacklist']);
   const MOVE_HEAVY_STAGGER_ACTS = new Set(['group-hunt', 'group-find', 'follow-char', 'revive-char', 'auto-party-join', 'ai-exec', 'path-hunt-start']);
   const getHumanCircadianMult = (now = Date.now()) => {
     const pol = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy);
     if (!pol.circadianDrift) return 1.0;
     const d = new Date(now);
     const hr = d.getHours() + d.getMinutes() / 60;
-    // Slightly calmer late night (01:00-06:00: ~1.06x), slightly brisker afternoon/evening (~0.95x)
+    // Slightly calmer late night (01:00-06:00: ~1.08x), slightly brisker afternoon/evening (~0.94x)
     const wave = Math.cos(((hr - 3.5) / 24) * Math.PI * 2);
-    return Math.round((1.0 + wave * 0.06) * 1000) / 1000;
+    return Math.round((1.0 + wave * 0.07) * 1000) / 1000;
   };
   const getHumanActionCurveMult = (action) => {
     if (EMERG_STAGGER_ACTS.has(action)) return 1.0;
-    if (action === 'reload' || action === 'login-control') return 1.28;
-    if (MOVE_HEAVY_STAGGER_ACTS.has(action)) return 1.12;
-    if (UI_LIGHT_STAGGER_ACTS.has(action)) return 0.90;
-    return 1.0;
+    if (action === 'reload' || action === 'login-control') return 1.48;
+    if (MOVE_HEAVY_STAGGER_ACTS.has(action)) return 1.32;
+    if (MENU_CONFIG_STAGGER_ACTS.has(action)) return 1.25;
+    if (UI_LIGHT_STAGGER_ACTS.has(action)) return 1.05;
+    return 1.12;
   };
   const computeAntiStackOffset = (slotIdx, totalCount, radius, seed = 0) => {
     const rad = Math.max(0, Math.min(4, Math.round(Number(radius) || 0)));
@@ -4164,22 +4168,26 @@ function startServer(opts = {}) {
     return { dx: pick.dx, dy: pick.dy };
   };
   const sampleHumanLoginLaneDelay = (laneIdx, baseStaggerMs, persona = 1.0, profileCfg = null) => {
-    if (laneIdx <= 0) return Math.round(Math.random() * 45);
     const prof = profileCfg || resolveHumanProfileCfg(null);
     const pol = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy);
+    if (laneIdx <= 0) {
+      return (!pol.humanizeAutoLoops || prof.id === 'off')
+        ? Math.round(Math.random() * 60)
+        : Math.round((120 + Math.random() * 240) * Math.max(0.65, Math.min(1.6, prof.mult || 1)));
+    }
     if (!pol.humanizeAutoLoops || prof.id === 'off') {
       return laneIdx * Math.max(0, baseStaggerMs) + Math.round(Math.random() * 140);
     }
     const circ = getHumanCircadianMult();
-    const effBase = Math.max(220, Math.round((baseStaggerMs > 0 ? baseStaggerMs : 950) * Math.max(0.65, Math.min(1.55, prof.mult || 1)) * circ));
-    const lo = Math.max(160, Math.round(effBase * 0.72));
-    const hi = Math.max(lo + 140, Math.round(effBase * 1.38));
-    let cum = 0;
+    const effBase = Math.max(480, Math.round((baseStaggerMs > 0 ? baseStaggerMs : 1650) * Math.max(0.65, Math.min(1.85, prof.mult || 1)) * circ));
+    const lo = Math.max(360, Math.round(effBase * 0.75));
+    const hi = Math.max(lo + 260, Math.round(effBase * 1.45));
+    let cum = Math.round((120 + Math.random() * 220) * Math.max(0.65, prof.mult || 1));
     for (let i = 1; i <= laneIdx; i++) {
-      cum += sampleHumanStep(lo, hi, Math.min(0.32, (prof.pauseProb || 0.16) * 0.9));
-      if (i % 3 === 0) cum += Math.round((180 + Math.random() * 420) * Math.max(0.7, prof.mult || 1));
+      cum += sampleHumanStep(lo, hi, Math.min(0.36, (prof.pauseProb || 0.22) * 0.95));
+      if (i % 3 === 0) cum += Math.round((450 + Math.random() * 720) * Math.max(0.75, prof.mult || 1));
     }
-    return Math.round(cum * Math.max(0.84, Math.min(1.24, persona || 1)));
+    return Math.round(cum * Math.max(0.84, Math.min(1.26, persona || 1)));
   };
   const resolveHumanProfileCfg = (reqBody) => {
     const reqP = String(reqBody?._humanProfile || reqBody?.humanProfile || '').trim();
@@ -4202,47 +4210,49 @@ function startServer(opts = {}) {
     const slots = [];
     let cum = 0;
     if (isHotUpdate) {
-      const base = staggerMs > 0 ? Math.min(800, staggerMs) : 130;
-      const lo = Math.max(50, Math.round(base * 0.6));
-      const hi = Math.max(lo + 40, Math.round(base * 1.4));
+      const base = staggerMs > 0 ? Math.min(1600, staggerMs) : Math.round(320 * Math.max(0.7, profileCfg.mult || 1));
+      const lo = Math.max(120, Math.round(base * 0.65));
+      const hi = Math.max(lo + 110, Math.round(base * 1.45));
       for (let i = 0; i < count; i++) {
-        if (i === 0) cum = 20 + Math.round(Math.random() * 45);
-        else cum += lo + Math.round(Math.random() * (hi - lo));
-        slots.push(Math.min(10000, cum));
+        if (i === 0) cum = 80 + Math.round(Math.random() * 130);
+        else cum += sampleHumanStep(lo, hi, Math.min(0.18, profileCfg.pauseProb * 0.6));
+        slots.push(Math.min(24000, cum));
       }
       return slots;
     }
     if (isReload) {
-      const base = staggerMs > 0 ? staggerMs : Math.round(420 * profileCfg.mult * circ);
-      const lo = Math.max(110, Math.round(base * 0.78));
-      const hi = Math.max(lo + 80, Math.round(base * 1.42));
-      const reloadCap = Math.max(22000, profileCfg.capMs || 22000);
+      const base = staggerMs > 0 ? Math.max(staggerMs, Math.round(620 * profileCfg.mult)) : Math.round(880 * profileCfg.mult * circ);
+      const lo = Math.max(260, Math.round(base * 0.78));
+      const hi = Math.max(lo + 220, Math.round(base * 1.46));
+      const reloadCap = Math.min(90000, Math.max(45000, profileCfg.capMs || 45000, Math.round(count * hi * 1.05)));
       for (let i = 0; i < count; i++) {
-        if (i === 0) cum = Math.round((65 + Math.random() * 140) * Math.max(0.65, Math.min(1.4, profileCfg.mult)));
-        else cum += sampleHumanStep(lo, hi, profileCfg.pauseProb * 0.75);
+        if (i === 0) cum = Math.round((180 + Math.random() * 260) * Math.max(0.65, Math.min(1.6, profileCfg.mult)));
+        else cum += sampleHumanStep(lo, hi, profileCfg.pauseProb * 0.85);
         slots.push(Math.min(reloadCap, cum));
       }
       return slots;
     }
     const baseLo = isEmerg
       ? profileCfg.emergLo
-      : Math.round((staggerMs > 0 ? Math.max(75, Math.round(staggerMs * 0.68 * profileCfg.mult)) : profileCfg.lo) * actMult * circ);
+      : Math.round((staggerMs > 0 ? Math.max(profileCfg.lo, Math.round(staggerMs * 0.72 * profileCfg.mult)) : profileCfg.lo) * actMult * circ);
     const baseHi = isEmerg
       ? profileCfg.emergHi
-      : Math.max(baseLo + 80, Math.round((staggerMs > 0 ? Math.max(baseLo + 80, Math.round(staggerMs * 1.38 * profileCfg.mult)) : profileCfg.hi) * actMult * circ));
+      : Math.max(baseLo + 180, Math.round((staggerMs > 0 ? Math.max(profileCfg.hi, Math.round(staggerMs * 1.42 * profileCfg.mult)) : profileCfg.hi) * actMult * circ));
     // Scale cap dynamically with fleet size so large 18+ cohorts never pile up on a hard wall
-    const dynCap = Math.min(48000, Math.max(profileCfg.capMs, Math.round(count * baseHi * 0.96)));
-    const capMs = isEmerg ? Math.min(6500, Math.max(3200, Math.round(profileCfg.capMs * 0.35))) : dynCap;
-    const pProb = isEmerg ? Math.min(0.10, profileCfg.pauseProb * 0.45) : profileCfg.pauseProb;
-    let nextWaveAt = 3 + Math.floor(Math.random() * 3); // organic 3-5 char attention waves
+    const dynCap = Math.min(92000, Math.max(profileCfg.capMs, Math.round(count * baseHi * 1.12)));
+    const capMs = isEmerg ? Math.min(10000, Math.max(4500, Math.round(profileCfg.capMs * 0.25))) : dynCap;
+    const pProb = isEmerg ? Math.min(0.14, profileCfg.pauseProb * 0.5) : profileCfg.pauseProb;
+    let nextWaveAt = 2 + Math.floor(Math.random() * 3); // organic 2-4 char attention waves
     for (let i = 0; i < count; i++) {
       if (i === 0) {
-        cum = isEmerg ? Math.round(45 + Math.random() * 90) : Math.round((65 + Math.random() * 155) * Math.max(0.65, Math.min(1.45, profileCfg.mult * actMult * circ)));
+        cum = isEmerg
+          ? Math.round(75 + Math.random() * 110)
+          : Math.round((160 + Math.random() * 260) * Math.max(0.65, Math.min(1.65, profileCfg.mult * actMult * circ)));
       } else {
         cum += sampleHumanStep(baseLo, baseHi, pProb);
         if (!isEmerg && i === nextWaveAt) {
-          cum += Math.round((160 + Math.random() * 360) * Math.max(0.7, profileCfg.mult * circ));
-          nextWaveAt = i + 3 + Math.floor(Math.random() * 3);
+          cum += Math.round((420 + Math.random() * 680) * Math.max(0.75, profileCfg.mult * circ));
+          nextWaveAt = i + 2 + Math.floor(Math.random() * 3);
         }
       }
       slots.push(Math.min(capMs, cum));
@@ -4270,17 +4280,17 @@ function startServer(opts = {}) {
     const pol = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy);
     const isEmerg = EMERG_STAGGER_ACTS.has(action);
     const sameIpGap = (humanStaggerOn && pol.strictSameIp && profileCfg.sameIpGapMs > 0)
-      ? (isEmerg ? Math.round(profileCfg.sameIpGapMs * 0.45) : profileCfg.sameIpGapMs)
+      ? (isEmerg ? Math.round(profileCfg.sameIpGapMs * 0.55) : profileCfg.sameIpGapMs)
       : 0;
     const ipLastMs = new Map();
-    const hardCap = isEmerg ? 7500 : Math.min(54000, Math.max(32000, Math.round(items.length * Math.max(profileCfg.hi || 540, sameIpGap || 380) * 1.15)));
+    const hardCap = isEmerg ? 11000 : Math.min(94000, Math.max(48000, Math.round(items.length * Math.max(profileCfg.hi || 1200, sameIpGap || 850) * 1.2)));
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       let slotMs = timeline[i] || 0;
       if (sameIpGap > 0 && it.ip) {
         const prev = ipLastMs.get(it.ip);
         if (prev !== undefined && slotMs < prev + sameIpGap) {
-          slotMs = Math.min(hardCap, prev + sameIpGap + Math.round(Math.random() * 140));
+          slotMs = Math.min(hardCap, prev + sameIpGap + Math.round(140 + Math.random() * 280));
         }
         ipLastMs.set(it.ip, slotMs);
       }
@@ -4807,36 +4817,36 @@ function startServer(opts = {}) {
     let ipGuardsCount = 0;
     let tabPadsCount = 0;
     let antiStackCount = 0;
-    const dynLocalCap = Math.min(48000, Math.max(profileCfg.capMs || 18000, Math.round(eligibleTargets.length * Math.max(profileCfg.hi || 540, staggerMs || 540) * 0.98)));
+    const dynLocalCap = Math.min(92000, Math.max(profileCfg.capMs || 42000, Math.round(eligibleTargets.length * Math.max(profileCfg.hi || 1200, staggerMs || 1100) * 1.12)));
     const capMs = (action === 'login-control' || (!humanStaggerOn && preSlots && preSlots.length > 0))
-      ? 28000
-      : (isEmerg ? Math.min(6500, Math.max(3200, Math.round((profileCfg.capMs || 14000) * 0.4))) : Math.max(12000, dynLocalCap));
-    const ipHardCeiling = isEmerg ? Math.max(capMs, 7500) : Math.max(capMs, Math.min(54000, capMs + 10000));
-    const minSepFloor = isEmerg ? (profileCfg.emergLo || 95) : (staggerMs > 0 ? Math.max(75, Math.round(staggerMs * 0.68 * profileCfg.mult)) : (profileCfg.lo || 185));
+      ? 60000
+      : (isEmerg ? Math.min(10000, Math.max(4500, Math.round((profileCfg.capMs || 36000) * 0.28))) : Math.max(18000, dynLocalCap));
+    const ipHardCeiling = isEmerg ? Math.max(capMs, 11500) : Math.max(capMs, Math.min(95000, capMs + 18000));
+    const minSepFloor = isEmerg ? (profileCfg.emergLo || 180) : (staggerMs > 0 ? Math.max(profileCfg.lo || 380, Math.round(staggerMs * 0.72 * profileCfg.mult)) : (profileCfg.lo || 450));
     const sameIpGap = humanPolicy.strictSameIp
-      ? (isEmerg ? Math.round((profileCfg.sameIpGapMs || 0) * 0.45) : (profileCfg.sameIpGapMs || 0))
+      ? (isEmerg ? Math.round((profileCfg.sameIpGapMs || 0) * 0.55) : (profileCfg.sameIpGapMs || 0))
       : 0;
     for (const c of eligibleTargets) {
       let delayMs = 0;
       if (preSlots && slotIdx < preSlots.length) {
         const persona = getMonitorTabPersona(c.tabId, now, c.charKey);
-        const microJitter = humanStaggerOn ? Math.round((Math.random() - 0.5) * 28 * persona) : 0;
+        const microJitter = humanStaggerOn ? Math.round((Math.random() - 0.5) * 90 * persona) : 0;
         delayMs = Math.max(0, Math.min(capMs, preSlots[slotIdx] + microJitter));
       } else if (preSlots && preSlots.length > 0) {
-        const extraStep = sampleHumanStep(Math.max(95, profileCfg.lo || 180), Math.max(220, profileCfg.hi || 450), profileCfg.pauseProb || 0.15);
+        const extraStep = sampleHumanStep(Math.max(220, profileCfg.lo || 450), Math.max(520, profileCfg.hi || 1200), profileCfg.pauseProb || 0.22);
         delayMs = Math.min(capMs, Math.max(lastAssignedMs, preSlots[preSlots.length - 1]) + extraStep);
       } else if (useHumanGameStagger || useReloadStagger) {
         const baseSlot = localTimeline[slotIdx] || 0;
         const persona = humanStaggerOn ? getMonitorTabPersona(c.tabId, now, c.charKey) : 1;
-        const microJitter = (humanStaggerOn && slotIdx > 0) ? Math.round((persona - 1) * 65) : 0;
+        const microJitter = (humanStaggerOn && slotIdx > 0) ? Math.round((persona - 1) * 140) : 0;
         delayMs = Math.max(slotIdx > 0 ? (lastAssignedMs + minSepFloor) : 0, Math.min(capMs, baseSlot + microJitter));
         delayMs = Math.min(capMs, delayMs);
       }
-      // Inter-command cooldown awareness: never slam the same tab with two rapid console commands 20ms apart
+      // Inter-command cooldown awareness: never slam the same tab with two rapid console commands back-to-back
       if (humanStaggerOn && isHumanizedAction(action) && !isEmerg) {
         const prevBusy = monitorTabBusyUntil.get(c.tabId) || 0;
-        if (prevBusy > now + delayMs - 140) {
-          const pad = Math.round(180 + Math.random() * 280);
+        if (prevBusy > now + delayMs - 420) {
+          const pad = Math.round((420 + Math.random() * 560) * Math.max(0.7, profileCfg.mult || 1));
           delayMs = Math.min(ipHardCeiling, Math.max(delayMs, (prevBusy - now) + pad));
           tabPadsCount++;
         }
@@ -4847,21 +4857,21 @@ function startServer(opts = {}) {
         const prevIpAt = monitorIpBusyUntil.get(ipKey) || 0;
         const targetAt = now + delayMs;
         if (prevIpAt > 0 && targetAt < prevIpAt + sameIpGap) {
-          const bump = sameIpGap + Math.round(Math.random() * 170);
+          const bump = sameIpGap + Math.round(140 + Math.random() * 320);
           const wanted = Math.max(delayMs, (prevIpAt - now) + bump);
           delayMs = Math.min(ipHardCeiling, wanted);
           ipGuardsCount++;
         }
         monitorIpBusyUntil.set(ipKey, Math.max(prevIpAt, now + delayMs));
         if (monitorIpBusyUntil.size > 120) {
-          for (const [ik, exp] of monitorIpBusyUntil) if (exp < now - 30000) monitorIpBusyUntil.delete(ik);
+          for (const [ik, exp] of monitorIpBusyUntil) if (exp < now - 120000) monitorIpBusyUntil.delete(ik);
         }
       }
       if (isHumanizedAction(action)) {
         monitorTabBusyUntil.set(c.tabId, now + delayMs);
         if (monitorTabBusyUntil.size > 300) {
           for (const [tk, exp] of monitorTabBusyUntil) {
-            if (exp < now - 15000) monitorTabBusyUntil.delete(tk);
+            if (exp < now - 120000) monitorTabBusyUntil.delete(tk);
           }
         }
       }
@@ -5863,7 +5873,7 @@ function startServer(opts = {}) {
     modeLabel: '僅移動集結',
     patrolRadius: 0,
     arriveRadius: 2,
-    staggerMs: 650,
+    staggerMs: 1100,
     skipPk: true,
     autoRetry: true,
     autoRetryMax: 2,
@@ -6798,7 +6808,7 @@ function startServer(opts = {}) {
             targets: grp.items.map(x => x.c.tabId),
             payload,
             skipPk: monitorMoveAll.skipPk !== false,
-            staggerMs: Math.min(350, monitorMoveAll.staggerMs || 350)
+            staggerMs: Math.min(850, monitorMoveAll.staggerMs || 850)
           });
           const dispByTab = new Map((r?.dispatched || []).map(d => [d.tabId, d]));
           for (const { m, c } of grp.items) {
@@ -6861,7 +6871,7 @@ function startServer(opts = {}) {
         targets: retryList.map(x => x.c.tabId),
         payload,
         skipPk: monitorMoveAll.skipPk !== false,
-        staggerMs: Math.min(350, monitorMoveAll.staggerMs || 350)
+        staggerMs: Math.min(850, monitorMoveAll.staggerMs || 850)
       });
       const dispByTab = new Map((r?.dispatched || []).map(d => [d.tabId, d]));
       let updated = false;
@@ -7197,20 +7207,20 @@ function startServer(opts = {}) {
         const j = Math.floor(Math.random() * (i + 1));
         const tmp = shuffled[i]; shuffled[i] = shuffled[j]; shuffled[j] = tmp;
       }
-      const mult = Math.max(0.6, Math.min(1.5, hProf.mult || 1));
+      const mult = Math.max(0.65, Math.min(1.85, hProf.mult || 1));
       let cumMs = 0;
       const ipLast = new Map();
-      const gapIp = hPol.strictSameIp ? Math.round((hProf.sameIpGapMs || 320) * 0.45) : 0;
+      const gapIp = hPol.strictSameIp ? Math.round((hProf.sameIpGapMs || 850) * 0.65) : 0;
       for (let idx = 0; idx < shuffled.length; idx++) {
         const ftid = shuffled[idx];
         const fc = allChars.find(x => x && x.tabId === ftid);
         const fip = String(fc?.rawPublicIp || fc?.publicIp || '').trim().toLowerCase();
-        if (idx === 0) cumMs = Math.round(45 + Math.random() * 80);
-        else cumMs += sampleHumanStep(Math.round(75 * mult), Math.round(210 * mult), Math.min(0.16, (hProf.pauseProb || 0.14) * 0.55));
-        let dMs = Math.min(2800, cumMs);
+        if (idx === 0) cumMs = Math.round((160 + Math.random() * 230) * Math.min(1.5, mult));
+        else cumMs += sampleHumanStep(Math.round(240 * mult), Math.round(640 * mult), Math.min(0.24, (hProf.pauseProb || 0.22) * 0.75));
+        let dMs = Math.min(7500, cumMs);
         if (gapIp > 0 && fip) {
           const prevIp = ipLast.get(fip);
-          if (prevIp !== undefined && dMs < prevIp + gapIp) dMs = Math.min(3400, prevIp + gapIp + Math.round(Math.random() * 75));
+          if (prevIp !== undefined && dMs < prevIp + gapIp) dMs = Math.min(9500, prevIp + gapIp + Math.round(110 + Math.random() * 220));
           ipLast.set(fip, dMs);
         }
         Promise.resolve(dispatchMonitorControl({
@@ -9230,9 +9240,9 @@ function startServer(opts = {}) {
               humanStagger: apHumanOn
             });
           } catch (_) {}
-          const soloGapBase = leader.inParty ? 1100 : 2400;
-          const multAp = apHumanOn ? Math.max(0.7, Math.min(1.6, apProf.mult || 1)) : 1;
-          let cumInvMs = apHumanOn ? Math.round(sampleHumanStep(480, 920, 0.12) * multAp) : 650;
+          const soloGapBase = leader.inParty ? 1450 : 2800;
+          const multAp = apHumanOn ? Math.max(0.7, Math.min(1.85, apProf.mult || 1)) : 1;
+          let cumInvMs = apHumanOn ? Math.round(sampleHumanStep(850, 1750, 0.18) * multAp) : 650;
           for (let idx = 0; idx < adjacentMembers.length; idx++) {
             const c = adjacentMembers[idx];
             if (idx > 0) {
@@ -9262,7 +9272,7 @@ function startServer(opts = {}) {
         if (joinTargets.length) {
           const justEnabledRecruit = !!(enabledRecruit && !leader.partyRecruitOpen);
           const recruitWaitMs = justEnabledRecruit
-            ? (apHumanOn ? Math.round(sampleHumanStep(1150, 1950, 0.12) * Math.max(0.75, Math.min(1.4, apProf.mult || 1))) : 1350)
+            ? (apHumanOn ? Math.round(sampleHumanStep(1650, 3100, 0.18) * Math.max(0.75, Math.min(1.6, apProf.mult || 1))) : 1350)
             : 0;
           const jr = await dispatchMonitorControl({
             action: 'auto-party-join',
@@ -9577,10 +9587,10 @@ function startServer(opts = {}) {
         if (isDead && c.inWorld) {
           const persona = revHumanOn ? getMonitorTabPersona(c.tabId, now, c.charKey) : 1;
           const makeRevWait = () => revHumanOn
-            ? Math.round(baseDelayMs + sampleHumanStep(280, Math.round(1350 * Math.max(0.7, revProf.mult || 1)), 0.16) * persona)
+            ? Math.round(baseDelayMs + sampleHumanStep(650, Math.round(2600 * Math.max(0.75, revProf.mult || 1)), 0.22) * persona)
             : baseDelayMs;
           const makeResWait = () => revHumanOn
-            ? Math.round((1550 + sampleHumanStep(350, Math.round(1650 * Math.max(0.7, revProf.mult || 1)), 0.14)) * persona)
+            ? Math.round((2400 + sampleHumanStep(850, Math.round(3100 * Math.max(0.75, revProf.mult || 1)), 0.20)) * persona)
             : 1600;
           if (!dw) {
             const inMa = !!(monitorMoveAll.active && monitorMoveAll.members.has(ck));
@@ -9734,7 +9744,7 @@ function startServer(opts = {}) {
       const restProf = resolveHumanProfileCfg(null);
       const restHuman = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy).humanizeAutoLoops && restProf.id !== 'off';
       const stepWait = async () => {
-        if (restHuman) await new Promise(r => setTimeout(r, Math.round(90 + Math.random() * 170)));
+        if (restHuman) await new Promise(r => setTimeout(r, Math.round((280 + Math.random() * 440) * Math.max(0.7, restProf.mult || 1))));
       };
       await dispatchMonitorControl({ action: 'game-auto', targets: [c.tabId], payload: { on: false }, skipPk: false, staggerMs: 0, humanStagger: false });
       await stepWait();
@@ -10067,7 +10077,7 @@ function startServer(opts = {}) {
       const hProf = resolveHumanProfileCfg(null);
       const hPol = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy);
       const humanLoopOn = hPol.humanizeAutoLoops && hProf.id !== 'off';
-      const sameIpGap = (cfg.respectHumanStagger !== false && hPol.strictSameIp && hProf.id !== 'off') ? Math.max(900, hProf.sameIpGapMs || 1400) : 0;
+      const sameIpGap = (cfg.respectHumanStagger !== false && hPol.strictSameIp && hProf.id !== 'off') ? Math.max(1200, Math.round((hProf.sameIpGapMs || 850) * 1.45)) : 0;
       const bootDelaySec = Math.max(2, Math.min(60, Number(cfg.bootDelaySec) || 4));
       const townReturnSec = Math.max(3, Math.min(120, Number(cfg.townReturnDelaySec) || 6));
       const maxFails = Math.max(2, Math.min(20, Number(cfg.maxConsecutiveFails) || 5));
@@ -10602,7 +10612,7 @@ function startServer(opts = {}) {
           rec.stage = 'stopped-limit';
           rec.returnAt = 0;
           try {
-            const hrWait = async () => { if (hrHuman) await new Promise(r => setTimeout(r, Math.round(90 + Math.random() * 170))); };
+            const hrWait = async () => { if (hrHuman) await new Promise(r => setTimeout(r, Math.round((280 + Math.random() * 440) * Math.max(0.7, hrProf.mult || 1)))); };
             await dispatchMonitorControl({ action: 'game-auto', targets: [c.tabId], payload: { on: false }, skipPk: false, staggerMs: 0, humanStagger: false });
             await hrWait();
             await dispatchMonitorControl({ action: 'edison-auto', targets: [c.tabId], payload: { on: false }, skipPk: false, staggerMs: 0, humanStagger: false });
@@ -13111,7 +13121,7 @@ function startServer(opts = {}) {
 
   const executeAiPlanOnTargets = async (plan, targetChars, allChars, execOpts = {}) => {
     const skipPk = execOpts.skipPk !== false;
-    const staggerMs = Math.max(0, Math.min(5000, Math.round(Number(execOpts.staggerMs ?? monitorAiConfig.staggerMs) || 650)));
+    const staggerMs = Math.max(0, Math.min(8000, Math.round(Number(execOpts.staggerMs ?? monitorAiConfig.staggerMs) || 1100)));
     const visSet = monitorAccountFilter.enabled ? new Set((monitorAccountFilter.keys || []).map(x => String(x || '').trim()).filter(Boolean)) : null;
     const visible = visSet ? allChars.filter(c => visSet.has(String(c?.charKey || c?.tabId || '').trim())) : allChars;
     const isLeaderCoordReady = (c) => !!(c && c.online && c.inWorld && !c.stale && c.mapId != null && Number.isInteger(Number(c.mapId)) && Number(c.mapId) >= 0);
@@ -13259,7 +13269,7 @@ function startServer(opts = {}) {
           const tasks = [];
           const laneSlots = new Map();
           const lgProf = resolveHumanProfileCfg(null);
-          const lgBase = Math.max(450, Number(monitorAccountsStore?.config?.staggerMs) || 1000);
+          const lgBase = Math.max(850, Number(monitorAccountsStore?.config?.staggerMs) || 1800);
           const lgNow = Date.now();
           for (const row of matchRows) {
             const acctObj = monitorAccountsStore.items.find(x => x.id === row.id);
@@ -15671,7 +15681,7 @@ function startServer(opts = {}) {
       const autoMode = ['game', 'edison', 'none'].includes(body?.autoMode) ? body.autoMode : 'game';
       const patrolRadius = Math.max(0, Math.min(60, Math.round(Number(body?.patrolRadius) || 0)));
       const arriveRadius = Math.max(1, Math.min(12, Math.round(Number(body?.arriveRadius) || 2)));
-      const staggerMs = Math.max(0, Math.min(5000, Math.round(Number(body?.staggerMs) || 650)));
+      const staggerMs = Math.max(0, Math.min(8000, Math.round(Number(body?.staggerMs) || 1100)));
       const skipPk = body?.skipPk !== false;
       const nativeAutoPatch = (body?.nativeAutoPatch && typeof body.nativeAutoPatch === 'object' && !Array.isArray(body.nativeAutoPatch)) ? body.nativeAutoPatch : null;
       const inPlaceAuto = autoMode !== 'none' && (body?.inPlaceAuto !== undefined ? !!body.inPlaceAuto : (!nativeAutoPatch && !(patrolRadius >= 2)));
@@ -16119,7 +16129,7 @@ function startServer(opts = {}) {
       const autoMode = ['none', 'game', 'edison'].includes(body?.autoMode) ? body.autoMode : 'none';
       const patrolRadius = Math.max(0, Math.min(60, Math.round(Number(body?.patrolRadius) || 0)));
       const arriveRadius = Math.max(1, Math.min(15, Math.round(Number(body?.arriveRadius) || 2)));
-      const staggerMs = Math.max(0, Math.min(5000, Math.round(Number(body?.staggerMs) || 650)));
+      const staggerMs = Math.max(0, Math.min(8000, Math.round(Number(body?.staggerMs) || 1100)));
       const skipPk = body?.skipPk !== false;
       const nativeAutoPatch = (body?.nativeAutoPatch && typeof body.nativeAutoPatch === 'object' && !Array.isArray(body.nativeAutoPatch)) ? body.nativeAutoPatch : null;
       const inPlaceAuto = autoMode !== 'none' && (body?.inPlaceAuto !== undefined ? !!body.inPlaceAuto : (!nativeAutoPatch && !(patrolRadius >= 2)));
@@ -16636,7 +16646,7 @@ function startServer(opts = {}) {
         const allChars = snap.characters || [];
         const groups = new Map();
         const autoModeR = body?.autoMode || monitorMoveAll.autoMode || 'none';
-        const staggerR = body?.staggerMs != null ? body.staggerMs : Math.min(450, monitorMoveAll.staggerMs || 450);
+        const staggerR = body?.staggerMs != null ? body.staggerMs : Math.min(850, monitorMoveAll.staggerMs || 850);
         const skipPkR = body?.includePk === true ? false : monitorMoveAll.skipPk;
         for (const rk of retryTargets) {
           const m = monitorMoveAll.members.get(rk) || [...monitorMoveAll.members.values()].find(x => x && (x.tabId === rk || x.charKey === rk));
@@ -16717,7 +16727,7 @@ function startServer(opts = {}) {
         inPlaceAuto: body?.inPlaceAuto !== undefined ? !!body.inPlaceAuto : !!monitorMoveAll.inPlaceAuto,
         patrolRadius: monitorMoveAll.patrolRadius,
         arriveRadius: monitorMoveAll.arriveRadius,
-        staggerMs: body?.staggerMs != null ? body.staggerMs : Math.min(450, monitorMoveAll.staggerMs || 450),
+        staggerMs: body?.staggerMs != null ? body.staggerMs : Math.min(850, monitorMoveAll.staggerMs || 850),
         skipPk: body?.includePk === true ? false : monitorMoveAll.skipPk,
         nativeAutoPatch: monitorMoveAll.nativeAutoPatch,
         targets: retryTargets
@@ -17505,10 +17515,10 @@ function startServer(opts = {}) {
         }
         saveMonitorSustainedMode();
         if (gameAutoTabs.length > 0) {
-          dispatchMonitorControl({ action: 'game-auto', targets: gameAutoTabs, payload: { on: true }, skipPk: monitorSustainedMode.skipPk, staggerMs: 180 }).catch(() => {});
+          dispatchMonitorControl({ action: 'game-auto', targets: gameAutoTabs, payload: { on: true }, skipPk: monitorSustainedMode.skipPk, staggerMs: 520 }).catch(() => {});
         }
         if (edisonAutoTabs.length > 0) {
-          dispatchMonitorControl({ action: 'edison-auto', targets: edisonAutoTabs, payload: { on: true }, skipPk: monitorSustainedMode.skipPk, staggerMs: 180 }).catch(() => {});
+          dispatchMonitorControl({ action: 'edison-auto', targets: edisonAutoTabs, payload: { on: true }, skipPk: monitorSustainedMode.skipPk, staggerMs: 520 }).catch(() => {});
         }
         scheduleMonitorBroadcast(true);
         const view = buildSustainedModeView(allChars, now);

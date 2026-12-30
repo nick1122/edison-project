@@ -155,25 +155,25 @@
                             <Button x:Name="PresetFastBtn" Tag="fast" Style="{StaticResource HmBtn}" Margin="0,0,6,0" Padding="8,7" HorizontalContentAlignment="Left" Click="PresetBtn_Click">
                                 <StackPanel>
                                     <TextBlock Text="⚡ 緊急快速" FontWeight="Bold"/>
-                                    <TextBlock Text="95~250ms · IP 160ms" FontSize="10" Foreground="#94A3B8"/>
+                                    <TextBlock Text="220~560ms · IP 360ms" FontSize="10" Foreground="#94A3B8"/>
                                 </StackPanel>
                             </Button>
                             <Button x:Name="PresetNaturalBtn" Tag="natural" Style="{StaticResource HmBtn}" Margin="0,0,6,0" Padding="8,7" HorizontalContentAlignment="Left" Click="PresetBtn_Click">
                                 <StackPanel>
                                     <TextBlock Text="🧑 標準擬人" FontWeight="Bold"/>
-                                    <TextBlock Text="200~540ms · IP 380ms" FontSize="10" Foreground="#94A3B8"/>
+                                    <TextBlock Text="450~1200ms · IP 850ms" FontSize="10" Foreground="#94A3B8"/>
                                 </StackPanel>
                             </Button>
                             <Button x:Name="PresetRelaxedBtn" Tag="relaxed" Style="{StaticResource HmBtn}" Margin="0,0,6,0" Padding="8,7" HorizontalContentAlignment="Left" Click="PresetBtn_Click">
                                 <StackPanel>
                                     <TextBlock Text="🌿 舒緩擬人" FontWeight="Bold"/>
-                                    <TextBlock Text="290~780ms · IP 540ms" FontSize="10" Foreground="#94A3B8"/>
+                                    <TextBlock Text="680~1750ms · IP 1250ms" FontSize="10" Foreground="#94A3B8"/>
                                 </StackPanel>
                             </Button>
                             <Button x:Name="PresetStealthBtn" Tag="stealth" Style="{StaticResource HmBtn}" Margin="0,0,6,0" Padding="8,7" HorizontalContentAlignment="Left" Click="PresetBtn_Click">
                                 <StackPanel>
                                     <TextBlock Text="🥷 深度防偵測" FontWeight="Bold"/>
-                                    <TextBlock Text="390~1080ms · IP 820ms" FontSize="10" Foreground="#94A3B8"/>
+                                    <TextBlock Text="950~2400ms · IP 1800ms" FontSize="10" Foreground="#94A3B8"/>
                                 </StackPanel>
                             </Button>
                             <Button x:Name="PresetOffBtn" Tag="off" Style="{StaticResource HmBtn}" Margin="0,0,6,0" Padding="8,7" HorizontalContentAlignment="Left" Click="PresetBtn_Click">
