@@ -57,9 +57,10 @@ function setup() {
     loginEffectiveSlot:()=>1, loginState:()=>null, loginWriteTabPin:noop, loginResolveTabAccount:()=>({account:''}),
     loginResetDomTouch:noop, loginFillGameForm:noop, saveLoginSecret:a=>effects.push('save:'+a),
     readGmSecretMap:()=>({bob:'new-secret'}), readGmProfileSecretMap:()=>({A:{a:'alice',p:'old-secret'}}),
-    readSessionSecretStore:()=>({map:{},profMap:{},def:'unbound-secret'}), GM_getValue:()=>'unbound-secret'
+    readSessionSecretStore:()=>({map:{},profMap:{},def:'unbound-secret'}), GM_getValue:()=>'unbound-secret',
+    PK_RANDOM_WL_DEFAULTS:[], PK_RANDOM_WL_V2_ADD:[], PK_RANDOM_WL_V3_ADD:[]
   };
-  for (const name of ['AutoSpellRules','PkBlacklist','PkSpellRules','PkBuffRules','PkEquipSet','AutoPkWhitelist',
+  for (const name of ['AutoSpellRules','PkBlacklist','PkRandomWhitelist','PkSpellRules','PkBuffRules','PkEquipSet','AutoPkWhitelist',
     'AutoWaypoints','Blacklist','BlacklistAction','BlacklistRules','TownTypeNames','MarketItemFloors',
     'MobName','SquadFocusPeers','SquadBuffRules','PathHuntRoutes']) env['clean'+name] = () => [];
   const api = profileScript.runInNewContext(env);
