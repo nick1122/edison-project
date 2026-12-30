@@ -12774,26 +12774,41 @@ function startServer(opts = {}) {
     ps.pendingKick = false;
     const hdr = { 'X-Edison-Token': ns.cfg.token || keys.token };
     try {
-      // Auto-push latest userscript over SSH tunnel if remote node is on an older script version
+      // Auto-push latest userscript (+ loader shell) over SSH tunnel if remote node is on an older script version or newer sha
       const localSnap = readScriptSnapshot(latestScriptFile, latestCache);
-      if (localSnap && localSnap.version && ns.connected && ns.serverVersion && compareEdisonSemver(localSnap.version, ns.serverVersion) > 0 && ps.lastScriptPushVer !== localSnap.version) {
+      const localLoaderSnap = readScriptSnapshot(loaderScriptFile, loaderCache);
+      const pushKey = localSnap ? (localSnap.version + ':' + localSnap.sha1 + ':' + (localLoaderSnap?.sha1 || '')) : '';
+      if (localSnap && localSnap.version && ns.connected && ns.serverVersion && compareEdisonSemver(localSnap.version, ns.serverVersion) >= 0 && ps.lastScriptPushVer !== pushKey) {
+        const shouldPush = compareEdisonSemver(localSnap.version, ns.serverVersion) > 0 || (compareEdisonSemver(localSnap.version, ns.serverVersion) === 0 && ps.lastScriptPushVer !== pushKey);
+        if (shouldPush) {
         try {
           const spRes = await peerSyncFetchJson(signal, ns.cfg.url + '/api/peer/script-sync', {
             method: 'POST',
             headers: { ...hdr, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ version: localSnap.version, sha1: localSnap.sha1, content: localSnap.buf.toString('utf8') }),
+            body: JSON.stringify({
+              version: localSnap.version,
+              sha1: localSnap.sha1,
+              content: localSnap.buf.toString('utf8'),
+              ...(localLoaderSnap ? {
+                loaderVersion: localLoaderSnap.version,
+                loaderSha1: localLoaderSnap.sha1,
+                loaderContent: localLoaderSnap.buf.toString('utf8')
+              } : {})
+            }),
             timeoutMs: 25000
           });
           if (spRes && spRes.ok) {
-            ps.lastScriptPushVer = localSnap.version;
+            ps.lastScriptPushVer = pushKey;
             ns.serverVersion = String(spRes.version || localSnap.version);
-            console.log('[EdisonPeerSync] ' + ns.cfg.id + ' 已透過 SSH 通道自動升級遠端腳本 -> v' + ns.serverVersion);
+            if (spRes.updated || spRes.loaderUpdated) {
+              console.log('[EdisonPeerSync] ' + ns.cfg.id + ' 已透過 SSH 通道自動升級遠端腳本 -> v' + ns.serverVersion + (spRes.loaderUpdated ? ('（含載入殼 v' + (spRes.loaderVersion || localLoaderSnap?.version || '') + '）') : ''));
+            }
             scheduleMonitorBroadcast(true);
           }
         } catch (spErr) {
           if (signal.aborted) return;
-          // Remote server.js may be older than v7.0.266 (404/400); ignore quietly and continue profile sync
-          if (String(spErr?.message || '').includes('HTTP_404')) ps.lastScriptPushVer = localSnap.version;
+          if (String(spErr?.message || '').includes('HTTP_404')) ps.lastScriptPushVer = pushKey;
+        }
         }
       }
       const revRes = await peerSyncFetchJson(signal, ns.cfg.url + '/api/rev', { headers: hdr, timeoutMs: 6000 });
@@ -14415,6 +14430,7 @@ function startServer(opts = {}) {
       } : {};
       const snap = readScriptSnapshot(latestScriptFile, latestCache);
       if (!snap) return sendJson(res, 404, { ok: false, error: 'LATEST_SCRIPT_NOT_FOUND' });
+      const lSnap = readScriptSnapshot(loaderScriptFile, loaderCache);
       if (urlPath === '/script/meta') {
         return sendText(res, 200, 'application/json; charset=utf-8', JSON.stringify({
           ok: true,
@@ -14423,6 +14439,8 @@ function startServer(opts = {}) {
           sha1: snap.sha1,
           size: snap.byteLen,
           mtimeMs: snap.mtimeMs,
+          loaderVersion: lSnap ? lSnap.version : '',
+          loaderSha1: lSnap ? lSnap.sha1 : '',
           syncCfg: {
             url: activeUrl,
             token: keys.token,
@@ -14467,12 +14485,14 @@ function startServer(opts = {}) {
     }
 
     const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle' || urlPath === '/api/monitor/system/action' || urlPath === '/api/monitor/auto-presets' || urlPath === '/api/monitor/visible-accounts' || urlPath.startsWith('/api/monitor/human-profile') || urlPath === '/api/monitor/auto-revive' || urlPath === '/api/monitor/hit-return' || urlPath.startsWith('/api/monitor/sustained-mode') || urlPath.startsWith('/api/monitor/char-spots') || urlPath === '/api/monitor/auto-party' || urlPath === '/api/monitor/group-hunt-to-leader' || urlPath.startsWith('/api/monitor/move-all') || urlPath === '/api/monitor/locations' || urlPath.startsWith('/api/monitor/follow-char') || urlPath.startsWith('/api/monitor/treasure') || urlPath.startsWith('/api/monitor/attacker-blacklist') || urlPath.startsWith('/api/monitor/ai/') || urlPath === '/api/monitor/accounts' || urlPath.startsWith('/api/monitor/login/');
-    const isGameClientApiPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/find-spotted' || urlPath === '/api/monitor/treasure' || urlPath === '/api/monitor/attacker-blacklist' || urlPath === '/api/rev' || urlPath === '/api/sync';
+    const isGameClientApiPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/find-spotted' || urlPath === '/api/monitor/treasure' || urlPath === '/api/monitor/attacker-blacklist' || urlPath === '/api/monitor/locations' || urlPath === '/api/rev' || urlPath === '/api/sync';
     const isQueryAuthAllowedPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/find-spotted' || urlPath === '/api/monitor/treasure' || urlPath === '/api/monitor/attacker-blacklist' || (req.method === 'GET' && isMonitorUiPath);
     if (originHdr) {
-      const originOk = isMonitorUiPath
-        ? (isExtOrEmptyOrigin || isAllowedMonitorOrigin(originHdr))
-        : (isGameClientApiPath ? (isExtOrEmptyOrigin || isAllowedGameClientOrigin(originHdr)) : (isExtOrEmptyOrigin || isAllowedMonitorOrigin(originHdr)));
+      const originOk = (isMonitorUiPath && isGameClientApiPath)
+        ? (isExtOrEmptyOrigin || isAllowedMonitorOrigin(originHdr) || isAllowedGameClientOrigin(originHdr))
+        : (isMonitorUiPath
+            ? (isExtOrEmptyOrigin || isAllowedMonitorOrigin(originHdr))
+            : (isGameClientApiPath ? (isExtOrEmptyOrigin || isAllowedGameClientOrigin(originHdr)) : (isExtOrEmptyOrigin || isAllowedMonitorOrigin(originHdr))));
       if (!originOk) return sendJson(res, 403, { ok: false, error: 'FORBIDDEN_ORIGIN' });
     }
     let providedToken = String(req.headers['x-edison-token'] || '');
@@ -14532,20 +14552,54 @@ function startServer(opts = {}) {
         }
       }
       const curSnap = readScriptSnapshot(latestScriptFile, latestCache);
-      if (curSnap && curSnap.version && compareEdisonSemver(incomingVer, curSnap.version) <= 0) {
-        return sendJson(res, 200, { ok: true, updated: false, version: curSnap.version });
+      const cmp = (curSnap && curSnap.version) ? compareEdisonSemver(incomingVer, curSnap.version) : 1;
+      const sameVerNewSha = cmp === 0 && !!expectedSha1 && curSnap && curSnap.sha1 !== expectedSha1;
+      let scriptUpdated = false;
+      let nextSnap = curSnap;
+      if (cmp > 0 || sameVerNewSha) {
+        try {
+          atomicWriteFile(latestScriptFile, content);
+          latestCache.checkedAt = 0;
+          latestCache.entry = null;
+          nextSnap = readScriptSnapshot(latestScriptFile, latestCache);
+          scriptUpdated = true;
+          console.log('[EdisonPeerSync] 已接收主控端推送更新腳本：v' + (nextSnap ? nextSnap.version : incomingVer) + (sameVerNewSha ? ('（同版修補 #' + expectedSha1.slice(0, 8) + '）') : ''));
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: String(err?.message || err) });
+        }
       }
-      try {
-        atomicWriteFile(latestScriptFile, content);
-        latestCache.checkedAt = 0;
-        latestCache.entry = null;
-        const nextSnap = readScriptSnapshot(latestScriptFile, latestCache);
-        scheduleMonitorBroadcast(true);
-        console.log('[EdisonPeerSync] 已接收主控端推送更新腳本：v' + (nextSnap ? nextSnap.version : incomingVer));
-        return sendJson(res, 200, { ok: true, updated: true, version: nextSnap ? nextSnap.version : incomingVer });
-      } catch (err) {
-        return sendJson(res, 500, { ok: false, error: String(err?.message || err) });
+      // Optional loader shell sync
+      let loaderUpdated = false;
+      let loaderVerOut = '';
+      const loaderContent = typeof body?.loaderContent === 'string' ? body.loaderContent : '';
+      const loaderVer = String(body?.loaderVersion || '').trim();
+      const loaderSha1 = String(body?.loaderSha1 || '').trim().toLowerCase();
+      if (loaderScriptFile && loaderContent.length >= 2000 && loaderContent.includes('// ==UserScript==') && loaderContent.includes('EDISON_LOADER') && parseEdisonSemver(loaderVer)) {
+        const actualLoaderSha = crypto.createHash('sha1').update(loaderContent, 'utf8').digest('hex');
+        if (!loaderSha1 || actualLoaderSha === loaderSha1) {
+          const curLoader = readScriptSnapshot(loaderScriptFile, loaderCache);
+          const lCmp = (curLoader && curLoader.version) ? compareEdisonSemver(loaderVer, curLoader.version) : 1;
+          if (lCmp > 0 || (lCmp === 0 && curLoader && curLoader.sha1 !== actualLoaderSha)) {
+            try {
+              atomicWriteFile(loaderScriptFile, loaderContent);
+              loaderCache.checkedAt = 0;
+              loaderCache.entry = null;
+              const nextLoader = readScriptSnapshot(loaderScriptFile, loaderCache);
+              loaderUpdated = true;
+              loaderVerOut = nextLoader ? nextLoader.version : loaderVer;
+              console.log('[EdisonPeerSync] 已同步更新本機載入殼：v' + loaderVerOut);
+            } catch (_) {}
+          }
+        }
       }
+      if (scriptUpdated || loaderUpdated) scheduleMonitorBroadcast(true);
+      return sendJson(res, 200, {
+        ok: true,
+        updated: scriptUpdated,
+        version: nextSnap ? nextSnap.version : incomingVer,
+        loaderUpdated,
+        loaderVersion: loaderVerOut
+      });
     }
 
     if (req.method === 'POST' && urlPath === '/api/sync') {

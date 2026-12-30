@@ -114,11 +114,11 @@ function createLoaderHarness(loaderSrc, opts = {}) {
     createElement(tag) { return makeEl(tag); }
   };
 
-  const gmSetValue = (k, v) => {
+  const gmSetValue = (k, v, remote = false) => {
     const prev = gmStore.get(k);
     gmStore.set(k, v);
     const cbs = gmListeners.get(k);
-    if (cbs) for (const cb of cbs) cb(k, prev, v, false);
+    if (cbs) for (const cb of cbs) cb(k, prev, v, remote);
   };
   const gmGetValue = (k, d) => (gmStore.has(k) ? gmStore.get(k) : d);
   const gmDeleteValue = (k) => { gmStore.delete(k); };
@@ -161,7 +161,8 @@ function createLoaderHarness(loaderSrc, opts = {}) {
     console: { log() {}, warn() {}, error() {} },
     sessionStorage: {
       getItem: (k) => (ssMap.has(k) ? ssMap.get(k) : null),
-      setItem: (k, v) => ssMap.set(k, String(v))
+      setItem: (k, v) => ssMap.set(k, String(v)),
+      removeItem: (k) => ssMap.delete(k)
     },
     setTimeout: (fn, ms) => {
       const id = setTimeout(fn, Math.min(Number(ms) || 0, 50));
@@ -169,6 +170,8 @@ function createLoaderHarness(loaderSrc, opts = {}) {
       return id;
     },
     clearTimeout: (id) => clearTimeout(id),
+    setInterval: () => 0,
+    clearInterval: () => {},
     GM_getValue: gmGetValue,
     GM_setValue: gmSetValue,
     GM_deleteValue: gmDeleteValue,
@@ -191,6 +194,7 @@ function createLoaderHarness(loaderSrc, opts = {}) {
     pageWin,
     doc,
     gmStore,
+    emitRemoteGm: (k, v) => gmSetValue(k, v, true),
     menuCommands,
     xhrCalls,
     getReloaded: () => reloaded,
@@ -270,9 +274,172 @@ test('local loader: multi-tab GM cache reuse avoids redundant 4.9MB HTTP downloa
     assert.equal(fetched.meta.version, '7.2.12-gemini');
     const afterLatestHits = h.xhrCalls.filter((x) => x.url.includes('/script/latest.js')).length;
     assert.equal(afterLatestHits, beforeLatestHits, 'fetchLatest should reuse verified GM cache without re-downloading /script/latest.js');
-    assert.equal(h.menuCommands.length, 5);
+    assert.equal(h.menuCommands.length, 6);
   } finally {
     h.cleanup();
+  }
+});
+
+test('local loader: cross-tab GM update propagates to running tab with 0 HTTP traffic and auto hot-updates', async () => {
+  const v1 = makeSampleUserscript('7.2.11-gemini');
+  const v2 = makeSampleUserscript('7.2.12-gemini');
+  const sha1 = sha1Hex(v1);
+  const sha2 = sha1Hex(v2);
+  const hotCalls = [];
+
+  const h = createLoaderHarness(localLoaderSrc, {
+    initialGm: {
+      __edison_loader_code_v2: v1,
+      __edison_loader_meta_v2: JSON.stringify({ version: '7.2.11-gemini', sha1, coreAbi: 'core-abi-v1', size: v1.length })
+    },
+    onXhr: (d) => {
+      if (d.url.includes('/script/meta')) {
+        return { status: 200, responseText: JSON.stringify({ ok: true, version: '7.2.11-gemini', sha1, coreAbi: 'core-abi-v1' }) };
+      }
+      return { status: 404, responseText: '' };
+    }
+  });
+  try {
+    await h.flush();
+    // Simulate in-world runtime with hotUpdate support
+    h.pageWin[Symbol.for('__w_rt_state_v1')] = { G: { inWorld: true, inPk: false } };
+    h.pageWin[Symbol.for('__w_rt_core_args_v1')] = { coreAbi: 'core-abi-v1', args: [] };
+    h.pageWin[Symbol.for('__w_rt_active_runtime_v1')] = {
+      hotUpdate: async (opts) => { hotCalls.push(opts); return { ok: true, swapped: true }; }
+    };
+    const xhrBefore = h.xhrCalls.length;
+
+    // Another tab writes v2 into GM storage -> fires remote GM_addValueChangeListener
+    h.gmStore.set('__edison_loader_code_v2', v2);
+    h.emitRemoteGm('__edison_loader_meta_v2', JSON.stringify({ version: '7.2.12-gemini', sha1: sha2, coreAbi: 'core-abi-v1', size: v2.length }));
+    await new Promise((r) => setTimeout(r, 120));
+
+    assert.equal(hotCalls.length, 1, 'running tab should auto hot-update from cross-tab GM cache');
+    assert.equal(hotCalls[0].via, 'local-loader-cross-tab');
+    assert.equal(h.xhrCalls.length, xhrBefore, 'cross-tab propagation must require 0 HTTP requests');
+    assert.equal(h.api().info().runningSha1, sha2);
+    assert.equal(h.api().info().runningVersion, '7.2.12-gemini');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('local loader: defers auto hot-update while actively in PK and blocks silent downgrade', async () => {
+  const vNew = makeSampleUserscript('7.2.12-gemini');
+  const vOld = makeSampleUserscript('7.2.3-gemini');
+  const shaNew = sha1Hex(vNew);
+  const shaOld = sha1Hex(vOld);
+
+  // 1) Downgrade guard: running 7.2.12 must not silently downgrade to 7.2.3
+  const hDown = createLoaderHarness(localLoaderSrc, {
+    initialGm: {
+      __edison_loader_code_v2: vNew,
+      __edison_loader_meta_v2: JSON.stringify({ version: '7.2.12-gemini', sha1: shaNew, coreAbi: 'core-abi-v1', size: vNew.length })
+    },
+    onXhr: (d) => {
+      if (d.url.includes('/script/meta')) {
+        return { status: 200, responseText: JSON.stringify({ ok: true, version: '7.2.3-gemini', sha1: shaOld, coreAbi: 'core-abi-v1' }) };
+      }
+      return { status: 200, responseText: vOld };
+    }
+  });
+  try {
+    await hDown.flush();
+    assert.equal(hDown.getReloaded(), 0, 'must NOT reload to downgrade newer running version');
+    assert.equal(hDown.api().info().runningVersion, '7.2.12-gemini');
+  } finally {
+    hDown.cleanup();
+  }
+
+  // 2) PK deferral: when G.inPk is true, hotUpdate must NOT fire immediately
+  const v1 = makeSampleUserscript('7.2.11-gemini');
+  const sha1 = sha1Hex(v1);
+  const hotCalls = [];
+  const hPk = createLoaderHarness(localLoaderSrc, {
+    initialGm: {
+      __edison_loader_code_v2: v1,
+      __edison_loader_meta_v2: JSON.stringify({ version: '7.2.11-gemini', sha1, coreAbi: 'core-abi-v1', size: v1.length })
+    },
+    onXhr: (d) => {
+      if (d.url.includes('/script/meta')) {
+        return { status: 200, responseText: JSON.stringify({ ok: true, version: '7.2.11-gemini', sha1, coreAbi: 'core-abi-v1' }) };
+      }
+      return { status: 404, responseText: '' };
+    }
+  });
+  try {
+    await hPk.flush();
+    hPk.pageWin[Symbol.for('__w_rt_state_v1')] = { G: { inWorld: true, inPk: true } };
+    hPk.pageWin[Symbol.for('__w_rt_core_args_v1')] = { coreAbi: 'core-abi-v1', args: [] };
+    hPk.pageWin[Symbol.for('__w_rt_active_runtime_v1')] = {
+      hotUpdate: async (opts) => { hotCalls.push(opts); return { ok: true, swapped: true }; }
+    };
+    hPk.gmStore.set('__edison_loader_code_v2', vNew);
+    hPk.emitRemoteGm('__edison_loader_meta_v2', JSON.stringify({ version: '7.2.12-gemini', sha1: shaNew, coreAbi: 'core-abi-v1', size: vNew.length }));
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(hotCalls.length, 0, 'must defer auto hot-update while actively in PK');
+  } finally {
+    hPk.cleanup();
+  }
+});
+
+test('GitHub loader: raw fallback detects same-version same-size hotfix via SHA-1 and blocks dual-source downgrade', async () => {
+  const vA = makeSampleUserscript('7.2.12-gemini', '// hotfix A1');
+  const vB = makeSampleUserscript('7.2.12-gemini', '// hotfix B2');
+  assert.equal(vA.length, vB.length, 'must have identical byte length to test SHA-1 detection');
+  const shaA = sha1Hex(vA);
+  const shaB = sha1Hex(vB);
+  assert.notEqual(shaA, shaB);
+
+  const hotCalls = [];
+  const h = createLoaderHarness(ghLoaderSrc, {
+    initialGm: {
+      __edison_gh_loader_cfg_v1: JSON.stringify({ mode: 'github-only', syncProfiles: false }),
+      __edison_gh_loader_code_v1: vA,
+      __edison_gh_loader_meta_v1: JSON.stringify({ source: 'github-raw', version: '7.2.12-gemini', sha: 'raw:' + shaA, contentSha1: shaA, coreAbi: 'core-abi-v1', size: vA.length })
+    },
+    onXhr: (d) => {
+      if (d.url.includes('/git/trees/')) return { status: 403, responseText: 'rate limited' };
+      if (d.url.includes('raw.githubusercontent.com')) return { status: 200, responseText: vB };
+      return { status: 404, responseText: '' };
+    }
+  });
+  try {
+    h.pageWin[Symbol.for('__w_rt_state_v1')] = { G: { inWorld: true, inPk: false } };
+    h.pageWin[Symbol.for('__w_rt_core_args_v1')] = { coreAbi: 'core-abi-v1', args: [] };
+    h.pageWin[Symbol.for('__w_rt_active_runtime_v1')] = {
+      hotUpdate: async (opts) => { hotCalls.push(opts); return { ok: true, swapped: true }; }
+    };
+    await h.flush();
+    assert.equal(hotCalls.length, 1, 'raw fallback MUST detect same-version same-size hotfix via content SHA-1 and auto hot-update');
+    assert.equal(h.api().info().runningSha1, shaB);
+  } finally {
+    h.cleanup();
+  }
+
+  // Dual-source downgrade protection: running local 7.2.12 must not downgrade to older GitHub 7.2.3
+  const vOld = makeSampleUserscript('7.2.3-gemini');
+  const blobOld = gitBlobSha1Hex(vOld);
+  const hNoDown = createLoaderHarness(ghLoaderSrc, {
+    initialGm: {
+      __edison_gh_loader_cfg_v1: JSON.stringify({ mode: 'github-only', syncProfiles: false }),
+      __edison_gh_loader_code_v1: vB,
+      __edison_gh_loader_meta_v1: JSON.stringify({ source: 'local', version: '7.2.12-gemini', sha: 'local:' + shaB, contentSha1: shaB, coreAbi: 'core-abi-v1', size: vB.length })
+    },
+    onXhr: (d) => {
+      if (d.url.includes('/git/trees/')) {
+        return { status: 200, responseText: JSON.stringify({ sha: 'commit123', tree: [{ type: 'blob', path: 'Edison修改器-latest.user.js', sha: blobOld }] }) };
+      }
+      if (d.url.includes('/git/blobs/' + blobOld)) return { status: 200, responseText: vOld };
+      return { status: 404, responseText: '' };
+    }
+  });
+  try {
+    await hNoDown.flush();
+    assert.equal(hNoDown.getReloaded(), 0, 'GitHub loader must NOT downgrade newer local 7.2.12 to older GitHub 7.2.3');
+    assert.equal(hNoDown.api().info().runningVersion, '7.2.12-gemini');
+  } finally {
+    hNoDown.cleanup();
   }
 });
 

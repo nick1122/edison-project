@@ -85,21 +85,23 @@ test('fp/diag hardening eliminates toString own-property leaks, WebGPU/UA mismat
   assert.match(source,/for\(const reqFile of GUARD_WATCH_FILES\)\{if\(!urlMap\[reqFile\]\)urlMap\[reqFile\]=location\.origin\+'\/js\/'\+reqFile;\}/);
 });
 
-test('S3 20261229lo core, protocol, and guard baselines are updated with prior hashes preserved',()=>{
-  assert.match(source,/__CORE_BASE_S3=Object\.freeze\(\{ver:"20261229lo",byteLen:196016,sha1:"ca54c6f5116e"/);
-  assert.match(source,/CORE_AUDITED_SHA1S=new Set\([^\n]{0,220}'35b39715d88d'/);
-  assert.match(source,/s3:Object\.freeze\(\{ver:'20261229lo',byteLen:69680,sha1:'34a12a5aea33',sha256:'5c00142b6dee5f06'\}\)/);
-  assert.match(source,/PROTO_AUDITED_SHA1S=new Set\([^\n]{0,200}'0d3e8cdcff05'/);
+test('S3 20261229kt core, protocol, and guard baselines are updated with prior hashes preserved',()=>{
+  assert.match(source,/__CORE_BASE_S3=Object\.freeze\(\{ver:"20261229kt",byteLen:196266,sha1:"2dd2b06a6ba7"/);
+  assert.match(source,/CORE_AUDITED_SHA1S=new Set\([^\n]{0,260}'ca54c6f5116e'[^\n]{0,260}'35b39715d88d'/);
+  assert.match(source,/s3:Object\.freeze\(\{ver:'20261228kb',byteLen:69711,sha1:'a7953fa1553d',sha256:'ee48ab4a5637bb8c'\}\)/);
+  assert.match(source,/PROTO_AUDITED_SHA1S=new Set\([^\n]{0,260}'34a12a5aea33'[^\n]{0,260}'0d3e8cdcff05'/);
   assert.match(source,/'xmaslogin\.js':Object\.freeze\(\{sha1:'dffc259a34f2',hits:Object\.freeze\(\[\]\)\}\)/);
 });
 
-test('S2 20261228fr core baseline and inviteHello per-account privacy isolation are wired',()=>{
-  assert.match(source,/__CORE_BASE_S2=Object\.freeze\(\{ver:"20261228fr",byteLen:194112,sha1:"01050659adda"/);
-  assert.match(source,/"hud\.js":"20261227wm"/);
+test('S2 20261229kt core baseline and inviteHello per-account privacy isolation are wired',()=>{
+  assert.match(source,/__CORE_BASE_S2=Object\.freeze\(\{ver:"20261229kt",byteLen:195142,sha1:"2d3df1b6acb1"/);
+  assert.match(source,/"hud\.js":"20261229us"/);
+  assert.match(source,/"slstep\.js":"20261228fv"/);
+  assert.match(source,/"pweye\.js"/);
   assert.match(source,/"invite\.js":"20261228fr"/);
   assert.match(source,/"daily\.js":"20261228fr"/);
   assert.match(source,/"market\.js":"20261227rk"/);
-  assert.match(source,/CORE_AUDITED_SHA1S=new Set\([^\n]{0,200}'0491be8711b1'/);
+  assert.match(source,/CORE_AUDITED_SHA1S=new Set\([^\n]{0,260}'01050659adda'[^\n]{0,260}'0491be8711b1'/);
   assert.match(source,/__r0\.__L1_fpInviteHello=function\(raw\)/);
   assert.match(source,/__edWrapMethod\(conn,'inviteHello'/);
 });

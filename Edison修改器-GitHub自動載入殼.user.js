@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Edison修改器 (GitHub自動載入殼)
 // @namespace    https://webl1.com/
-// @version      7.2.12-gh-loader-v2
-// @description  直連 GitHub 公開 Repo 免 Token 自動抓取最新 Edison 修改器與角色設定檔（0ms 快取秒開、ETag 304 零限額檢查、SHA-1 校驗、⚡免重整熱更新與本機雙源備援）
+// @version      7.2.12-gh-loader-v3
+// @description  直連 GitHub 公開 Repo 免 Token 自動抓取最新 Edison 修改器與角色設定檔（0ms 快取秒開、ETag 304 零限額定時巡檢、多分頁即時傳播、防降版保護、遊戲中自動免重整熱更新與本機雙源備援）
 // @updateURL    https://raw.githubusercontent.com/nick1122/edison-project/main/Edison%E4%BF%AE%E6%94%B9%E5%99%A8-GitHub%E8%87%AA%E5%8B%95%E8%BC%89%E5%85%A5%E6%AE%BC.user.js
 // @downloadURL  https://raw.githubusercontent.com/nick1122/edison-project/main/Edison%E4%BF%AE%E6%94%B9%E5%99%A8-GitHub%E8%87%AA%E5%8B%95%E8%BC%89%E5%85%A5%E6%AE%BC.user.js
 // @match        https://s2.webl1.com/*
@@ -27,7 +27,11 @@
 (function () {
   'use strict';
 
-  const LOADER_VERSION = '7.2.12-gh-loader-v2';
+  const LOADER_VERSION = '7.2.12-gh-loader-v3';
+  const PERIODIC_CHECK_MS = 10 * 60 * 1000;
+  const FOCUS_RECHECK_MIN_MS = 2 * 60 * 1000;
+  const RELOAD_GUARD_WINDOW_MS = 60000;
+  const RELOAD_GUARD_MAX_TRIES = 2;
   const DEFAULT_GH_CFG = {
     repo: 'nick1122/edison-project',
     branch: 'main',
@@ -94,6 +98,29 @@
     const r0 = getR0Ref();
     return pageWin[CORE_ARGS_SYM] || (r0 && r0[CORE_ARGS_SYM]) || null;
   };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const parseSemver = (v) => {
+    const m = /(\d+)\.(\d+)\.(\d+)(?:[^\d]*(\d+))?/.exec(String(v || ''));
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4] || 0)] : null;
+  };
+  const compareSemver = (a, b) => {
+    const pa = parseSemver(a);
+    const pb = parseSemver(b);
+    if (!pa || !pb) return 0;
+    for (let i = 0; i < 4; i++) {
+      if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+    }
+    return 0;
+  };
+  const isActivelyInPk = () => {
+    try {
+      const r0 = getR0Ref();
+      const snap = r0?.__L1_liveCtl?.snapshot?.();
+      if (snap && (snap.inPk || snap.pkActive || snap.manualPause)) return true;
+      if (r0?.G?.inPk) return true;
+    } catch (_) {}
+    return false;
+  };
   const extractCoreAbi = (code, fallback) => {
     const m = /EDISON_CORE_ABI\s*=\s*['"]([^'"]+)['"]/.exec(String(code || ''));
     return m ? m[1] : String(fallback || '');
@@ -116,6 +143,7 @@
       token: String(saved.token || '').trim(),
       mode: ['github-first', 'local-first', 'github-only'].includes(saved.mode) ? saved.mode : DEFAULT_GH_CFG.mode,
       syncProfiles: saved.syncProfiles !== false,
+      autoHotUpdate: saved.autoHotUpdate !== false,
       localUrl: String(saved.localUrl || DEFAULT_GH_CFG.localUrl).trim().replace(/\/+$/, '')
     };
   }
@@ -129,7 +157,23 @@
   let bannerHost = null;
   let bannerRoot = null;
   let hideTimer = 0;
+  let retryTimer = 0;
+  let deferredHotTimer = 0;
+  let retryFailCount = 0;
   let booted = false;
+  let lastSyncOkAt = 0;
+  let lastSyncCheckAt = 0;
+  let applyingSha = '';
+  let pendingUpdate = null;
+
+  // Strictly tracks what THIS tab is actually running (never overwritten by remote GM_addValueChangeListener)
+  const runningState = {
+    version: '',
+    sha1: '',
+    sourceSha: '',
+    coreAbi: '',
+    bootedAt: 0
+  };
 
   function removeBanner() {
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
@@ -389,7 +433,20 @@
     return fn(scopedGet, scopedSet, scopedDel, scopedWatch, scopedXhr, pageWin, syncCfg || null);
   }
 
-  function runEdison(code, syncCfg) {
+  function markRunning(code, meta) {
+    runningState.version = String(meta?.version || extractVersionFromCode(code || '') || runningState.version || 'latest');
+    const rawSha = String(meta?.contentSha1 || meta?.sha1 || '').toLowerCase();
+    if (/^[0-9a-f]{40}$/.test(rawSha)) runningState.sha1 = rawSha;
+    if (meta?.sha) runningState.sourceSha = String(meta.sha);
+    runningState.coreAbi = String(meta?.coreAbi || extractCoreAbi(code, runningState.coreAbi || ''));
+    runningState.bootedAt = Date.now();
+    clearReloadGuardIfMatched(runningState.sha1 || runningState.sourceSha);
+    if (pendingUpdate && runningState.sha1 && pendingUpdate.meta.contentSha1 === runningState.sha1) {
+      pendingUpdate = null;
+    }
+  }
+
+  function runEdison(code, syncCfg, meta) {
     if (booted) return;
     let fn;
     try {
@@ -399,6 +456,7 @@
       throw compileErr;
     }
     booted = true;
+    markRunning(code, meta);
     try {
       invokeCompiledEdison(fn, syncCfg);
     } catch (runErr) {
@@ -621,20 +679,53 @@
     return { added, updated, total: Object.keys(nextProfiles).length };
   }
 
-  function reloadOnceForSha(sha, msg) {
-    let lastSha = '';
-    let ssOk = false;
-    try { lastSha = sessionStorage.getItem(RELOAD_GUARD_KEY) || ''; ssOk = true; } catch (_) {}
-    if (!ssOk) {
-      const rec = readJson(RELOAD_GUARD_KEY);
-      if (rec && rec.sha === sha && (Date.now() - (Number(rec.at) || 0)) < 120000) lastSha = rec.sha;
+  function readReloadGuard() {
+    try {
+      const raw = sessionStorage.getItem(RELOAD_GUARD_KEY);
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (p && typeof p === 'object') return p;
+      }
+    } catch (_) {}
+    const gmRec = readJson(RELOAD_GUARD_KEY);
+    return (gmRec && typeof gmRec === 'object') ? gmRec : null;
+  }
+
+  function writeReloadGuard(rec) {
+    const str = JSON.stringify(rec);
+    try { sessionStorage.setItem(RELOAD_GUARD_KEY, str); return; } catch (_) {}
+    gmSet(RELOAD_GUARD_KEY, str);
+  }
+
+  function clearReloadGuardIfMatched(sha) {
+    if (!sha) return;
+    const rec = readReloadGuard();
+    if (rec && String(rec.sha || '').toLowerCase() === String(sha).toLowerCase()) {
+      try { sessionStorage.removeItem(RELOAD_GUARD_KEY); } catch (_) {}
+      gmDel(RELOAD_GUARD_KEY);
     }
-    if (sha && lastSha === sha) return false;
-    if (ssOk) {
-      try { if (sha) sessionStorage.setItem(RELOAD_GUARD_KEY, sha); } catch (_) {}
-    } else if (sha) {
-      gmSet(RELOAD_GUARD_KEY, JSON.stringify({ sha, at: Date.now() }));
+  }
+
+  function verifyCachePersisted(expectedLen) {
+    try {
+      const c = gmGet(CODE_KEY, '');
+      if (typeof c !== 'string' || c.length < 50000 || !SCRIPT_INTEGRITY_RE.test(c)) return false;
+      if (expectedLen && c.length !== expectedLen) return false;
+      return true;
+    } catch (_) {
+      return false;
     }
+  }
+
+  function reloadOnceForSha(sha, msg, expectedLen) {
+    const normSha = String(sha || '').toLowerCase();
+    if (!verifyCachePersisted(expectedLen)) return false;
+    const now = Date.now();
+    const rec = readReloadGuard();
+    const sameWindow = !!(rec && String(rec.sha || '').toLowerCase() === normSha && (now - (Number(rec.at) || 0)) < RELOAD_GUARD_WINDOW_MS);
+    const tries = sameWindow ? (Number(rec.tries) || 1) : 0;
+    if (normSha && tries >= RELOAD_GUARD_MAX_TRIES) return false;
+    if (normSha) writeReloadGuard({ sha: normSha, at: now, tries: tries + 1 });
     showBanner({ tone: 'ok', title: '🐙 Edison GitHub 自動更新', message: msg });
     setTimeout(() => { try { location.reload(); } catch (_) {} }, 350);
     return true;
@@ -656,8 +747,10 @@
       throw new Error('GitHub Raw 腳本不完整（長度 ' + (code ? code.length : 0) + '）');
     }
     const version = extractVersionFromCode(code);
-    const pseudoSha = 'raw:' + version + ':' + code.length;
-    const scriptUpdated = !booted || !cachedMeta || opts.forceRedownload || cachedMeta.version !== version || cachedMeta.size !== code.length;
+    const contentSha1 = await computeSha1Hex(code);
+    const pseudoSha = contentSha1 ? ('raw:' + contentSha1) : ('raw:' + version + ':' + code.length);
+    const sameRunning = !!(booted && contentSha1 && runningState.sha1 && runningState.sha1 === contentSha1);
+    const scriptUpdated = !booted || !!opts.forceRedownload || !sameRunning;
 
     let profResult = null;
     if (opts.forceProfiles || cfg.syncProfiles) {
@@ -670,7 +763,8 @@
     }
     return {
       source: 'github-raw',
-      sha: scriptUpdated ? pseudoSha : (cachedMeta?.sha || pseudoSha),
+      sha: pseudoSha,
+      contentSha1,
       treeEtag: cachedMeta?.treeEtag || '',
       version,
       code: scriptUpdated ? code : '',
@@ -683,7 +777,7 @@
   async function fetchFromGitHub(cfg, cachedMeta, opts) {
     const apiBase = 'https://api.github.com/repos/' + cfg.repo;
     const treeHeaders = ghHeaders(cfg.token, 'application/vnd.github+json');
-    const canUseEtag = !!(booted && cachedMeta && cachedMeta.treeEtag && !opts.forceRedownload && !opts.forceProfiles && (!cfg.syncProfiles || !!cachedMeta.profilesSha));
+    const canUseEtag = !!(booted && cachedMeta && cachedMeta.treeEtag && runningState.sha1 && runningState.sha1 === String(cachedMeta.contentSha1 || '').toLowerCase() && !opts.forceRedownload && !opts.forceProfiles && (!cfg.syncProfiles || !!cachedMeta.profilesSha));
     if (canUseEtag) {
       treeHeaders['If-None-Match'] = cachedMeta.treeEtag;
     }
@@ -696,7 +790,6 @@
         8000
       );
     } catch (err) {
-      // Unauthenticated GitHub API rate-limited (403) -> seamlessly fall back to raw.githubusercontent.com
       if (!cfg.token && (err?.status === 403 || err?.status === 429)) {
         return fetchFromGitHubRawFallback(cfg, cachedMeta, opts);
       }
@@ -707,6 +800,7 @@
       return {
         source: 'github',
         sha: cachedMeta.sha,
+        contentSha1: cachedMeta.contentSha1 || '',
         treeEtag: treeRes.etag || cachedMeta.treeEtag,
         version: cachedMeta.version || 'latest',
         code: '',
@@ -719,6 +813,7 @@
     const tree = JSON.parse(treeRes.text);
     if (!tree || !Array.isArray(tree.tree)) throw new Error('無法讀取 GitHub 檔案樹');
     const treeEtag = treeRes.etag || cachedMeta?.treeEtag || '';
+    const immutableRef = String(tree.sha || cfg.branch);
 
     const scriptNode = tree.tree.find((x) => x && x.type === 'blob' && x.path === cfg.scriptPath);
     if (!scriptNode || !scriptNode.sha) {
@@ -728,30 +823,50 @@
     let scriptUpdated = false;
     let code = '';
     let version = cachedMeta?.version || 'latest';
+    let contentSha1 = cachedMeta?.contentSha1 || '';
+    const diskMeta = readJson(META_KEY);
+    const tabMatchesNode = !!(booted && runningState.sourceSha && runningState.sourceSha === scriptNode.sha);
 
-    if (opts.forceRedownload || !booted || !cachedMeta || cachedMeta.sha !== scriptNode.sha) {
-      try {
-        code = await gmRequest(
-          apiBase + '/git/blobs/' + scriptNode.sha,
-          ghHeaders(cfg.token, 'application/vnd.github.raw+json'),
-          20000
-        );
-      } catch (err) {
-        if (!cfg.token && (err?.status === 403 || err?.status === 429)) {
-          code = await gmRequest(rawGithubUrl(cfg, cfg.branch, cfg.scriptPath) + '?t=' + Date.now(), {}, 20000);
-        } else {
-          throw err;
+    if (opts.forceRedownload || !tabMatchesNode) {
+      // Reuse already-downloaded GM cache if another tab just fetched this exact Git blob SHA
+      if (!opts.forceRedownload && diskMeta && diskMeta.sha === scriptNode.sha) {
+        const diskCode = gmGet(CODE_KEY, '');
+        if (typeof diskCode === 'string' && diskCode.length >= 50000 && SCRIPT_INTEGRITY_RE.test(diskCode)) {
+          const diskBlobSha = await computeGitBlobSha1Hex(diskCode);
+          if (!diskBlobSha || diskBlobSha === String(scriptNode.sha).toLowerCase()) {
+            code = diskCode;
+            contentSha1 = (await computeSha1Hex(code)) || diskMeta.contentSha1 || '';
+            version = extractVersionFromCode(code);
+            scriptUpdated = !(booted && contentSha1 && runningState.sha1 === contentSha1);
+          }
         }
       }
-      if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
-        throw new Error('GitHub 下載的腳本不完整（長度 ' + (code ? code.length : 0) + '）');
+      if (!code) {
+        try {
+          code = await gmRequest(
+            apiBase + '/git/blobs/' + scriptNode.sha,
+            ghHeaders(cfg.token, 'application/vnd.github.raw+json'),
+            20000
+          );
+        } catch (err) {
+          if (!cfg.token && (err?.status === 403 || err?.status === 429)) {
+            // Use immutable commit/tree ref to bypass Fastly's 5-min branch CDN cache!
+            code = await gmRequest(rawGithubUrl(cfg, immutableRef, cfg.scriptPath) + '?t=' + Date.now(), {}, 20000);
+          } else {
+            throw err;
+          }
+        }
+        if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
+          throw new Error('GitHub 下載的腳本不完整（長度 ' + (code ? code.length : 0) + '）');
+        }
+        const actualBlobSha = await computeGitBlobSha1Hex(code);
+        if (actualBlobSha && actualBlobSha !== String(scriptNode.sha).toLowerCase()) {
+          throw new Error('GitHub 腳本 Blob SHA-1 校驗不符（預期 ' + String(scriptNode.sha).slice(0, 8) + '，實得 ' + actualBlobSha.slice(0, 8) + '）');
+        }
+        contentSha1 = await computeSha1Hex(code);
+        version = extractVersionFromCode(code);
+        scriptUpdated = !!opts.forceRedownload || !booted || !(contentSha1 && runningState.sha1 === contentSha1);
       }
-      const actualBlobSha = await computeGitBlobSha1Hex(code);
-      if (actualBlobSha && actualBlobSha !== String(scriptNode.sha).toLowerCase()) {
-        throw new Error('GitHub 腳本 Blob SHA-1 校驗不符（預期 ' + String(scriptNode.sha).slice(0, 8) + '，實得 ' + actualBlobSha.slice(0, 8) + '）');
-      }
-      version = extractVersionFromCode(code);
-      scriptUpdated = true;
     }
 
     let profResult = null;
@@ -769,7 +884,7 @@
           );
         } catch (err) {
           if (!cfg.token && (err?.status === 403 || err?.status === 429)) {
-            profText = await gmRequest(rawGithubUrl(cfg, cfg.branch, cfg.profilesPath) + '?t=' + Date.now(), {}, 12000);
+            profText = await gmRequest(rawGithubUrl(cfg, immutableRef, cfg.profilesPath) + '?t=' + Date.now(), {}, 12000);
           } else {
             throw err;
           }
@@ -785,6 +900,7 @@
     return {
       source: 'github',
       sha: scriptNode.sha,
+      contentSha1,
       treeEtag: profilesFailed ? '' : treeEtag,
       version,
       code,
@@ -809,7 +925,8 @@
     let scriptUpdated = false;
     const diskMeta = readJson(META_KEY);
     const forceRedownload = !!(opts && opts.forceRedownload);
-    if (forceRedownload || !booted || !cachedMeta || (cachedMeta.sha !== localShaKey && cachedMeta.contentSha1 !== wantSha)) {
+    const sameRunning = !!(booted && runningState.sha1 && runningState.sha1 === wantSha);
+    if (forceRedownload || !sameRunning) {
       if (!forceRedownload && diskMeta && (diskMeta.sha === localShaKey || diskMeta.contentSha1 === wantSha)) {
         const diskCode = gmGet(CODE_KEY, '');
         if (typeof diskCode === 'string' && diskCode.length >= 50000 && SCRIPT_INTEGRITY_RE.test(diskCode)) {
@@ -850,13 +967,24 @@
 
   function tryWarmBoot(code) {
     if (booted) return true;
+    const warmMeta = {
+      version: cachedMeta?.version || extractVersionFromCode(code),
+      sha: cachedMeta?.sha || '',
+      contentSha1: (cachedMeta && Number(cachedMeta.size) === code.length) ? String(cachedMeta.contentSha1 || '').toLowerCase() : '',
+      coreAbi: cachedMeta?.coreAbi || extractCoreAbi(code, '')
+    };
     try {
-      runEdison(code, cachedLocalSyncCfg);
+      runEdison(code, cachedLocalSyncCfg, warmMeta);
+      if (!runningState.sha1) {
+        computeSha1Hex(code).then((s) => { if (s && !runningState.sha1) runningState.sha1 = s; }).catch(() => {});
+      }
       return true;
     } catch (err) {
       if (err && err._edisonCompileError) {
         console.error('[Edison GH Loader] 快取編譯失敗，清除快取並重新下載：', err);
         cachedMeta = null;
+        runningState.sha1 = '';
+        runningState.version = '';
         gmSet(CODE_KEY, '');
         gmSet(META_KEY, '');
       } else {
@@ -887,13 +1015,129 @@
     }
   }
 
+  function showManualUpdateBanner(code, nextMeta, canHot, profNote, reasonNote) {
+    const contentSha1 = nextMeta.contentSha1 || nextMeta.sha1 || '';
+    const acts = [];
+    if (canHot) {
+      acts.push({
+        label: '⚡ 免重整熱更新',
+        onClick: async () => {
+          removeBanner();
+          try {
+            const rt = pageWin[ACTIVE_RT_SYM];
+            const r = await rt.hotUpdate({
+              codeOverride: code,
+              metaOverride: Object.assign({}, nextMeta, { sha1: contentSha1 }),
+              force: true,
+              via: 'gh-loader-banner'
+            });
+            if (r && (r.swapped || r.ok)) {
+              markRunning(code, nextMeta);
+            } else if (r && !r.swapped && !r.ok) {
+              showBanner({ tone: 'warn', title: '⚠ 熱更新未套用', message: r.detail || '請改用重整套用', actions: [{ label: '↻ 立即重整', onClick: () => { try { location.reload(); } catch (_) {} } }, { label: '✕ 關閉', onClick: removeBanner }] });
+            }
+          } catch (e) {
+            showBanner({ tone: 'err', title: '✗ 熱更新異常', message: String(e?.message || e), autoHideMs: 8000 });
+          }
+        }
+      });
+    }
+    acts.push({ label: '↻ 立即重整套用', onClick: () => { try { location.reload(); } catch (_) {} } });
+    acts.push({ label: '✕ 稍後再說', onClick: removeBanner });
+    showBanner({
+      tone: 'ok',
+      title: '🐙 已就緒新版 Edison v' + nextMeta.version,
+      message: (reasonNote || (canHot
+        ? '可點「⚡ 免重整熱更新」秒速套用（不斷線、不重登）。'
+        : '此版本含底層核心變更，按 F5 或點下方按鈕即可切換至最新版。')) + (profNote || ''),
+      actions: acts
+    });
+  }
+
+  async function applyUpdateToRunningTab(code, nextMeta, opts) {
+    const targetSha = String(nextMeta.contentSha1 || nextMeta.sha1 || '').toLowerCase();
+    const guardSha = targetSha || String(nextMeta.sha || '');
+    if (targetSha && runningState.sha1 === targetSha) return { ok: true, skipped: true };
+    if (applyingSha === guardSha) return { ok: false, busy: true };
+    applyingSha = guardSha;
+    pendingUpdate = { code, meta: nextMeta };
+    try {
+      const __r0Ref = getR0Ref();
+      const inWorld = !!(__r0Ref && __r0Ref.G && __r0Ref.G.inWorld);
+      if (!inWorld) {
+        if (!reloadOnceForSha(guardSha, '✨ 偵測到新版 Edison v' + nextMeta.version + '，自動重整套用中…', code.length)) {
+          showManualUpdateBanner(code, nextMeta, false, opts?.profNote, '新版 v' + nextMeta.version + ' 已寫入快取，請按 F5 重整完成套用。');
+        }
+        return { ok: true, reloading: true };
+      }
+
+      const rt = pageWin[ACTIVE_RT_SYM];
+      const cSlot = getCoreSlot();
+      const newAbi = nextMeta.coreAbi || extractCoreAbi(code, '');
+      const canHot = !!(rt && typeof rt.hotUpdate === 'function' && cSlot && newAbi && cSlot.coreAbi === newAbi);
+      const autoHot = getGhCfg().autoHotUpdate !== false;
+
+      if (canHot && autoHot && !opts?.bannerOnly) {
+        if (isActivelyInPk()) {
+          showManualUpdateBanner(code, nextMeta, true, opts?.profNote, '目前處於 PK／手動操作中，已暫緩自動熱更新；結束後會自動套用，也可隨時手動點選。');
+          if (!deferredHotTimer) {
+            deferredHotTimer = setTimeout(() => {
+              deferredHotTimer = 0;
+              if (pendingUpdate && runningState.sha1 !== pendingUpdate.meta.contentSha1) {
+                applyUpdateToRunningTab(pendingUpdate.code, pendingUpdate.meta, {});
+              }
+            }, 8000);
+          }
+          return { ok: true, deferred: true };
+        }
+        if (opts?.staggerMs > 0) await sleep(opts.staggerMs);
+        if (targetSha && runningState.sha1 === targetSha) return { ok: true, skipped: true };
+        try {
+          const r = await rt.hotUpdate({
+            codeOverride: code,
+            metaOverride: Object.assign({}, nextMeta, { sha1: targetSha }),
+            force: true,
+            via: opts?.via || 'gh-loader-auto'
+          });
+          if (r && (r.swapped || r.ok)) {
+            markRunning(code, nextMeta);
+            showBanner({
+              tone: 'ok',
+              title: '⚡ 已自動免重整更新至 v' + nextMeta.version,
+              message: '不斷線即時套用完成（#' + targetSha.slice(0, 8) + '）。' + (opts?.profNote || ''),
+              autoHideMs: 5000
+            });
+            return { ok: true, swapped: true };
+          }
+        } catch (e) {
+          console.warn('[Edison GH Loader] 自動免重整熱更新失敗，改顯示手動橫幅：', e);
+        }
+      }
+
+      showManualUpdateBanner(code, nextMeta, canHot, opts?.profNote);
+      return { ok: true, prompted: true };
+    } finally {
+      if (applyingSha === guardSha) applyingSha = '';
+    }
+  }
+
   if (typeof GM_addValueChangeListener === 'function') {
     try {
-      GM_addValueChangeListener(META_KEY, (_k, _o, newVal, remote) => {
+      GM_addValueChangeListener(META_KEY, async (_k, _o, newVal, remote) => {
         if (!remote || !newVal) return;
         try {
           const parsed = typeof newVal === 'string' ? JSON.parse(newVal) : newVal;
-          if (parsed && typeof parsed === 'object') cachedMeta = parsed;
+          if (!parsed || typeof parsed !== 'object') return;
+          cachedMeta = parsed;
+          const newSha = String(parsed.contentSha1 || '').toLowerCase();
+          if (!booted || !newSha || newSha === runningState.sha1) return;
+          if (runningState.version && parsed.version && compareSemver(parsed.version, runningState.version) < 0) return;
+          const sharedCode = gmGet(CODE_KEY, '');
+          if (typeof sharedCode !== 'string' || sharedCode.length < 50000 || !SCRIPT_INTEGRITY_RE.test(sharedCode)) return;
+          const actualSha = await computeSha1Hex(sharedCode);
+          if (actualSha && actualSha !== newSha) return;
+          const staggerMs = 400 + Math.floor(Math.random() * 2000);
+          await applyUpdateToRunningTab(sharedCode, Object.assign({}, parsed, { contentSha1: newSha, sha1: newSha }), { staggerMs, via: 'gh-loader-cross-tab' });
         } catch (_) {}
       });
     } catch (_) {}
@@ -906,6 +1150,14 @@
         version: LOADER_VERSION,
         compile: compileViaInlineScript,
         invokeCompiled: (fn, syncCfg) => invokeCompiledEdison(fn, syncCfg || cachedLocalSyncCfg),
+        notifyRunning: (info) => {
+          if (!info || typeof info !== 'object') return;
+          if (info.version) runningState.version = String(info.version);
+          if (info.sha1) runningState.sha1 = String(info.sha1).toLowerCase();
+          if (info.coreAbi) runningState.coreAbi = String(info.coreAbi);
+          runningState.bootedAt = Date.now();
+          clearReloadGuardIfMatched(runningState.sha1);
+        },
         saveCache: (code, meta) => {
           if (typeof code === 'string' && code.length > 50000 && SCRIPT_INTEGRITY_RE.test(code)) {
             gmSet(CODE_KEY, code);
@@ -933,10 +1185,14 @@
           version: LOADER_VERSION,
           booted,
           source: cachedMeta?.source || '',
+          runningVersion: runningState.version,
+          runningSha1: runningState.sha1,
           cachedVersion: cachedMeta?.version || '',
           cachedSha: cachedMeta?.sha || '',
           contentSha1: cachedMeta?.contentSha1 || '',
-          cachedSize: Number(cachedMeta?.size) || 0
+          cachedSize: Number(cachedMeta?.size) || 0,
+          autoHotUpdate: getGhCfg().autoHotUpdate,
+          lastSyncOkAt
         }),
         fetchLatest: async (opts) => {
           const cfg = getGhCfg();
@@ -1002,6 +1258,7 @@
     opts = opts || {};
     if (checking) return { ok: false, error: '同步中，請稍候' };
     checking = true;
+    lastSyncCheckAt = Date.now();
     try {
       const cfg = getGhCfg();
       let res = null;
@@ -1041,6 +1298,10 @@
         res = await fetchFromGitHub(cfg, cachedMeta, opts);
       }
 
+      lastSyncOkAt = Date.now();
+      retryFailCount = 0;
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = 0; }
+
       const contentSha1 = res.code
         ? ((await computeSha1Hex(res.code)) || res.contentSha1 || '')
         : (res.contentSha1 || cachedMeta?.contentSha1 || '');
@@ -1049,92 +1310,73 @@
         version: res.version,
         sha: res.sha,
         contentSha1,
+        sha1: contentSha1,
         coreAbi: res.code ? extractCoreAbi(res.code, '') : (cachedMeta?.coreAbi || ''),
         treeEtag: typeof res.treeEtag === 'string' ? res.treeEtag : (cachedMeta?.treeEtag || ''),
         profilesSha: res.profilesSha || cachedMeta?.profilesSha || '',
         size: res.code ? res.code.length : (cachedMeta?.size || 0),
         updatedAt: Date.now()
       };
-      if (res.scriptUpdated && res.code) {
+
+      // Guard against accidental downgrade across dual-source (e.g. local 7.2.12 vs older GitHub 7.2.3)
+      const isDowngrade = !!(booted && !opts.forceRedownload && runningState.version && nextMeta.version && compareSemver(nextMeta.version, runningState.version) < 0);
+      const effectiveUpdated = !isDowngrade && res.scriptUpdated && !!res.code;
+
+      if (effectiveUpdated) {
         gmSet(CODE_KEY, res.code);
       }
-      const metaChanged = !cachedMeta ||
-        cachedMeta.source !== nextMeta.source ||
-        cachedMeta.version !== nextMeta.version ||
-        cachedMeta.sha !== nextMeta.sha ||
-        cachedMeta.contentSha1 !== nextMeta.contentSha1 ||
-        cachedMeta.treeEtag !== nextMeta.treeEtag ||
-        cachedMeta.profilesSha !== nextMeta.profilesSha ||
-        cachedMeta.size !== nextMeta.size;
-      if (metaChanged) {
-        gmSet(META_KEY, JSON.stringify(nextMeta));
-        cachedMeta = nextMeta;
+      if (!isDowngrade) {
+        const metaChanged = !cachedMeta ||
+          cachedMeta.source !== nextMeta.source ||
+          cachedMeta.version !== nextMeta.version ||
+          cachedMeta.sha !== nextMeta.sha ||
+          cachedMeta.contentSha1 !== nextMeta.contentSha1 ||
+          cachedMeta.treeEtag !== nextMeta.treeEtag ||
+          cachedMeta.profilesSha !== nextMeta.profilesSha ||
+          cachedMeta.size !== nextMeta.size;
+        if (metaChanged) {
+          gmSet(META_KEY, JSON.stringify({
+            source: nextMeta.source,
+            version: nextMeta.version,
+            sha: nextMeta.sha,
+            contentSha1: nextMeta.contentSha1,
+            coreAbi: nextMeta.coreAbi,
+            treeEtag: nextMeta.treeEtag,
+            profilesSha: nextMeta.profilesSha,
+            size: nextMeta.size,
+            updatedAt: nextMeta.updatedAt
+          }));
+          cachedMeta = nextMeta;
+        }
       }
 
-      if (res.scriptUpdated && res.code) {
+      if (effectiveUpdated) {
         if (!booted) {
           removeBanner();
           const mainAlreadyInDom = !!(document.querySelector && document.querySelector('script[src*="/js/main"]'));
           if (document.readyState === 'loading' && !mainAlreadyInDom) {
-            runEdison(res.code, res.syncCfg || cachedLocalSyncCfg);
+            runEdison(res.code, res.syncCfg || cachedLocalSyncCfg, nextMeta);
             setTimeout(() => {
               const __r0Ref = getR0Ref();
               const coreOk = !!(__r0Ref && __r0Ref.__L1_edisonCoreBoot);
               const hasMain = !!(document.querySelector && document.querySelector('script[src*="/js/main"]'));
               if (!coreOk && hasMain) {
-                reloadOnceForSha(nextMeta.sha, '已從 GitHub 同步 Edison v' + nextMeta.version + '，自動重整套用核心補丁…');
+                reloadOnceForSha(nextMeta.contentSha1 || nextMeta.sha, '已從 GitHub 同步 Edison v' + nextMeta.version + '，自動重整套用核心補丁…', res.code.length);
               }
             }, 2200);
           } else {
-            if (!reloadOnceForSha(nextMeta.sha, '✓ 已從 GitHub 下載 Edison v' + nextMeta.version + '，自動重整套用中…')) {
-              try { runEdison(res.code, res.syncCfg || cachedLocalSyncCfg); } catch (_) {}
+            if (!reloadOnceForSha(nextMeta.contentSha1 || nextMeta.sha, '✓ 已從 GitHub 下載 Edison v' + nextMeta.version + '，自動重整套用中…', res.code.length)) {
+              try { runEdison(res.code, res.syncCfg || cachedLocalSyncCfg, nextMeta); } catch (_) {}
             }
           }
         } else {
-          const __r0Ref = getR0Ref();
-          const inWorld = !!(__r0Ref && __r0Ref.G && __r0Ref.G.inWorld);
-          if (!inWorld) {
-            reloadOnceForSha(nextMeta.sha, '✨ 偵測到 GitHub 新版 Edison v' + nextMeta.version + '，自動重整套用中…');
-          } else {
-            const rt = pageWin[ACTIVE_RT_SYM];
-            const cSlot = getCoreSlot();
-            const newAbi = nextMeta.coreAbi || extractCoreAbi(res.code, '');
-            const canHot = !!(rt && typeof rt.hotUpdate === 'function' && cSlot && newAbi && cSlot.coreAbi === newAbi);
-            const acts = [];
-            if (canHot) {
-              acts.push({
-                label: '⚡ 免重整熱更新',
-                onClick: async () => {
-                  removeBanner();
-                  try {
-                    const r = await rt.hotUpdate({
-                      codeOverride: res.code,
-                      metaOverride: Object.assign({}, nextMeta, { sha1: contentSha1 }),
-                      force: true,
-                      via: 'gh-loader-banner'
-                    });
-                    if (r && !r.swapped && !r.ok) {
-                      showBanner({ tone: 'warn', title: '⚠ 熱更新未套用', message: r.detail || '請改用重整套用', autoHideMs: 8000, actions: [{ label: '↻ 立即重整', onClick: () => { try { location.reload(); } catch (_) {} } }, { label: '✕ 關閉', onClick: removeBanner }] });
-                    }
-                  } catch (e) {
-                    showBanner({ tone: 'err', title: '✗ 熱更新異常', message: String(e?.message || e), autoHideMs: 8000 });
-                  }
-                }
-              });
-            }
-            acts.push({ label: '↻ 立即重整套用', onClick: () => { try { location.reload(); } catch (_) {} } });
-            acts.push({ label: '✕ 稍後再說', onClick: removeBanner });
-            showBanner({
-              tone: 'ok',
-              title: '🐙 已從 GitHub 下載新版 Edison v' + nextMeta.version,
-              message: (canHot ? '目前正在遊戲中，可點「⚡ 免重整熱更新」秒速套用（不斷線、不重登）。' : '目前正在遊戲中不中斷連線，按 F5 或點下方按鈕即可切換至最新版。') +
-                (res.profResult && (res.profResult.added || res.profResult.updated)
-                  ? ('\n（同時已合併設定檔：新增 ' + res.profResult.added + ' 組、更新 ' + res.profResult.updated + ' 組）')
-                  : ''),
-              autoHideMs: 18000,
-              actions: acts
-            });
-          }
+          const profNote = (res.profResult && (res.profResult.added || res.profResult.updated))
+            ? ('\n（同時已合併設定檔：新增 ' + res.profResult.added + ' 組、更新 ' + res.profResult.updated + ' 組）')
+            : '';
+          await applyUpdateToRunningTab(res.code, nextMeta, {
+            profNote,
+            via: opts.forceManual ? 'gh-loader-manual' : 'gh-loader-auto'
+          });
         }
       } else if (res.profResult && (res.profResult.added > 0 || res.profResult.updated > 0)) {
         showBanner({
@@ -1150,13 +1392,13 @@
       } else if (opts.forceManual) {
         showBanner({
           tone: 'ok',
-          title: '✓ 已是 GitHub 最新版',
-          message: '目前版本：v' + nextMeta.version + '（' + cfg.repo + '@' + cfg.branch + '）',
+          title: isDowngrade ? '✓ 本機版本較新（已保留）' : '✓ 已是 GitHub 最新版',
+          message: '目前執行：v' + (runningState.version || nextMeta.version) + '（遠端：v' + nextMeta.version + ' · ' + cfg.repo + '@' + cfg.branch + '）',
           autoHideMs: 5000
         });
       }
 
-      return { ok: true, version: nextMeta.version, updated: res.scriptUpdated, profResult: res.profResult };
+      return { ok: true, version: isDowngrade ? runningState.version : nextMeta.version, updated: effectiveUpdated, skippedDowngrade: isDowngrade, profResult: res.profResult };
     } catch (err) {
       const msg = String(err?.message || err);
       if (!booted || opts.forceManual) {
@@ -1175,10 +1417,35 @@
           });
         }
       }
+      if (!booted && !retryTimer) {
+        retryFailCount++;
+        const waitMs = retryFailCount <= 2 ? 5000 : (retryFailCount <= 5 ? 15000 : 45000);
+        retryTimer = setTimeout(() => {
+          retryTimer = 0;
+          if (!booted && !document.hidden && !checking) checkAndSync();
+        }, waitMs);
+      }
       return { ok: false, error: msg };
     } finally {
       checking = false;
     }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || checking) return;
+    if (!booted) {
+      checkAndSync();
+    } else if (!lastSyncOkAt || (Date.now() - lastSyncCheckAt) >= FOCUS_RECHECK_MIN_MS) {
+      checkAndSync();
+    }
+  });
+
+  if (typeof setInterval === 'function') {
+    setInterval(() => {
+      if (document.hidden || checking) return;
+      if ((Date.now() - lastSyncCheckAt) < (PERIODIC_CHECK_MS - 10000)) return;
+      checkAndSync();
+    }, PERIODIC_CHECK_MS);
   }
 
   // Register Tampermonkey menu commands
@@ -1222,6 +1489,15 @@
       GM_registerMenuCommand('🔄 立即檢查 GitHub 腳本更新', () => { checkAndSync({ forceManual: true }); });
       GM_registerMenuCommand('📥 立即從 GitHub 拉取設定檔 (profiles.json)', () => {
         checkAndSync({ forceManual: true, forceProfiles: true, forceOverwriteProfiles: true });
+      });
+      GM_registerMenuCommand('⚙ 切換「遊戲中自動免重整熱更新」', () => {
+        const next = saveGhCfg({ autoHotUpdate: !getGhCfg().autoHotUpdate });
+        showBanner({
+          tone: 'ok',
+          title: '⚙ 載入殼自動熱更新設定',
+          message: '遊戲中偵測新版時自動免重整熱更新：' + (next.autoHotUpdate ? '已開啟（推薦）' : '已關閉（僅顯示提示橫幅）'),
+          autoHideMs: 4500
+        });
       });
       GM_registerMenuCommand('⚙ 設定 GitHub Repo 與更新來源模式', () => { showSettingsModal(''); });
       GM_registerMenuCommand('🗑 清除快取並重新從 GitHub 下載', () => {
