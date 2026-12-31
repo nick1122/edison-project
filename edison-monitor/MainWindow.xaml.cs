@@ -6962,10 +6962,12 @@ public partial class MainWindow : Window
     {
         if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLbl)) return;
         var (mode, rad) = ReadSpotTacDriftPolicy();
+        int fhMin = int.TryParse(SpotTacFreeHuntMinBox?.Text?.Trim(), out var fhm) ? Math.Clamp(fhm, 1, 720) : 10;
         var fields = new Dictionary<string, object?>
         {
             ["driftMode"] = mode,
             ["driftRadius"] = rad,
+            ["freeHuntReturnMin"] = fhMin,
             ["countLeashAsDrift"] = false
         };
         if (mode == "anchor") fields["patrolRadius"] = 0;
@@ -6980,6 +6982,7 @@ public partial class MainWindow : Window
         {
             "free-map" => "🗺 同圖自由打（走遠不拉回）",
             "anchor" => $"📌 嚴格原地（限 {rad} 格）",
+            "guard-free" => $"🎯 守點+自由打（限 {rad} 格 · 被打飛自由打 {fhMin} 分後回點）",
             "once" => "🚀 送到放手（不拉回）",
             _ => rad == 0 ? "🗺 不限距自由打" : $"📏 限距拉回（上限 {rad} 格）"
         };
@@ -7028,6 +7031,16 @@ public partial class MainWindow : Window
             SpotTacEvadeHostilesBox.Text = "1";
             ShowToast("⚡ 已套用場景範本「📌 定點死守」（原地 0 格、偏離 10 格拉回、紅名≥1 撤離）", 3.5);
         }
+        else if (sc == "guardfree")
+        {
+            SelectComboByTag(SpotTacDriftModeCombo, "guard-free");
+            SpotTacDriftRadBox.Text = "28"; SpotTacPatrolBox.Text = "16"; SpotTacArriveBox.Text = "2"; SpotTacTightChk.IsChecked = false;
+            if (SpotTacFreeHuntMinBox != null) SpotTacFreeHuntMinBox.Text = "10";
+            SelectComboByTag(SpotTacOnLimitCombo, "keep"); SpotTacMaxRetBox.Text = "0"; SpotTacDelayBox.Text = "8";
+            SpotTacCountLeashChk.IsChecked = false; SpotTacPvpSwitchChk.IsChecked = false; SpotTacAutoReturnBox.Text = "0";
+            SpotTacMinHpBox.Text = "60"; SpotTacMinMpBox.Text = "0"; SpotTacMaxWeightBox.Text = "80";
+            ShowToast("⚡ 已套用場景範本「🎯 守點+自由打」（平常守點，被打飛後先自由打 10 分鐘再自動回到守點）", 3.5);
+        }
         else if (sc == "highrisk")
         {
             SelectComboByTag(SpotTacDriftModeCombo, "free-map");
@@ -7075,6 +7088,7 @@ public partial class MainWindow : Window
         {
             ["driftMode"] = driftMode,
             ["driftRadius"] = driftRad,
+            ["freeHuntReturnMin"] = int.TryParse(SpotTacFreeHuntMinBox?.Text?.Trim(), out var fhAdv) ? Math.Clamp(fhAdv, 1, 720) : 10,
             ["countLeashAsDrift"] = SpotTacCountLeashChk?.IsChecked == true,
             ["patrolRadius"] = patrol,
             ["arriveRadius"] = arrive,
@@ -7130,6 +7144,7 @@ public partial class MainWindow : Window
             ["spot"] = dest,
             ["driftMode"] = driftMode,
             ["driftRadius"] = driftRad,
+            ["freeHuntReturnMin"] = int.TryParse(SpotTacFreeHuntMinBox?.Text?.Trim(), out var fhAss) ? Math.Clamp(fhAss, 1, 720) : 10,
             ["countLeashAsDrift"] = SpotTacCountLeashChk?.IsChecked == true,
             ["autoSpreadRadius"] = spread,
             ["dispatchAfter"] = dispatchAfter

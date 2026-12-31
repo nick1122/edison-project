@@ -366,6 +366,7 @@ public sealed class SpotGuardPolicy
 {
     [JsonPropertyName("driftMode")] public string DriftMode { get; set; } = "";
     [JsonPropertyName("driftRadius")] public int? DriftRadius { get; set; }
+    [JsonPropertyName("freeHuntReturnMin")] public int FreeHuntReturnMin { get; set; } = 10;
     [JsonPropertyName("countLeashAsDrift")] public bool CountLeashAsDrift { get; set; }
     [JsonPropertyName("maxReturns")] public int? MaxReturns { get; set; }
     [JsonPropertyName("retryDelaySec")] public int? RetryDelaySec { get; set; }
@@ -839,6 +840,7 @@ public sealed class CharSpotProfile
     [JsonPropertyName("favorites")] public List<CharSpotDest>? Favorites { get; set; }
     [JsonPropertyName("driftMode")] public string DriftMode { get; set; } = "";
     [JsonPropertyName("driftRadius")] public int? DriftRadius { get; set; }
+    [JsonPropertyName("freeHuntReturnMin")] public int FreeHuntReturnMin { get; set; } = 10;
     [JsonPropertyName("countLeashAsDrift")] public bool CountLeashAsDrift { get; set; }
     [JsonPropertyName("maxReturns")] public int? MaxReturns { get; set; }
     [JsonPropertyName("retryDelaySec")] public int? RetryDelaySec { get; set; }
@@ -1019,6 +1021,10 @@ public sealed class CharSpotLiveInfo
     [JsonPropertyName("driftMode")] public string DriftMode { get; set; } = "leash";
     [JsonPropertyName("driftModeRaw")] public string DriftModeRaw { get; set; } = "";
     [JsonPropertyName("driftRadius")] public int DriftRadius { get; set; } = 28;
+    [JsonPropertyName("freeHuntReturnMin")] public int FreeHuntReturnMin { get; set; } = 10;
+    [JsonPropertyName("freeHuntActive")] public bool FreeHuntActive { get; set; }
+    [JsonPropertyName("freeHuntUntil")] public long FreeHuntUntil { get; set; }
+    [JsonPropertyName("freeHuntRemainSec")] public int FreeHuntRemainSec { get; set; }
     [JsonPropertyName("countLeashAsDrift")] public bool CountLeashAsDrift { get; set; }
     [JsonPropertyName("returnCount")] public int ReturnCount { get; set; }
     [JsonPropertyName("maxReturns")] public int MaxReturns { get; set; } = 3;
@@ -2803,6 +2809,10 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             {
                 CharSpotStatusBrush = Fmt.BrushOf("#6EE7B7"); CharSpotPillBg = Fmt.BrushOf("#0D352A"); CharSpotPillBorder = Fmt.BrushOf("#267963");
             }
+            else if (cs.Stage == "free-hunt")
+            {
+                CharSpotStatusBrush = Fmt.BrushOf("#67E8F9"); CharSpotPillBg = Fmt.BrushOf("#0C303D"); CharSpotPillBorder = Fmt.BrushOf("#22D3EE");
+            }
             else if (cs.Stage == "fallback-active")
             {
                 CharSpotStatusBrush = Fmt.BrushOf("#D8B4FE"); CharSpotPillBg = Fmt.BrushOf("#2D1A52"); CharSpotPillBorder = Fmt.BrushOf("#8B5CF6");
@@ -2847,9 +2857,18 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
                 _ => "2. 原路持續嘗試2次，連續死亡或回村更換"
             };
             var retLim = cs.MaxReturns > 0 ? cs.MaxReturns.ToString() : "∞";
+            var driftModeTxt = cs.DriftMode switch
+            {
+                "guard-free" => $"🎯 守點+自由打（打飛先自由打 {Math.Clamp(cs.FreeHuntReturnMin > 0 ? cs.FreeHuntReturnMin : 10, 1, 720)}分後回點{(cs.FreeHuntActive && cs.FreeHuntRemainSec > 0 ? $" · 自由打倒數 {cs.FreeHuntRemainSec / 60}分{cs.FreeHuntRemainSec % 60:00}秒" : "")}）",
+                "free-map" => "🗺 同圖自由打",
+                "anchor" => "📌 嚴格原地",
+                "once" => "🚀 送到放手",
+                _ => $"📏 限距拉回（上限 {cs.DriftRadius}格）"
+            };
             CharSpotTooltip = string.Join("\n", new[]
             {
                 $"練功點1：{cs.PrimaryLabel}（{cs.AutoMode}）",
+                $"守點模式：{driftModeTxt}",
                 $"尋路策略：{routeTxt}",
                 cs.BackupEnabled ? $"備用點：{cs.BackupLabel}（達上限：{limTxt}{(cs.SwitchBackupOnPvpTown ? " · 被打回村自動換點" : "")}）" : "備用點：未設定",
                 $"守衛狀態：{(unconfirmed ? StateBadge : cs.StageLabel)} · 偏離上限 {cs.DriftRadius}格 · 回點 {cs.ReturnCount}/{retLim}",

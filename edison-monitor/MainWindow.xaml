@@ -1457,16 +1457,17 @@
                                             </ComboBox>
                                             <Border Width="1" Height="16" Background="#255466" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                             <TextBlock Text="守點" FontSize="10.5" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                                            <ComboBox x:Name="SpotTacDriftModeCombo" Style="{StaticResource DarkCombo}" Width="136" SelectedIndex="0" Margin="0,0,3,0"
+                                            <ComboBox x:Name="SpotTacDriftModeCombo" Style="{StaticResource DarkCombo}" Width="140" SelectedIndex="0" Margin="0,0,3,0"
                                                       SelectionChanged="SpotTacDriftModeCombo_SelectionChanged"
-                                                      ToolTip="決定開啟 AUTO 走遠時的守點行為：&#x0a;• 同圖自由打：到點開 AUTO 後走遠不拉回，只在離開地圖／回村／死亡時返場&#x0a;• 限距拉回：超過右側格數才拉回原點（預設不扣停掛上限）&#x0a;• 嚴格原地：鎖定原地打 0 格，不追怪跑遠&#x0a;• 送到放手：送到點開 AUTO 後即完全放手">
+                                                      ToolTip="決定開啟 AUTO 走遠時的守點行為：&#x0a;• 同圖自由打：到點開 AUTO 後走遠不拉回，只在離開地圖／回村／死亡時返場&#x0a;• 限距拉回：超過右側格數才拉回原點（預設不扣停掛上限）&#x0a;• 嚴格原地：鎖定原地打 0 格，不追怪跑遠&#x0a;• 守點+自由打：平常按偏離格數守點，被打飛後先自由打 10 分鐘再自動回到守點&#x0a;• 送到放手：送到點開 AUTO 後即完全放手">
                                                 <ComboBoxItem Content="🗺 同圖自由打" Tag="free-map"/>
                                                 <ComboBoxItem Content="📏 限距拉回" Tag="leash"/>
                                                 <ComboBoxItem Content="📌 嚴格原地" Tag="anchor"/>
+                                                <ComboBoxItem Content="🎯 守點+自由打" Tag="guard-free"/>
                                                 <ComboBoxItem Content="🚀 送到放手" Tag="once"/>
                                             </ComboBox>
                                             <TextBox x:Name="SpotTacDriftRadBox" Style="{StaticResource DarkInput}" Width="38" Text="0" IsEnabled="False" Margin="0,0,3,0"
-                                                     ToolTip="限距拉回／嚴格原地的最大偏離格數（0 = 不限距，6～300 格）"/>
+                                                     ToolTip="限距拉回／嚴格原地／守點+自由打的最大偏離格數（0 = 不限距，6～300 格）"/>
                                             <Button Content="✓ 僅套用守點" Style="{StaticResource SkyBtn}" Padding="6.5,2.5" FontSize="10.5" Margin="0,0,5,0" Click="SpotTacApplyDriftBtn_Click"
                                                     ToolTip="立即將目前所選的「守點行為＋偏離格數」套用到範圍內所有已設點角色（不變更原本座標）"/>
                                             <ToggleButton x:Name="SpotTacAdvToggle" Content="⚙ 進階詳設 ▾" Style="{StaticResource DarkToggle}" Padding="7,2.5" FontSize="10.5"
@@ -1484,6 +1485,7 @@
                                                     <TextBlock Text="⚡ 一鍵場景範本：" Foreground="#FCD34D" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,5,0"/>
                                                     <Button Content="🗺 自由全圖掛" Tag="freemap" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Margin="0,0,3,0" Click="SpotTacScenario_Click" ToolTip="同圖自由打、不拉回、被攻回村切備用、血≥60%、負重&lt;80%"/>
                                                     <Button Content="📌 定點死守" Tag="anchor" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Margin="0,0,3,0" Click="SpotTacScenario_Click" ToolTip="嚴格原地 0 格、偏離 10 格拉回、紅名≥1 撤離、血≥65%"/>
+                                                    <Button Content="🎯 守點+自由打" Tag="guardfree" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Margin="0,0,3,0" Click="SpotTacScenario_Click" ToolTip="平常守點，被打飛後先自由打 10 分鐘再自動回到守點位置"/>
                                                     <Button Content="🛡 高危避險" Tag="highrisk" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Margin="0,0,3,0" Click="SpotTacScenario_Click" ToolTip="同圖自由打、被攻切備用、15分回點1、備點被攻休息、人潮≥5人/5分換點、紅名≥1撤離、血≥75%、紅水≥30、瞬卷≥10"/>
                                                     <Button Content="🧙 法妖回魔" Tag="caster" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Margin="0,0,3,0" Click="SpotTacScenario_Click" ToolTip="同圖自由打、血≥70%、魔≥65%、負重&lt;75%、紅水≥20、瞬卷≥10、低產15分換點"/>
                                                     <Button Content="⚡ 衝等不停" Tag="rush" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Click="SpotTacScenario_Click" ToolTip="同圖自由打、達上限無限重返、血≥50%、不限負重"/>
@@ -1518,6 +1520,7 @@
                                                 </ComboBox>
                                                 <CheckBox x:Name="SpotTacPvpSwitchChk" Content="⚔ 被攻回村切備用" IsChecked="True" Foreground="#FDE68A" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,5,0"/>
                                                 <TextBlock Text="回點1(分)" FontSize="10.5" Foreground="#C4B5FD" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacAutoReturnBox" Style="{StaticResource DarkInput}" Width="34" Text="0" Margin="0,0,5,0" ToolTip="切備用點平穩掛滿幾分鐘後自動回點1 (0 = 不自動回)"/>
+                                                <TextBlock Text="自由打(分)" FontSize="10.5" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacFreeHuntMinBox" Style="{StaticResource DarkInput}" Width="34" Text="10" Margin="0,0,5,0" ToolTip="守點+自由打：被打飛後先自由打幾分鐘再自動返回守點位置（預設 10 分鐘）"/>
                                                 <TextBlock Text="備點被攻" FontSize="10.5" Foreground="#FCA5A5" VerticalAlignment="Center" Margin="0,0,3,0"/>
                                                 <ComboBox x:Name="SpotTacBackupPvpCombo" Style="{StaticResource DarkCombo}" Width="110" SelectedIndex="0">
                                                     <ComboBoxItem Content="💤 安全休息" Tag="rest"/>

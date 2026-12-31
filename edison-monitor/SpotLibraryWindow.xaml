@@ -417,7 +417,17 @@
                                     <ComboBoxItem Content="🔀 自動切換備用點" Tag="fallback"/>
                                     <ComboBoxItem Content="♾ 無限重返不休息" Tag="keep"/>
                                 </ComboBox>
+                                <TextBlock Text="守點類型" Style="{StaticResource SlLbl}" Foreground="#7EF7D4"/>
+                                <ComboBox x:Name="DriftModeCombo" Width="134" Margin="0,0,8,0" SelectedIndex="0" ToolTip="留空沿用全域預設；守點+自由打＝被打飛先自由打10分再自動回守點">
+                                    <ComboBoxItem Content="🌐 全域預設" Tag=""/>
+                                    <ComboBoxItem Content="🗺 同圖自由打" Tag="free-map"/>
+                                    <ComboBoxItem Content="📏 限距拉回" Tag="leash"/>
+                                    <ComboBoxItem Content="📌 嚴格原地" Tag="anchor"/>
+                                    <ComboBoxItem Content="🎯 守點+自由打" Tag="guard-free"/>
+                                    <ComboBoxItem Content="🚀 送到放手" Tag="once"/>
+                                </ComboBox>
                                 <TextBlock Text="偏離半徑" Style="{StaticResource SlLbl}"/><TextBox x:Name="DriftBox" Style="{StaticResource SlInp}" Width="46" Margin="0,0,8,0" ToolTip="留空沿用全域預設"/>
+                                <TextBlock Text="自由打(分)" Style="{StaticResource SlLbl}" Foreground="#7EF7D4"/><TextBox x:Name="FreeHuntMinBox" Style="{StaticResource SlInp}" Width="38" Text="10" Margin="0,0,8,0" ToolTip="守點+自由打：被打飛後先自由打幾分鐘再自動回守點（預設10分）"/>
                                 <TextBlock Text="上限次數" Style="{StaticResource SlLbl}"/><TextBox x:Name="MaxRetBox" Style="{StaticResource SlInp}" Width="42" Margin="0,0,8,0" ToolTip="留空沿用全域預設"/>
                                 <TextBlock Text="回點等(秒)" Style="{StaticResource SlLbl}"/><TextBox x:Name="DelayBox" Style="{StaticResource SlInp}" Width="44" Margin="0,0,8,0"/>
                                 <TextBlock Text="返場最低血%" Style="{StaticResource SlLbl}"/><TextBox x:Name="MinHpBox" Style="{StaticResource SlInp}" Width="42" Text="60" Margin="0,0,6,0"/>

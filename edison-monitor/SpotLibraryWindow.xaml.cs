@@ -341,7 +341,9 @@ public partial class SpotLibraryWindow : Window
 
             var gp = it.GuardPolicy ?? new SpotGuardPolicy();
             SelectComboTag(OnLimitCombo, gp.OnLimitAction ?? "fallback");
+            SelectComboTag(DriftModeCombo, gp.DriftMode ?? "");
             DriftBox.Text = gp.DriftRadius?.ToString() ?? "";
+            FreeHuntMinBox.Text = Math.Clamp(gp.FreeHuntReturnMin > 0 ? gp.FreeHuntReturnMin : 10, 1, 720).ToString();
             MaxRetBox.Text = gp.MaxReturns?.ToString() ?? "";
             DelayBox.Text = gp.RetryDelaySec?.ToString() ?? "";
             MinHpBox.Text = gp.MinHpToReturnPct.ToString();
@@ -480,7 +482,9 @@ public partial class SpotLibraryWindow : Window
             },
             ["guardPolicy"] = new Dictionary<string, object?>
             {
+                ["driftMode"] = GetComboTag(DriftModeCombo, ""),
                 ["driftRadius"] = int.TryParse((DriftBox.Text ?? "").Trim(), out var dr) ? (object)Math.Clamp(dr, 6, 150) : null,
+                ["freeHuntReturnMin"] = int.TryParse((FreeHuntMinBox.Text ?? "").Trim(), out var fhm) ? Math.Clamp(fhm, 1, 720) : 10,
                 ["maxReturns"] = int.TryParse((MaxRetBox.Text ?? "").Trim(), out var mr) ? (object)Math.Clamp(mr, 0, 50) : null,
                 ["retryDelaySec"] = int.TryParse((DelayBox.Text ?? "").Trim(), out var dl) ? (object)Math.Clamp(dl, 2, 120) : null,
                 ["onLimitAction"] = GetComboTag(OnLimitCombo, "fallback"),

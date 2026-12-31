@@ -113,10 +113,11 @@
                 <TextBlock Text="進圖緩" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgBootDelayBox" Style="{StaticResource CmInp}" Width="38" Text="4" Margin="0,0,7,0" ToolTip="進圖後等待幾秒再出發"/>
                 <TextBlock Text="返場緩" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgTownDelayBox" Style="{StaticResource CmInp}" Width="38" Text="6" Margin="0,0,7,0" ToolTip="城鎮安全區整備幾秒後返場"/>
                 <TextBlock Text="守點" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,3,0"/>
-                <ComboBox x:Name="CfgDriftModeCombo" Width="126" SelectedIndex="0" Margin="0,0,6,0" ToolTip="全域預設守點模式（未單獨指定守點模式的角色皆套用此設定）">
+                <ComboBox x:Name="CfgDriftModeCombo" Width="134" SelectedIndex="0" Margin="0,0,6,0" ToolTip="全域預設守點模式（未單獨指定守點模式的角色皆套用此設定）">
                     <ComboBoxItem Content="🗺 同圖自由打" Tag="free-map"/>
                     <ComboBoxItem Content="📏 限距拉回" Tag="leash"/>
                     <ComboBoxItem Content="📌 嚴格原地" Tag="anchor"/>
+                    <ComboBoxItem Content="🎯 守點+自由打" Tag="guard-free"/>
                     <ComboBoxItem Content="🚀 送到放手" Tag="once"/>
                 </ComboBox>
                 <TextBlock Text="偏離" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgDriftBox" Style="{StaticResource CmInp}" Width="42" Text="28" Margin="0,0,7,0" ToolTip="0 = 同圖不限距；6～300 格"/>
@@ -195,11 +196,12 @@
                         <ComboBoxItem Content="⚔ 被攻回村換備用" Tag="on"/>
                         <ComboBoxItem Content="⏸ 關閉被攻換備用" Tag="off"/>
                     </ComboBox>
-                    <ComboBox x:Name="BatchDriftModeCombo" Width="118" SelectedIndex="0" Margin="0,0,5,0" ToolTip="批量修改守點行為模式（保留各自座標）">
+                    <ComboBox x:Name="BatchDriftModeCombo" Width="126" SelectedIndex="0" Margin="0,0,5,0" ToolTip="批量修改守點行為模式（保留各自座標）">
                         <ComboBoxItem Content="守點:不變" Tag=""/>
                         <ComboBoxItem Content="🗺 同圖自由打" Tag="free-map"/>
                         <ComboBoxItem Content="📏 限距拉回" Tag="leash"/>
                         <ComboBoxItem Content="📌 嚴格原地" Tag="anchor"/>
+                        <ComboBoxItem Content="🎯 守點+自由打" Tag="guard-free"/>
                         <ComboBoxItem Content="🚀 送到放手" Tag="once"/>
                     </ComboBox>
                     <TextBlock Text="偏離" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" Margin="0,0,2,0"/>

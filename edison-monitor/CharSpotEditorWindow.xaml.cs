@@ -111,6 +111,7 @@ public partial class CharSpotEditorWindow : Window
         SelectComboTag(DriftModeCombo, existing?.DriftMode ?? "");
         SelectComboTag(RoutePolicyCombo, string.IsNullOrWhiteSpace(existing?.RoutePolicy) ? "retry-2-switch" : existing.RoutePolicy);
         DriftBox.Text = existing?.DriftRadius?.ToString() ?? "";
+        FreeHuntMinBox.Text = Math.Clamp(existing?.FreeHuntReturnMin ?? 10, 1, 720).ToString();
         ChkCountLeashAsDrift.IsChecked = existing?.CountLeashAsDrift ?? false;
         SelectComboTag(OnLimitCombo, existing?.OnLimitAction ?? "rest");
         ChkPvpSwitchBackup.IsChecked = existing?.SwitchBackupOnPvpTown ?? true;
@@ -475,7 +476,9 @@ public partial class CharSpotEditorWindow : Window
             ChkPvpSwitchBackup.IsChecked = src.SwitchBackupOnPvpTown;
             AutoReturnMinBox.Text = src.AutoReturnPrimaryMin.ToString();
             SelectComboTag(BackupPvpCombo, src.BackupPvpAction ?? "rest");
+            SelectComboTag(DriftModeCombo, src.DriftMode ?? "");
             DriftBox.Text = src.DriftRadius?.ToString() ?? "";
+            FreeHuntMinBox.Text = Math.Clamp(src.FreeHuntReturnMin > 0 ? src.FreeHuntReturnMin : 10, 1, 720).ToString();
             MaxRetBox.Text = src.MaxReturns?.ToString() ?? "";
             DelayBox.Text = src.RetryDelaySec?.ToString() ?? "";
             MinHpBox.Text = src.MinHpToReturnPct.ToString();
@@ -513,6 +516,19 @@ public partial class CharSpotEditorWindow : Window
             MinHpBox.Text = "60";
             MinMpBox.Text = "0";
             SelectComboTag(OnLimitCombo, "fallback");
+        }
+        else if (preset == "guardfree")
+        {
+            SelectComboTag(DriftModeCombo, "guard-free");
+            DriftBox.Text = "28";
+            FreeHuntMinBox.Text = "10";
+            ChkCountLeashAsDrift.IsChecked = false;
+            ChkPvpSwitchBackup.IsChecked = false;
+            MaxRetBox.Text = "0";
+            DelayBox.Text = "8";
+            MinHpBox.Text = "60";
+            MinMpBox.Text = "0";
+            SelectComboTag(OnLimitCombo, "keep");
         }
         else if (preset == "caster")
         {
@@ -659,6 +675,7 @@ public partial class CharSpotEditorWindow : Window
                 ["favorites"] = _favs,
                 ["driftMode"] = GetComboTag(DriftModeCombo, ""),
                 ["driftRadius"] = int.TryParse(DriftBox.Text.Trim(), out var dr) ? (object)(dr <= 0 ? 0 : Math.Clamp(dr, 6, 300)) : null,
+                ["freeHuntReturnMin"] = int.TryParse(FreeHuntMinBox.Text.Trim(), out var fhm) ? Math.Clamp(fhm, 1, 720) : 10,
                 ["countLeashAsDrift"] = ChkCountLeashAsDrift.IsChecked == true,
                 ["maxReturns"] = int.TryParse(MaxRetBox.Text.Trim(), out var mr) ? (object)Math.Clamp(mr, 0, 50) : null,
                 ["retryDelaySec"] = int.TryParse(DelayBox.Text.Trim(), out var dl) ? (object)Math.Clamp(dl, 2, 120) : null,

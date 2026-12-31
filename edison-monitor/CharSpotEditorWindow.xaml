@@ -260,6 +260,7 @@
                             <TextBlock DockPanel.Dock="Left" Text="🛡 單角色守衛策略・排程・分組（數字留空沿用全域預設）" FontSize="12" FontWeight="Bold" Foreground="#93C5FD" VerticalAlignment="Center"/>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                 <Button Content="🗺 全圖自由掛" Tag="freemap" Style="{StaticResource CsPriBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="GuardPreset_Click" ToolTip="同圖自由打（走遠不拉回，只管離圖／回村／死亡返場）"/>
+                                <Button Content="🎯 守點+自由打" Tag="guardfree" Style="{StaticResource CsBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="GuardPreset_Click" ToolTip="平常守點，被打飛後先自由打 10 分鐘再自動回到守點"/>
                                 <Button Content="🧙 法妖回魔" Tag="caster" Style="{StaticResource CsBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="GuardPreset_Click" ToolTip="同圖自由打 · 返場血≥70% · 魔≥65% · 負重&lt;75% · 被攻切備用"/>
                                 <Button Content="🛡 保守防紅" Tag="safe" Style="{StaticResource CsBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="GuardPreset_Click" ToolTip="偏離24格 · 上限2次 · 達上限切備用點 · 返場血≥70%"/>
                                 <Button Content="⚔ 積極掛幣" Tag="aggro" Style="{StaticResource CsBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="GuardPreset_Click" ToolTip="偏離32格 · 上限5次 · 無限重返 · 返場血≥55%"/>
@@ -274,14 +275,16 @@
                                 <ComboBoxItem Content="3. 原路尋路，死亡或回村就換路線" Tag="switch-on-1"/>
                             </ComboBox>
                             <TextBlock Text="守點模式" Style="{StaticResource CsLbl}" Foreground="#7EF7D4"/>
-                            <ComboBox x:Name="DriftModeCombo" Width="178" Margin="0,0,8,0" SelectedIndex="0" ToolTip="控制角色開啟 AUTO 走遠後的行為">
+                            <ComboBox x:Name="DriftModeCombo" Width="196" Margin="0,0,8,0" SelectedIndex="0" ToolTip="控制角色開啟 AUTO 走遠後的行為">
                                 <ComboBoxItem Content="🌐 跟隨全域預設" Tag=""/>
                                 <ComboBoxItem Content="🗺 同圖自由打（走遠不拉回）" Tag="free-map"/>
                                 <ComboBoxItem Content="📏 限距拉回（超距回原點）" Tag="leash"/>
                                 <ComboBoxItem Content="📌 嚴格原地死守（不追怪）" Tag="anchor"/>
+                                <ComboBoxItem Content="🎯 守點+自由打（打飛先自由打）" Tag="guard-free"/>
                                 <ComboBoxItem Content="🚀 抵達放手（送達不拉回）" Tag="once"/>
                             </ComboBox>
                             <TextBlock Text="偏離格數" Style="{StaticResource CsLbl}"/><TextBox x:Name="DriftBox" Style="{StaticResource CsInp}" Width="50" Margin="0,0,6,0" ToolTip="0 = 同圖不限距；6～300 = 超過格數拉回（留空跟隨全域）"/>
+                            <TextBlock Text="自由打回點(分)" Style="{StaticResource CsLbl}" Foreground="#7EF7D4"/><TextBox x:Name="FreeHuntMinBox" Style="{StaticResource CsInp}" Width="42" Text="10" Margin="0,0,6,0" ToolTip="守點+自由打：被打飛後先自由打幾分鐘再自動回到守點位置（預設 10 分鐘）"/>
                             <CheckBox x:Name="ChkCountLeashAsDrift" Content="超距拉回計入上限" Foreground="#CBD5E1" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="未勾選（預設）：追怪走遠自動回原點不會累加停掛次數；勾選後才會與被打飛／回村一起累計上限"/>
                             <TextBlock Text="達上限動作" Style="{StaticResource CsLbl}"/>
                             <ComboBox x:Name="OnLimitCombo" Width="154" Margin="0,0,8,0" SelectedIndex="0">
