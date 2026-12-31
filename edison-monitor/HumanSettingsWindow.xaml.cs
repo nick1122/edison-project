@@ -86,12 +86,14 @@ public partial class HumanSettingsWindow : Window
 
         var aud = hp.Audit ?? new MonitorHumanAudit();
         KpiDispatches.Text = aud.TotalDispatches.ToString();
-        KpiIpGuards.Text = aud.IpCollisionsAvoided.ToString();
-        KpiAntiStack.Text = aud.AntiStackApplied.ToString();
+        KpiIpGuards.Text = (aud.IpCollisionsAvoided + aud.HubIpGuards).ToString();
+        KpiAntiStack.Text = (aud.AntiStackApplied + aud.DiversityApplied).ToString();
         KpiAutoSync.Text = aud.AutoSyncedTabs.ToString();
-        KpiAutoLoops.Text = aud.AutoLoopHumanized.ToString();
+        KpiAutoLoops.Text = (aud.AutoLoopHumanized + aud.WavePausesApplied).ToString();
         KpiBreaks.Text = $"{hp.TotalBreaks}次 · {hp.PersonaMin:0.00}~{hp.PersonaMax:0.00}×";
-        CircadianInfoText.Text = $"目前時段節奏倍率：{(hp.CircadianMult > 0 ? hp.CircadianMult : 1.0):0.00}×";
+        var effT = hp.EffectiveTempoMult > 0 ? hp.EffectiveTempoMult : (hp.CircadianMult > 0 ? hp.CircadianMult : 1.0);
+        var ultT = hp.UltradianMult > 0 ? hp.UltradianMult : 1.0;
+        CircadianInfoText.Text = $"目前綜合節奏：{effT:0.00}×（時段 {(hp.CircadianMult > 0 ? hp.CircadianMult : 1.0):0.00}× · 專注波 {ultT:0.00}× · 換窗停頓 {aud.WavePausesApplied} 次）";
 
         IpGroupsStack.Children.Clear();
         if (hp.IpGroups == null || hp.IpGroups.Count == 0)
@@ -142,7 +144,9 @@ public partial class HumanSettingsWindow : Window
                 var tags = new List<string>();
                 if (rec.SpanMs > 0) tags.Add($"錯峰 {rec.SpanMs / 1000.0:0.00}s");
                 if (rec.IpGuards > 0) tags.Add($"IP防撞×{rec.IpGuards}");
+                if (rec.WavePauses > 0) tags.Add($"換窗×{rec.WavePauses}");
                 if (rec.AntiStack > 0) tags.Add($"防疊點×{rec.AntiStack}");
+                if (rec.Diversity > 0) tags.Add($"多樣×{rec.Diversity}");
                 if (rec.TabPads > 0) tags.Add($"防連發×{rec.TabPads}");
                 var dp = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
                 var left = new TextBlock { Text = $"{tStr} {rec.Action} ({rec.Count}隻)", Foreground = Fmt.BrushOf("#CBD5E1"), FontSize = 11 };
@@ -166,6 +170,8 @@ public partial class HumanSettingsWindow : Window
             var rad = Math.Clamp(pol.AntiStackRadius, 1, 4);
             CmbStackRad.SelectedIndex = rad - 1;
             ChkAutoLoops.IsChecked = pol.HumanizeAutoLoops;
+            ChkWinPause.IsChecked = pol.WindowSwitchPause;
+            ChkDiversity.IsChecked = pol.BehaviorDiversity;
             ChkCircadian.IsChecked = pol.CircadianDrift;
             ChkAutoBreak.IsChecked = pol.HumanAutoBreakOn;
             ChkDrift.IsChecked = pol.HumanThresholdDriftOn;
@@ -212,7 +218,7 @@ public partial class HumanSettingsWindow : Window
         _selectedProfile = "natural";
         HighlightPresets();
         ChkCombat.IsChecked = ChkPostKill.IsChecked = ChkAutoBreak.IsChecked = ChkFormation.IsChecked = true;
-        ChkAutoLoops.IsChecked = true;
+        ChkAutoLoops.IsChecked = ChkWinPause.IsChecked = ChkDiversity.IsChecked = true;
         FooterStatusText.Text = "已選用自然協調。儲存後才生效，立即同步將依主控台勾選範圍派送。";
     }
 
@@ -228,6 +234,8 @@ public partial class HumanSettingsWindow : Window
             AntiStackCoords = ChkAntiStack.IsChecked == true,
             AntiStackRadius = rad,
             HumanizeAutoLoops = ChkAutoLoops.IsChecked == true,
+            WindowSwitchPause = ChkWinPause.IsChecked == true,
+            BehaviorDiversity = ChkDiversity.IsChecked == true,
             CircadianDrift = ChkCircadian.IsChecked == true,
             HumanAutoBreakOn = ChkAutoBreak.IsChecked == true,
             HumanThresholdDriftOn = ChkDrift.IsChecked == true,

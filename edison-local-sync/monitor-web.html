@@ -3447,7 +3447,9 @@
             <select class="sel" id="hm-opt-stackrad" style="min-width:68px;padding:2px 6px"><option value="1">1 格</option><option value="2" selected>2 格</option><option value="3">3 格</option><option value="4">4 格</option></select>
           </div>
           <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-autoloops" checked><span><b>⚙ 背景自動引擎全面擬人化</b>（自動復活、打飛回掛、持續模式、自動組隊、批次補登、跟隨跨圖）</span></label>
-          <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-circadian" checked><span><b>🌙 時段自然節奏微漂移</b>（深夜略從容、尖峰略明快 ±6%，目前倍率 <b id="hm-circ-val">1.00×</b>）</span></label>
+          <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-winpause" checked><span><b>🪟 視窗切換停頓與順序去相關</b>（每 3~5 隻自然換窗停頓 · 同 IP 輪詢交錯 · 近 4 輪不重複領頭）</span></label>
+          <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-diversity" checked><span><b>🎲 行為參數微多樣化</b>（巡邏半徑 ±2 格 · 守點自由打回點時間 ±8% 自然浮動）</span></label>
+          <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-circadian" checked><span><b>🌙 時段＋自然專注波節奏漂移</b>（日夜 × 27/63 分專注波，目前綜合倍率 <b id="hm-circ-val">1.00×</b>）</span></label>
         </div>
         <div style="background:#0b111e;border:1px solid var(--border);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:7px;font-size:12px">
           <div style="font-weight:700;color:#c4b5fd">🎮 分頁客戶端擬人子開關（同步至各帳號）</div>
@@ -8535,12 +8537,12 @@
     }
     const aud = hp.audit || {};
     setText($('hm-k-disp'), String(num(aud.totalDispatches)));
-    setText($('hm-k-ip'), String(num(aud.ipCollisionsAvoided)));
-    setText($('hm-k-stack'), String(num(aud.antiStackApplied)));
+    setText($('hm-k-ip'), String(num(aud.ipCollisionsAvoided) + num(aud.hubIpGuards)));
+    setText($('hm-k-stack'), String(num(aud.antiStackApplied) + num(aud.diversityApplied)));
     setText($('hm-k-autosync'), String(num(aud.autoSyncedTabs)));
-    setText($('hm-k-loops'), String(num(aud.autoLoopHumanized)));
+    setText($('hm-k-loops'), String(num(aud.autoLoopHumanized) + num(aud.wavePausesApplied)));
     setText($('hm-k-breaks'), num(hp.totalBreaks) + '次 · ' + Number(hp.personaMin || 1).toFixed(2) + '~' + Number(hp.personaMax || 1).toFixed(2) + '×');
-    setText($('hm-circ-val'), Number(hp.circadianMult || 1).toFixed(2) + '×');
+    setText($('hm-circ-val'), Number(hp.effectiveTempoMult || hp.circadianMult || 1).toFixed(2) + '×（專注波 ' + Number(hp.ultradianMult || 1).toFixed(2) + '×）');
     const ipBox = $('hm-ip-groups');
     if (ipBox) {
       const grps = Array.isArray(hp.ipGroups) ? hp.ipGroups : [];
@@ -8565,7 +8567,9 @@
           const tags = [];
           if (num(r.spanMs) > 0) tags.push('錯峰 ' + (num(r.spanMs) / 1000).toFixed(2) + 's');
           if (num(r.ipGuards) > 0) tags.push('IP防撞×' + num(r.ipGuards));
+          if (num(r.wavePauses) > 0) tags.push('換窗×' + num(r.wavePauses));
           if (num(r.antiStack) > 0) tags.push('防疊點×' + num(r.antiStack));
+          if (num(r.diversity) > 0) tags.push('多樣×' + num(r.diversity));
           if (num(r.tabPads) > 0) tags.push('防連發×' + num(r.tabPads));
           return '<div style="display:flex;justify-content:space-between;gap:6px;padding:3px 0;border-bottom:1px solid rgba(37,46,66,.35)">'
             + '<span style="color:#94a3b8">' + esc(t) + ' <b style="color:#e2e8f0">' + esc(r.action) + '</b> (' + num(r.count) + '隻)</span>'
@@ -8582,6 +8586,8 @@
       if ($('hm-opt-antistack')) $('hm-opt-antistack').checked = pol.antiStackCoords !== false;
       if ($('hm-opt-stackrad')) $('hm-opt-stackrad').value = String(num(pol.antiStackRadius, 2));
       if ($('hm-opt-autoloops')) $('hm-opt-autoloops').checked = pol.humanizeAutoLoops !== false;
+      if ($('hm-opt-winpause')) $('hm-opt-winpause').checked = pol.windowSwitchPause !== false;
+      if ($('hm-opt-diversity')) $('hm-opt-diversity').checked = pol.behaviorDiversity !== false;
       if ($('hm-opt-circadian')) $('hm-opt-circadian').checked = pol.circadianDrift !== false;
       if ($('hm-opt-autobreak')) $('hm-opt-autobreak').checked = pol.humanAutoBreakOn !== false;
       if ($('hm-opt-drift')) $('hm-opt-drift').checked = pol.humanThresholdDriftOn !== false;
@@ -8616,6 +8622,8 @@
       antiStackCoords: !!$('hm-opt-antistack')?.checked,
       antiStackRadius: parseClampedInt($('hm-opt-stackrad')?.value, 0, 4, 2),
       humanizeAutoLoops: !!$('hm-opt-autoloops')?.checked,
+      windowSwitchPause: !!$('hm-opt-winpause')?.checked,
+      behaviorDiversity: !!$('hm-opt-diversity')?.checked,
       circadianDrift: !!$('hm-opt-circadian')?.checked,
       humanAutoBreakOn: !!$('hm-opt-autobreak')?.checked,
       humanThresholdDriftOn: !!$('hm-opt-drift')?.checked,

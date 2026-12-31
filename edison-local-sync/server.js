@@ -1120,6 +1120,8 @@ function startServer(opts = {}) {
     antiStackRadius: 2,
     humanizeAutoLoops: true,
     circadianDrift: true,
+    windowSwitchPause: true,
+    behaviorDiversity: true,
     humanAutoBreakOn: true,
     humanThresholdDriftOn: true,
     humanPostKillJitterOn: true,
@@ -1136,6 +1138,8 @@ function startServer(opts = {}) {
       antiStackRadius: raw.antiStackRadius != null ? Math.max(0, Math.min(4, Math.round(Number(raw.antiStackRadius) || 0))) : base.antiStackRadius,
       humanizeAutoLoops: raw.humanizeAutoLoops !== undefined ? !!raw.humanizeAutoLoops : base.humanizeAutoLoops,
       circadianDrift: raw.circadianDrift !== undefined ? !!raw.circadianDrift : base.circadianDrift,
+      windowSwitchPause: raw.windowSwitchPause !== undefined ? !!raw.windowSwitchPause : base.windowSwitchPause,
+      behaviorDiversity: raw.behaviorDiversity !== undefined ? !!raw.behaviorDiversity : base.behaviorDiversity,
       humanAutoBreakOn: raw.humanAutoBreakOn !== undefined ? !!raw.humanAutoBreakOn : base.humanAutoBreakOn,
       humanThresholdDriftOn: raw.humanThresholdDriftOn !== undefined ? !!raw.humanThresholdDriftOn : base.humanThresholdDriftOn,
       humanPostKillJitterOn: raw.humanPostKillJitterOn !== undefined ? !!raw.humanPostKillJitterOn : base.humanPostKillJitterOn,
@@ -1173,15 +1177,18 @@ function startServer(opts = {}) {
     startedAt: Date.now(),
     totalDispatches: 0,
     ipCollisionsAvoided: 0,
+    hubIpGuards: 0,
     tabCooldownPads: 0,
     antiStackApplied: 0,
+    wavePausesApplied: 0,
+    diversityApplied: 0,
     autoSyncedTabs: 0,
     autoLoopHumanized: 0,
     lastAutoSyncAt: 0,
     recentDispatches: []
   };
   const monitorHumanAutoSyncCooldown = new Map(); // tabId -> lastAutoSyncAt
-  let monitorHumanLastLeadTabId = '';
+  const monitorHumanRecentLeads = []; // rolling history of recent leading tabIds (anti-correlation)
   let monitorHumanAutoSyncBusy = false;
   let lastHumanAutoSyncSweepAt = 0;
   const maskPublicIpForAudit = (ip) => {
@@ -1210,8 +1217,11 @@ function startServer(opts = {}) {
     if (!entry) return;
     monitorHumanAudit.totalDispatches++;
     if (entry.ipGuards > 0) monitorHumanAudit.ipCollisionsAvoided += entry.ipGuards;
+    if (entry.hubIpGuards > 0) monitorHumanAudit.hubIpGuards += entry.hubIpGuards;
     if (entry.tabPads > 0) monitorHumanAudit.tabCooldownPads += entry.tabPads;
     if (entry.antiStack > 0) monitorHumanAudit.antiStackApplied += entry.antiStack;
+    if (entry.wavePauses > 0) monitorHumanAudit.wavePausesApplied += entry.wavePauses;
+    if (entry.diversity > 0) monitorHumanAudit.diversityApplied += entry.diversity;
     monitorHumanAudit.recentDispatches.unshift({
       at: entry.at || Date.now(),
       action: String(entry.action || '').slice(0, 28),
@@ -1220,7 +1230,9 @@ function startServer(opts = {}) {
       spanMs: Math.max(0, Math.round(Number(entry.spanMs) || 0)),
       ipGuards: Math.max(0, Math.round(Number(entry.ipGuards) || 0)),
       tabPads: Math.max(0, Math.round(Number(entry.tabPads) || 0)),
-      antiStack: Math.max(0, Math.round(Number(entry.antiStack) || 0))
+      antiStack: Math.max(0, Math.round(Number(entry.antiStack) || 0)),
+      wavePauses: Math.max(0, Math.round(Number(entry.wavePauses) || 0)),
+      diversity: Math.max(0, Math.round(Number(entry.diversity) || 0))
     });
     if (monitorHumanAudit.recentDispatches.length > 12) monitorHumanAudit.recentDispatches.length = 12;
   };
@@ -4790,6 +4802,7 @@ function startServer(opts = {}) {
   const monitorTabPersonas = new Map();
   const monitorTabBusyUntil = new Map();
   const monitorIpBusyUntil = new Map();
+  const monitorHubIpBusyUntil = new Map(); // Hub-wide exit-IP ledger across local + remote hosts & background loops
   const hashStr01 = (str) => {
     const s = String(str || '');
     let h = 2166136261;
@@ -4801,13 +4814,18 @@ function startServer(opts = {}) {
     if (!k) return 1;
     let rec = monitorTabPersonas.get(k);
     if (!rec) {
-      const base = 0.85 + hashStr01(k + '|pbase') * 0.35; // persistent per-account baseline 0.85..1.20
-      rec = { base, mult: Math.round(base * 100) / 100, nextAt: now + 90000 + Math.floor(Math.random() * 90000) };
+      // Stable per-account behavioral archetype: agile (0.84..0.96), steady (0.95..1.10), deliberate (1.08..1.24)
+      const archRoll = hashStr01(k + '|arch');
+      const u = hashStr01(k + '|pbase');
+      const base = archRoll < 0.30
+        ? (0.84 + u * 0.12)
+        : (archRoll < 0.72 ? (0.95 + u * 0.15) : (1.08 + u * 0.16));
+      rec = { base, mult: Math.round(base * 100) / 100, nextAt: now + 75000 + Math.floor(Math.random() * 90000) };
       monitorTabPersonas.set(k, rec);
     } else if (now >= rec.nextAt) {
-      const drift = rec.base * (0.92 + Math.random() * 0.18);
-      const mult = Math.max(0.80, Math.min(1.36, rec.mult * 0.45 + drift * 0.55));
-      rec = { base: rec.base, mult: Math.round(mult * 100) / 100, nextAt: now + 90000 + Math.floor(Math.random() * 90000) };
+      const drift = rec.base * (0.91 + Math.random() * 0.19);
+      const mult = Math.max(0.78, Math.min(1.38, rec.mult * 0.45 + drift * 0.55));
+      rec = { base: rec.base, mult: Math.round(mult * 100) / 100, nextAt: now + 75000 + Math.floor(Math.random() * 90000) };
       monitorTabPersonas.set(k, rec);
     }
     if (monitorTabPersonas.size > 240) {
@@ -4815,6 +4833,52 @@ function startServer(opts = {}) {
       if (firstKey) monitorTabPersonas.delete(firstKey);
     }
     return rec.mult;
+  };
+  const resolveCharEffectiveIpKey = (c, fallbackHost = 'local') => {
+    const direct = String(c?.rawPublicIp || c?.publicIp || '').trim().toLowerCase();
+    if (direct) return direct;
+    if (!c?.remoteNodeId && localNodeIpState?.publicIp) return String(localNodeIpState.publicIp).trim().toLowerCase();
+    return 'host:' + String(c?.remoteNodeId || fallbackHost || 'local').trim().toLowerCase();
+  };
+  const interleaveTargetsByIp = (items, getIpKey) => {
+    if (!Array.isArray(items) || items.length <= 2) return Array.isArray(items) ? [...items] : [];
+    const groups = new Map();
+    for (const it of items) {
+      const k = String(getIpKey(it) || '_default');
+      let arr = groups.get(k);
+      if (!arr) { arr = []; groups.set(k, arr); }
+      arr.push(it);
+    }
+    const buckets = [];
+    for (const arr of groups.values()) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+      }
+      buckets.push(arr);
+    }
+    if (buckets.length <= 1) return buckets[0] || [];
+    // Shuffle bucket order, then round-robin pick (largest buckets slightly favored so no same-IP tail clumps)
+    for (let i = buckets.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = buckets[i]; buckets[i] = buckets[j]; buckets[j] = tmp;
+    }
+    const out = [];
+    let lastKey = '';
+    while (buckets.length > 0) {
+      buckets.sort((a, b) => (b.length - a.length) || (Math.random() - 0.5));
+      let pickIdx = 0;
+      if (buckets.length > 1 && lastKey) {
+        const alt = buckets.findIndex(b => String(getIpKey(b[0]) || '_default') !== lastKey);
+        if (alt >= 0) pickIdx = alt;
+      }
+      const chosen = buckets[pickIdx];
+      const item = chosen.shift();
+      out.push(item);
+      lastKey = String(getIpKey(item) || '_default');
+      if (chosen.length === 0) buckets.splice(pickIdx, 1);
+    }
+    return out;
   };
   const sampleHumanStep = (lo, hi, pauseProb) => {
     const u1 = Math.max(1e-6, Math.random());
@@ -4921,9 +4985,22 @@ function startServer(opts = {}) {
     if (!pol.circadianDrift) return 1.0;
     const d = new Date(now);
     const hr = d.getHours() + d.getMinutes() / 60;
-    // Slightly calmer late night (01:00-06:00: ~1.08x), slightly brisker afternoon/evening (~0.94x)
+    // Slightly calmer late night (01:00-06:00: ~1.07x), slightly brisker afternoon/evening (~0.93x)
     const wave = Math.cos(((hr - 3.5) / 24) * Math.PI * 2);
     return Math.round((1.0 + wave * 0.07) * 1000) / 1000;
+  };
+  const getHumanUltradianMult = (now = Date.now()) => {
+    const pol = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy);
+    if (!pol.circadianDrift) return 1.0;
+    // Dual non-harmonic ultradian focus/relaxation cycle (~27 min & ~63 min, ±8% smooth drift)
+    const mins = now / 60000;
+    const w = 0.045 * Math.sin((mins / 27.3) * Math.PI * 2) + 0.035 * Math.cos((mins / 63.7) * Math.PI * 2 + 1.1);
+    return Math.round((1.0 + w) * 1000) / 1000;
+  };
+  const getHumanTempoMult = (now = Date.now()) => {
+    const c = getHumanCircadianMult(now);
+    const u = getHumanUltradianMult(now);
+    return Math.round(Math.max(0.84, Math.min(1.22, c * u)) * 1000) / 1000;
   };
   const getHumanActionCurveMult = (action) => {
     if (EMERG_STAGGER_ACTS.has(action)) return 1.0;
@@ -4933,25 +5010,37 @@ function startServer(opts = {}) {
     if (UI_LIGHT_STAGGER_ACTS.has(action)) return 1.05;
     return 1.12;
   };
-  const computeAntiStackOffset = (slotIdx, totalCount, radius, seed = 0) => {
+  const computeAntiStackOffset = (slotIdx, totalCount, radius, seed = 0, opts = null) => {
     const rad = Math.max(0, Math.min(4, Math.round(Number(radius) || 0)));
     if (rad <= 0 || totalCount <= 1) return { dx: 0, dy: 0 };
-    // Organic concentric ring coordinates (avoiding exact (0,0) pileup for idx > 0)
+    // Seeded pseudo-random helper so concentric rings never repeat the same rigid geometric pattern
+    let s = (Math.abs(Math.round(seed)) * 1664525 + 1013904223) >>> 0;
+    const nextRand = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return (s >>> 0) / 4294967296; };
     const ring = [];
     for (let r = 1; r <= rad; r++) {
+      const shell = [];
       for (let dx = -r; dx <= r; dx++) {
         for (let dy = -r; dy <= r; dy++) {
           if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-          ring.push({ dx, dy, ang: Math.atan2(dy, dx), r });
+          shell.push({ dx, dy, r });
         }
       }
+      for (let i = shell.length - 1; i > 0; i--) {
+        const j = Math.floor(nextRand() * (i + 1));
+        const tmp = shell[i]; shell[i] = shell[j]; shell[j] = tmp;
+      }
+      ring.push(...shell);
     }
     if (!ring.length) return { dx: 0, dy: 0 };
-    // First character stays near anchor (0..1 tile subtle offset); remaining spread around rotated ring
-    if (slotIdx === 0) return { dx: 0, dy: 0 };
-    const rot = Math.abs(Math.round(seed)) % ring.length;
-    const stride = ring.length >= 8 ? 3 : 1;
-    const pick = ring[(rot + (slotIdx - 1) * stride) % ring.length];
+    // Lead character stays on anchor by default, or takes a subtle 0..1 tile organic offset when allowed
+    if (slotIdx === 0) {
+      if (opts?.allowLeadJitter === true && rad >= 2 && nextRand() < 0.55) {
+        const near = ring.filter(p => p.r === 1);
+        if (near.length) return { dx: near[0].dx, dy: near[0].dy };
+      }
+      return { dx: 0, dy: 0 };
+    }
+    const pick = ring[(slotIdx - 1) % ring.length];
     return { dx: pick.dx, dy: pick.dy };
   };
   const sampleHumanLoginLaneDelay = (laneIdx, baseStaggerMs, persona = 1.0, profileCfg = null) => {
@@ -4981,7 +5070,7 @@ function startServer(opts = {}) {
     const id = MONITOR_HUMAN_PROFILES[reqP] ? reqP : (MONITOR_HUMAN_PROFILES[monitorHumanProfileState.profile] ? monitorHumanProfileState.profile : 'natural');
     return MONITOR_HUMAN_PROFILES[id];
   };
-  const generateStaggerTimeline = (count, action, staggerMs, profileCfg, humanStaggerOn) => {
+  const generateStaggerTimeline = (count, action, staggerMs, profileCfg, humanStaggerOn, opts = null) => {
     if (count <= 0) return [];
     if (!humanStaggerOn || profileCfg.id === 'off') {
       if ((action === 'reload' || action === 'hot-update') && staggerMs > 0 && count > 1) {
@@ -4989,10 +5078,11 @@ function startServer(opts = {}) {
       }
       return Array(count).fill(0);
     }
+    const pol = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy);
     const isEmerg = EMERG_STAGGER_ACTS.has(action);
     const isReload = action === 'reload';
     const isHotUpdate = action === 'hot-update';
-    const circ = isEmerg ? 1.0 : getHumanCircadianMult();
+    const tempo = isEmerg ? 1.0 : getHumanTempoMult();
     const actMult = getHumanActionCurveMult(action);
     const slots = [];
     let cum = 0;
@@ -5008,10 +5098,10 @@ function startServer(opts = {}) {
       return slots;
     }
     if (isReload) {
-      const base = staggerMs > 0 ? Math.max(staggerMs, Math.round(620 * profileCfg.mult)) : Math.round(880 * profileCfg.mult * circ);
+      const base = staggerMs > 0 ? Math.max(staggerMs, Math.round(620 * profileCfg.mult)) : Math.round(880 * profileCfg.mult * tempo);
       const lo = Math.max(260, Math.round(base * 0.78));
       const hi = Math.max(lo + 220, Math.round(base * 1.46));
-      const reloadCap = Math.min(90000, Math.max(45000, profileCfg.capMs || 45000, Math.round(count * hi * 1.05)));
+      const reloadCap = Math.min(96000, Math.max(45000, profileCfg.capMs || 45000, Math.round(count * hi * 1.1)));
       for (let i = 0; i < count; i++) {
         if (i === 0) cum = Math.round((180 + Math.random() * 260) * Math.max(0.65, Math.min(1.6, profileCfg.mult)));
         else cum += sampleHumanStep(lo, hi, profileCfg.pauseProb * 0.85);
@@ -5021,68 +5111,102 @@ function startServer(opts = {}) {
     }
     const baseLo = isEmerg
       ? profileCfg.emergLo
-      : Math.round((staggerMs > 0 ? Math.max(profileCfg.lo, Math.round(staggerMs * 0.72 * profileCfg.mult)) : profileCfg.lo) * actMult * circ);
+      : Math.round((staggerMs > 0 ? Math.max(profileCfg.lo, Math.round(staggerMs * 0.72 * profileCfg.mult)) : profileCfg.lo) * actMult * tempo);
     const baseHi = isEmerg
       ? profileCfg.emergHi
-      : Math.max(baseLo + 180, Math.round((staggerMs > 0 ? Math.max(profileCfg.hi, Math.round(staggerMs * 1.42 * profileCfg.mult)) : profileCfg.hi) * actMult * circ));
+      : Math.max(baseLo + 180, Math.round((staggerMs > 0 ? Math.max(profileCfg.hi, Math.round(staggerMs * 1.42 * profileCfg.mult)) : profileCfg.hi) * actMult * tempo));
     // Scale cap dynamically with fleet size so large 18+ cohorts never pile up on a hard wall
-    const dynCap = Math.min(92000, Math.max(profileCfg.capMs, Math.round(count * baseHi * 1.12)));
+    const dynCap = Math.min(105000, Math.max(profileCfg.capMs, Math.round(count * baseHi * 1.18)));
     const capMs = isEmerg ? Math.min(10000, Math.max(4500, Math.round(profileCfg.capMs * 0.25))) : dynCap;
     const pProb = isEmerg ? Math.min(0.14, profileCfg.pauseProb * 0.5) : profileCfg.pauseProb;
+    const useWinPause = !isEmerg && pol.windowSwitchPause !== false;
     let nextWaveAt = 2 + Math.floor(Math.random() * 3); // organic 2-4 char attention waves
+    let nextWinSwitchAt = 3 + Math.floor(Math.random() * 3); // 3-5 chars per operator window/monitor switch
+    let wavePauses = 0;
     for (let i = 0; i < count; i++) {
       if (i === 0) {
         cum = isEmerg
           ? Math.round(75 + Math.random() * 110)
-          : Math.round((160 + Math.random() * 260) * Math.max(0.65, Math.min(1.65, profileCfg.mult * actMult * circ)));
+          : Math.round((160 + Math.random() * 260) * Math.max(0.65, Math.min(1.65, profileCfg.mult * actMult * tempo)));
       } else {
         cum += sampleHumanStep(baseLo, baseHi, pProb);
-        if (!isEmerg && i === nextWaveAt) {
-          cum += Math.round((420 + Math.random() * 680) * Math.max(0.75, profileCfg.mult * circ));
+        if (useWinPause && count >= 4 && i === nextWinSwitchAt) {
+          // Simulate operator switching browser window/monitor focus
+          cum += Math.round((1050 + Math.random() * 1450) * Math.max(0.68, profileCfg.mult * tempo));
+          nextWinSwitchAt = i + 3 + Math.floor(Math.random() * 3);
+          wavePauses++;
+        } else if (!isEmerg && i === nextWaveAt) {
+          cum += Math.round((420 + Math.random() * 680) * Math.max(0.75, profileCfg.mult * tempo));
           nextWaveAt = i + 2 + Math.floor(Math.random() * 3);
+          wavePauses++;
         }
       }
       slots.push(Math.min(capMs, cum));
     }
+    if (opts && typeof opts === 'object') opts.wavePauses = (opts.wavePauses || 0) + wavePauses;
     return slots;
   };
-  const allocateCrossHostStaggerSlots = (hostCounts, action, staggerMs, profileCfg, humanStaggerOn) => {
+  const allocateCrossHostStaggerSlots = (hostCounts, action, staggerMs, profileCfg, humanStaggerOn, opts = null) => {
     // Support both legacy [{key, n}] and IP-aware [{key, n, ips:[ip1, ip2, ...]}]
-    const items = [];
+    const rawItems = [];
     for (const item of hostCounts) {
       if (Array.isArray(item.ips) && item.ips.length > 0) {
-        for (const rawIp of item.ips) items.push({ key: item.key, ip: String(rawIp || '').trim().toLowerCase() || ('host:' + item.key) });
+        for (const rawIp of item.ips) rawItems.push({ key: item.key, ip: String(rawIp || '').trim().toLowerCase() || ('host:' + item.key) });
       } else {
         const n = Math.max(0, Math.round(Number(item.n) || 0));
-        for (let i = 0; i < n; i++) items.push({ key: item.key, ip: 'host:' + item.key });
+        for (let i = 0; i < n; i++) rawItems.push({ key: item.key, ip: 'host:' + item.key });
       }
     }
     const out = new Map();
-    if (items.length <= 1) return out;
-    const timeline = generateStaggerTimeline(items.length, action, staggerMs, profileCfg, humanStaggerOn);
-    for (let i = items.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      const tmp = items[i]; items[i] = items[j]; items[j] = tmp;
-    }
+    if (rawItems.length <= 1) return out;
     const pol = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy);
+    const tlOpts = { wavePauses: 0 };
+    const timeline = generateStaggerTimeline(rawItems.length, action, staggerMs, profileCfg, humanStaggerOn, tlOpts);
+    // IP-interleaved shuffle naturally separates accounts sharing the same public IP across the timeline
+    const items = (humanStaggerOn && pol.strictSameIp)
+      ? interleaveTargetsByIp(rawItems, it => it.ip)
+      : (() => {
+        const arr = [...rawItems];
+        for (let i = arr.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+        }
+        return arr;
+      })();
     const isEmerg = EMERG_STAGGER_ACTS.has(action);
     const sameIpGap = (humanStaggerOn && pol.strictSameIp && profileCfg.sameIpGapMs > 0)
       ? (isEmerg ? Math.round(profileCfg.sameIpGapMs * 0.55) : profileCfg.sameIpGapMs)
       : 0;
+    const nowAlloc = Date.now();
     const ipLastMs = new Map();
-    const hardCap = isEmerg ? 11000 : Math.min(94000, Math.max(48000, Math.round(items.length * Math.max(profileCfg.hi || 1200, sameIpGap || 850) * 1.2)));
+    const baseCap = isEmerg ? 11000 : Math.min(115000, Math.max(52000, Math.round(items.length * Math.max(profileCfg.hi || 1200, sameIpGap || 850) * 1.28)));
+    let hubGuards = 0;
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       let slotMs = timeline[i] || 0;
       if (sameIpGap > 0 && it.ip) {
+        const hubBusyAt = monitorHubIpBusyUntil.get(it.ip) || 0;
+        const hubFloor = hubBusyAt > nowAlloc ? Math.max(0, (hubBusyAt - nowAlloc) + sameIpGap) : 0;
         const prev = ipLastMs.get(it.ip);
-        if (prev !== undefined && slotMs < prev + sameIpGap) {
-          slotMs = Math.min(hardCap, prev + sameIpGap + Math.round(140 + Math.random() * 280));
+        let floor = hubFloor;
+        if (prev !== undefined) floor = Math.max(floor, prev + sameIpGap);
+        if (floor > 0 && slotMs < floor) {
+          const bump = Math.round(140 + Math.random() * 280);
+          slotMs = Math.min(Math.max(baseCap, floor + bump), floor + bump);
+          hubGuards++;
         }
         ipLastMs.set(it.ip, slotMs);
+        monitorHubIpBusyUntil.set(it.ip, Math.max(hubBusyAt, nowAlloc + slotMs));
       }
       if (!out.has(it.key)) out.set(it.key, []);
       out.get(it.key).push(slotMs);
+    }
+    if (monitorHubIpBusyUntil.size > 160) {
+      for (const [ik, exp] of monitorHubIpBusyUntil) if (exp < nowAlloc - 120000) monitorHubIpBusyUntil.delete(ik);
+    }
+    if (opts && typeof opts === 'object') {
+      opts.wavePauses = tlOpts.wavePauses;
+      opts.hubIpGuards = hubGuards;
     }
     for (const arr of out.values()) arr.sort((a, b) => a - b);
     return out;
@@ -5561,28 +5685,50 @@ function startServer(opts = {}) {
       suppressHitReturnForTargets(eligibleTargets, isAiTownOrStop ? 90000 : 25000, now);
     }
 
+    const humanPolicy = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy);
     const useHumanGameStagger = humanStaggerOn && eligibleTargets.length > 0 && isHumanizedAction(action);
     const useReloadStagger = (action === 'reload' || action === 'hot-update') && (humanStaggerOn || staggerMs > 0 || (preSlots && preSlots.length > 0)) && eligibleTargets.length > 0;
     if (useHumanGameStagger || (useReloadStagger && humanStaggerOn)) {
-      for (let i = eligibleTargets.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const tmp = eligibleTargets[i];
-        eligibleTargets[i] = eligibleTargets[j];
-        eligibleTargets[j] = tmp;
+      if (humanPolicy.strictSameIp && eligibleTargets.length >= 3) {
+        const interleaved = interleaveTargetsByIp(eligibleTargets, c => resolveCharEffectiveIpKey(c));
+        eligibleTargets.splice(0, eligibleTargets.length, ...interleaved);
+      } else {
+        for (let i = eligibleTargets.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const tmp = eligibleTargets[i];
+          eligibleTargets[i] = eligibleTargets[j];
+          eligibleTargets[j] = tmp;
+        }
       }
-      // First-actor anti-correlation: avoid repeating the same leading character on consecutive commands
-      if (eligibleTargets.length >= 2 && monitorHumanLastLeadTabId && eligibleTargets[0].tabId === monitorHumanLastLeadTabId) {
-        const swapIdx = 1 + Math.floor(Math.random() * (eligibleTargets.length - 1));
-        const tmp = eligibleTargets[0];
-        eligibleTargets[0] = eligibleTargets[swapIdx];
-        eligibleTargets[swapIdx] = tmp;
+      // Multi-step lead anti-correlation: avoid repeating recent leading characters on consecutive commands
+      if (eligibleTargets.length >= 2 && monitorHumanRecentLeads.length > 0) {
+        const curLead = eligibleTargets[0].tabId;
+        const recentWindow = monitorHumanRecentLeads.slice(0, Math.min(4, eligibleTargets.length - 1));
+        if (recentWindow.includes(curLead)) {
+          const freshIndices = [];
+          for (let idx = 1; idx < eligibleTargets.length; idx++) {
+            if (!recentWindow.includes(eligibleTargets[idx].tabId)) freshIndices.push(idx);
+          }
+          const swapIdx = freshIndices.length > 0
+            ? freshIndices[Math.floor(Math.random() * freshIndices.length)]
+            : (1 + Math.floor(Math.random() * (eligibleTargets.length - 1)));
+          const tmp = eligibleTargets[0];
+          eligibleTargets[0] = eligibleTargets[swapIdx];
+          eligibleTargets[swapIdx] = tmp;
+        }
       }
-      if (eligibleTargets.length >= 1) monitorHumanLastLeadTabId = eligibleTargets[0].tabId;
+      if (eligibleTargets.length >= 1) {
+        const leadId = eligibleTargets[0].tabId;
+        const existIdx = monitorHumanRecentLeads.indexOf(leadId);
+        if (existIdx >= 0) monitorHumanRecentLeads.splice(existIdx, 1);
+        monitorHumanRecentLeads.unshift(leadId);
+        if (monitorHumanRecentLeads.length > 4) monitorHumanRecentLeads.length = 4;
+      }
     }
 
-    const humanPolicy = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy);
+    const tlStats = { wavePauses: 0 };
     const localTimeline = (useHumanGameStagger || useReloadStagger)
-      ? generateStaggerTimeline(eligibleTargets.length, action, staggerMs, profileCfg, humanStaggerOn)
+      ? generateStaggerTimeline(eligibleTargets.length, action, staggerMs, profileCfg, humanStaggerOn, tlStats)
       : Array(eligibleTargets.length).fill(0);
     const isEmerg = EMERG_STAGGER_ACTS.has(action);
     const isGroupFind = action === 'group-find';
@@ -5607,15 +5753,17 @@ function startServer(opts = {}) {
     let ipGuardsCount = 0;
     let tabPadsCount = 0;
     let antiStackCount = 0;
-    const dynLocalCap = Math.min(92000, Math.max(profileCfg.capMs || 42000, Math.round(eligibleTargets.length * Math.max(profileCfg.hi || 1200, staggerMs || 1100) * 1.12)));
+    let diversityCount = 0;
+    const dynLocalCap = Math.min(105000, Math.max(profileCfg.capMs || 42000, Math.round(eligibleTargets.length * Math.max(profileCfg.hi || 1200, staggerMs || 1100) * 1.18)));
     const capMs = (action === 'login-control' || (!humanStaggerOn && preSlots && preSlots.length > 0))
       ? 60000
       : (isEmerg ? Math.min(10000, Math.max(4500, Math.round((profileCfg.capMs || 36000) * 0.28))) : Math.max(18000, dynLocalCap));
-    const ipHardCeiling = isEmerg ? Math.max(capMs, 11500) : Math.max(capMs, Math.min(95000, capMs + 18000));
+    const ipHardCeiling = isEmerg ? Math.max(capMs, 11500) : Math.max(capMs, Math.min(120000, capMs + 24000));
     const minSepFloor = isEmerg ? (profileCfg.emergLo || 180) : (staggerMs > 0 ? Math.max(profileCfg.lo || 380, Math.round(staggerMs * 0.72 * profileCfg.mult)) : (profileCfg.lo || 450));
     const sameIpGap = humanPolicy.strictSameIp
       ? (isEmerg ? Math.round((profileCfg.sameIpGapMs || 0) * 0.55) : (profileCfg.sameIpGapMs || 0))
       : 0;
+    const tabCooldownGap = Math.max(480, Math.round((profileCfg.lo || 450) * 1.15));
     for (const c of eligibleTargets) {
       let delayMs = 0;
       if (preSlots && slotIdx < preSlots.length) {
@@ -5632,29 +5780,36 @@ function startServer(opts = {}) {
         delayMs = Math.max(slotIdx > 0 ? (lastAssignedMs + minSepFloor) : 0, Math.min(capMs, baseSlot + microJitter));
         delayMs = Math.min(capMs, delayMs);
       }
-      // Inter-command cooldown awareness: never slam the same tab with two rapid console commands back-to-back
+      // Inter-command cooldown awareness: never slam the same tab with rapid back-to-back console commands
       if (humanStaggerOn && isHumanizedAction(action) && !isEmerg) {
         const prevBusy = monitorTabBusyUntil.get(c.tabId) || 0;
-        if (prevBusy > now + delayMs - 420) {
-          const pad = Math.round((420 + Math.random() * 560) * Math.max(0.7, profileCfg.mult || 1));
+        if (prevBusy > now + delayMs - tabCooldownGap) {
+          const pad = Math.round((tabCooldownGap + Math.random() * 580) * Math.max(0.7, profileCfg.mult || 1));
           delayMs = Math.min(ipHardCeiling, Math.max(delayMs, (prevBusy - now) + pad));
           tabPadsCount++;
         }
       }
-      // Same-Exit-IP anti-collision guard: monotonically separate accounts sharing the same public IP (no backward wrap collisions)
-      const ipKey = String(c.rawPublicIp || c.publicIp || '').trim().toLowerCase();
+      // Same-Exit-IP anti-collision guard (with hub-ledger sync & non-colliding monotonic ceiling)
+      const ipKey = resolveCharEffectiveIpKey(c);
       if (humanStaggerOn && isHumanizedAction(action) && sameIpGap > 0 && ipKey) {
-        const prevIpAt = monitorIpBusyUntil.get(ipKey) || 0;
+        const prevIpAt = Math.max(monitorIpBusyUntil.get(ipKey) || 0, monitorHubIpBusyUntil.get(ipKey) || 0);
         const targetAt = now + delayMs;
         if (prevIpAt > 0 && targetAt < prevIpAt + sameIpGap) {
           const bump = sameIpGap + Math.round(140 + Math.random() * 320);
           const wanted = Math.max(delayMs, (prevIpAt - now) + bump);
-          delayMs = Math.min(ipHardCeiling, wanted);
+          // Avoid clamping multiple same-IP accounts onto the exact same ceiling ms
+          const effCeil = Math.max(ipHardCeiling, (prevIpAt - now) + sameIpGap + 400);
+          delayMs = Math.min(effCeil, wanted);
           ipGuardsCount++;
         }
-        monitorIpBusyUntil.set(ipKey, Math.max(prevIpAt, now + delayMs));
+        const nextIpAt = Math.max(prevIpAt, now + delayMs);
+        monitorIpBusyUntil.set(ipKey, nextIpAt);
+        monitorHubIpBusyUntil.set(ipKey, nextIpAt);
         if (monitorIpBusyUntil.size > 120) {
           for (const [ik, exp] of monitorIpBusyUntil) if (exp < now - 120000) monitorIpBusyUntil.delete(ik);
+        }
+        if (monitorHubIpBusyUntil.size > 160) {
+          for (const [ik, exp] of monitorHubIpBusyUntil) if (exp < now - 120000) monitorHubIpBusyUntil.delete(ik);
         }
       }
       if (isHumanizedAction(action)) {
@@ -5687,7 +5842,8 @@ function startServer(opts = {}) {
           packSeed: antiStackSeed
         };
       } else if (canAntiStackGroupHunt && !fallbackToReload) {
-        const scatter = computeAntiStackOffset(antiStackOffset + (localAntiStackIdx++), antiStackTotal, humanPolicy.antiStackRadius, antiStackSeed);
+        const allowLeadJitter = humanPolicy.behaviorDiversity !== false && payload?.driftMode !== 'anchor';
+        const scatter = computeAntiStackOffset(antiStackOffset + (localAntiStackIdx++), antiStackTotal, humanPolicy.antiStackRadius, antiStackSeed, { allowLeadJitter });
         if (scatter.dx !== 0 || scatter.dy !== 0) {
           cmdPayload = {
             ...cmdPayload,
@@ -5696,6 +5852,22 @@ function startServer(opts = {}) {
             _humanScatter: scatter
           };
           antiStackCount++;
+        }
+      }
+      // Subtle per-character patrolRadius diversity so a fleet on the same map doesn't share identical patrol rings
+      if (action === 'group-hunt'
+        && !fallbackToReload
+        && humanStaggerOn
+        && humanPolicy.behaviorDiversity !== false
+        && payload?.tightPack !== true
+        && payload?.driftMode !== 'anchor'
+        && Number.isFinite(Number(cmdPayload?.patrolRadius))
+        && Number(cmdPayload.patrolRadius) >= 8) {
+        const basePr = Math.round(Number(cmdPayload.patrolRadius));
+        const pDelta = Math.floor(Math.random() * 5) - 2; // -2..+2 tiles
+        if (pDelta !== 0) {
+          cmdPayload = { ...cmdPayload, patrolRadius: Math.max(6, Math.min(60, basePr + pDelta)) };
+          diversityCount++;
         }
       }
       const cmd = {
@@ -5744,7 +5916,9 @@ function startServer(opts = {}) {
         spanMs,
         ipGuards: ipGuardsCount,
         tabPads: tabPadsCount,
-        antiStack: antiStackCount
+        antiStack: antiStackCount,
+        wavePauses: tlStats.wavePauses || 0,
+        diversity: diversityCount
       });
     }
     return {
@@ -5757,6 +5931,8 @@ function startServer(opts = {}) {
       ipGuardsCount,
       tabPadsCount,
       antiStackCount,
+      wavePausesCount: tlStats.wavePauses || 0,
+      diversityCount,
       totalMatched: targets.length,
       dispatchedCount: dispatched.length,
       skippedPkCount: skippedPk.length,
@@ -5981,11 +6157,14 @@ function startServer(opts = {}) {
       }
       // Cross-host exit-IP-aware interleaved stagger slots when targets exist across multiple hosts
       const activeHostCounts = [];
-      if (localEst > 0) activeHostCounts.push({ key: 'local', n: localEst, ips: localEligible.map(c => String(c.rawPublicIp || c.publicIp || '').trim().toLowerCase() || 'host:local') });
+      if (localEst > 0) activeHostCounts.push({ key: 'local', n: localEst, ips: localEligible.map(c => resolveCharEffectiveIpKey(c, 'local')) });
       for (const item of nodeEsts) if (item.cnt > 0) activeHostCounts.push({ key: item.ns.cfg.id, n: item.cnt, ips: item.ips });
+      const crossOpts = { wavePauses: 0, hubIpGuards: 0 };
       const crossSlots = (needGlobalStagger && activeHostCounts.length > 1)
-        ? allocateCrossHostStaggerSlots(activeHostCounts, action, reqStaggerMs, profileCfg, humanStaggerOn)
+        ? allocateCrossHostStaggerSlots(activeHostCounts, action, reqStaggerMs, profileCfg, humanStaggerOn, crossOpts)
         : new Map();
+      if (crossOpts.hubIpGuards > 0) monitorHumanAudit.hubIpGuards += crossOpts.hubIpGuards;
+      if (crossOpts.wavePauses > 0 && localEst === 0) monitorHumanAudit.wavePausesApplied += crossOpts.wavePauses;
       if (crossSlots.has('local')) {
         localBody = { ...localBody, _staggerSlots: crossSlots.get('local'), _humanProfile: profileCfg.id };
       }
@@ -6058,11 +6237,40 @@ function startServer(opts = {}) {
         }
       }
       const activeHostCounts = [];
-      if (localEst > 0) activeHostCounts.push({ key: 'local', n: localEst, ips: localEligible.map(c => String(c.rawPublicIp || c.publicIp || '').trim().toLowerCase() || 'host:local') });
+      if (localEst > 0) activeHostCounts.push({ key: 'local', n: localEst, ips: localEligible.map(c => resolveCharEffectiveIpKey(c, 'local')) });
       for (const item of nodeEsts) if (item.cnt > 0) activeHostCounts.push({ key: item.nid, n: item.cnt, ips: item.ips });
+      const crossOptsSel = { wavePauses: 0, hubIpGuards: 0 };
       const crossSlots = (needGlobalStagger && activeHostCounts.length > 1)
-        ? allocateCrossHostStaggerSlots(activeHostCounts, action, reqStaggerMs, profileCfg, humanStaggerOn)
+        ? allocateCrossHostStaggerSlots(activeHostCounts, action, reqStaggerMs, profileCfg, humanStaggerOn, crossOptsSel)
         : new Map();
+      // Even for single-remote-host calls (e.g. per-char coordinator dispatches), enforce Hub-Global exit-IP pacing!
+      if (needGlobalStagger && activeHostCounts.length === 1 && localEst === 0 && nodeEsts.length === 1) {
+        const polSel = sanitizeMonitorHumanPolicy(monitorHumanProfileState.policy);
+        const isEmergSel = EMERG_STAGGER_ACTS.has(action);
+        const sameIpGapSel = (polSel.strictSameIp && profileCfg.sameIpGapMs > 0)
+          ? (isEmergSel ? Math.round(profileCfg.sameIpGapMs * 0.55) : profileCfg.sameIpGapMs)
+          : 0;
+        if (sameIpGapSel > 0) {
+          const onlyNode = nodeEsts[0];
+          const soloSlots = [];
+          let anyHubPaced = false;
+          for (const rawIp of (onlyNode.ips || [])) {
+            const ipKey = String(rawIp || '').trim().toLowerCase();
+            const prevHub = ipKey ? (monitorHubIpBusyUntil.get(ipKey) || 0) : 0;
+            let dMs = 0;
+            if (prevHub > 0 && nowCtrlSel < prevHub + sameIpGapSel) {
+              dMs = Math.max(0, (prevHub - nowCtrlSel) + sameIpGapSel + Math.round(140 + Math.random() * 280));
+              anyHubPaced = true;
+              crossOptsSel.hubIpGuards++;
+            }
+            if (ipKey) monitorHubIpBusyUntil.set(ipKey, Math.max(prevHub, nowCtrlSel + dMs));
+            soloSlots.push(dMs);
+          }
+          if (anyHubPaced) crossSlots.set(onlyNode.nid, soloSlots);
+        }
+      }
+      if (crossOptsSel.hubIpGuards > 0) monitorHumanAudit.hubIpGuards += crossOptsSel.hubIpGuards;
+      if (crossOptsSel.wavePauses > 0 && localEst === 0) monitorHumanAudit.wavePausesApplied += crossOptsSel.wavePauses;
       if (crossSlots.has('local')) {
         localBody = { ...localBody, _staggerSlots: crossSlots.get('local'), _humanProfile: profileCfg.id };
       }
@@ -9427,7 +9635,9 @@ function startServer(opts = {}) {
           const subDrift = curP.id !== 'off' && (
             (typeof c.humanAutoBreakOn === 'boolean' && c.humanAutoBreakOn !== pol.humanAutoBreakOn) ||
             (typeof c.humanThresholdDriftOn === 'boolean' && c.humanThresholdDriftOn !== pol.humanThresholdDriftOn) ||
-            (typeof c.humanPostKillJitterOn === 'boolean' && c.humanPostKillJitterOn !== pol.humanPostKillJitterOn)
+            (typeof c.humanPostKillJitterOn === 'boolean' && c.humanPostKillJitterOn !== pol.humanPostKillJitterOn) ||
+            (typeof c.squadHumanCombatOn === 'boolean' && c.squadHumanCombatOn !== pol.humanCombatOn) ||
+            (typeof c.squadHumanFormationOn === 'boolean' && c.squadHumanFormationOn !== pol.humanFormationOn)
           );
           if (cp === curP.id && !subDrift) syncedCnt++;
           else if (cp) {
@@ -9462,7 +9672,7 @@ function startServer(opts = {}) {
         const loopPenalty = (curP.id !== 'off' && !pol.humanizeAutoLoops) ? 5 : 0;
         const stackPenalty = (curP.id !== 'off' && !pol.antiStackCoords && onlineCtrl.length >= 2) ? 3 : 0;
         const divBonus = personas.length >= 2 && (Math.max(...personas) - Math.min(...personas)) >= 0.08 ? 2 : 0;
-        const bonusEnhanced = (curP.id !== 'off' && pol.strictSameIp && pol.antiStackCoords && pol.humanizeAutoLoops && pol.autoSyncClients) ? 2 : 0;
+        const bonusEnhanced = (curP.id !== 'off' && pol.strictSameIp && pol.antiStackCoords && pol.humanizeAutoLoops && pol.windowSwitchPause && pol.behaviorDiversity && pol.autoSyncClients) ? 2 : 0;
         const score = Math.max(0, Math.min(100, baseScore - syncPenalty - ipRiskPenalty - loopPenalty - stackPenalty + divBonus + bonusEnhanced));
         const risks = [];
         if (curP.id === 'off') risks.push({ level: 'err', msg: '全域擬人錯峰已關閉，多帳號同時下令極易產生同步特徵' });
@@ -9471,12 +9681,15 @@ function startServer(opts = {}) {
         if (sharedIpGroups > 0 && !pol.strictSameIp) risks.push({ level: 'warn', msg: `偵測到 ${sharedIpGroups} 組共用出口 IP，但未開啟「同 IP 嚴格防撞」` });
         if (curP.id !== 'off' && !pol.humanizeAutoLoops) risks.push({ level: 'warn', msg: '背景自動引擎（復活／打飛回掛／組隊／補登）尚未啟用擬人節奏' });
         if (curP.id !== 'off' && !pol.antiStackCoords && onlineCtrl.length >= 2) risks.push({ level: 'info', msg: '群體前往防疊點座標散開未開啟，多隻角色會走往完全相同座標' });
+        if (curP.id !== 'off' && !pol.windowSwitchPause && onlineCtrl.length >= 4) risks.push({ level: 'info', msg: '視窗切換停頓與順序去相關未開啟，大批下令間隔較偏均勻' });
         return {
           profile: curP.id,
           label: curP.label,
           updatedAt: monitorHumanProfileState.updatedAt || 0,
           sameIpGapMs: pol.strictSameIp ? (curP.sameIpGapMs || 0) : 0,
           circadianMult: getHumanCircadianMult(now),
+          ultradianMult: getHumanUltradianMult(now),
+          effectiveTempoMult: getHumanTempoMult(now),
           score,
           onlineCount: onlineCtrl.length,
           syncedCount: syncedCnt,
@@ -9494,8 +9707,11 @@ function startServer(opts = {}) {
             startedAt: monitorHumanAudit.startedAt,
             totalDispatches: monitorHumanAudit.totalDispatches,
             ipCollisionsAvoided: monitorHumanAudit.ipCollisionsAvoided,
+            hubIpGuards: monitorHumanAudit.hubIpGuards,
             tabCooldownPads: monitorHumanAudit.tabCooldownPads,
             antiStackApplied: monitorHumanAudit.antiStackApplied,
+            wavePausesApplied: monitorHumanAudit.wavePausesApplied,
+            diversityApplied: monitorHumanAudit.diversityApplied,
             autoSyncedTabs: monitorHumanAudit.autoSyncedTabs,
             autoLoopHumanized: monitorHumanAudit.autoLoopHumanized,
             lastAutoSyncAt: monitorHumanAudit.lastAutoSyncAt,
@@ -10907,12 +11123,23 @@ function startServer(opts = {}) {
       // Yield to an active explicit MoveAll mission while it is still converging (< 2 min)
       const moveAllActive = !!(monitorMoveAll.active && !monitorMoveAll.allArrived && (now - (monitorMoveAll.startedAt || 0)) < 120000);
 
-      // Sort by per-character priority (1 highest -> 9 lowest) so high-priority chars deploy first
+      // Sort by per-character priority (1 highest -> 9 lowest) with randomized tie-break when humanization is active
       const orderedChars = [...chars].sort((a, b) => {
         const pa = resolveCharSpotProfile(String(a?.charKey || a?.tabId || ''))?.priority ?? 5;
         const pb = resolveCharSpotProfile(String(b?.charKey || b?.tabId || ''))?.priority ?? 5;
-        return pa - pb;
+        return (pa - pb) || (humanLoopOn ? (Math.random() - 0.5) : 0);
       });
+      const sampleLoopWaitMs = (baseMs, spread = 0.25) => {
+        if (!humanLoopOn || cfg.respectHumanStagger === false || hPol.behaviorDiversity === false) return baseMs;
+        return Math.max(800, Math.round(baseMs * (1 - spread + Math.random() * spread * 2)));
+      };
+      const sampleFreeHuntDurationMs = (mins, cObj) => {
+        const base = mins * 60000;
+        if (!humanLoopOn || cfg.respectHumanStagger === false || hPol.behaviorDiversity === false) return base;
+        const p = getMonitorTabPersona(cObj.tabId, now, cObj.charKey);
+        const jitter = Math.max(-90000, Math.min(90000, Math.round(base * ((p - 1) * 0.25 + (Math.random() - 0.5) * 0.14))));
+        return Math.max(45000, base + jitter);
+      };
 
       const inspectCharacter = async c => {
         const ck = String(c.charKey || c.tabId).trim();
@@ -11542,7 +11769,7 @@ function startServer(opts = {}) {
               trk.freeHuntReason = '';
               trk.freeHuntAutoSentAt = 0;
               trk.stage = 'waiting-return';
-              trk.returnAt = now + 2000;
+              trk.returnAt = now + sampleLoopWaitMs(2000, 0.35);
               trk.lastDriftReason = `自由打期滿（${freeHuntReturnMin}分），自動返回守點「${dest.spotName}」`;
               trk.diagnosis = trk.lastDriftReason;
               log('info', 'guard-free-return', trk.lastDriftReason);
@@ -11556,7 +11783,7 @@ function startServer(opts = {}) {
                 trk.lastKnockoutId = keIn.id;
                 trk.pvpHitPendingSwitch = false;
                 trk.freeHuntStartedAt = now;
-                trk.freeHuntUntil = now + freeHuntReturnMin * 60000;
+                trk.freeHuntUntil = now + sampleFreeHuntDurationMs(freeHuntReturnMin, c);
                 trk.freeHuntReason = `${keIn.reason || '被打飛'} → 先自由打 ${freeHuntReturnMin} 分鐘後回守點`;
                 trk.lastDriftAt = now;
                 trk.lastDriftReason = trk.freeHuntReason;
@@ -11706,11 +11933,12 @@ function startServer(opts = {}) {
             return;
           }
           if ((now - trk.lastDispatchAt) < 5000) return;
-          const ipKey = String(c.rawPublicIp || c.publicIp || c.remoteNodeId || 'local').trim().toLowerCase();
+          const ipKey = resolveCharEffectiveIpKey(c, c.remoteNodeId || 'local');
           if (sameIpGap > 0 && ipKey) {
-            const prevIpAt = charSpotLastDeployByIp.get(ipKey) || 0;
+            const prevIpAt = Math.max(charSpotLastDeployByIp.get(ipKey) || 0, monitorHubIpBusyUntil.get(ipKey) || 0);
             if ((now - prevIpAt) < sameIpGap) return;
             charSpotLastDeployByIp.set(ipKey, now);
+            monitorHubIpBusyUntil.set(ipKey, Math.max(prevIpAt, now));
           }
           const sentAt = Date.now();
           const inFreeHuntDeploy = driftMode === 'guard-free' && trk.freeHuntUntil > now;
@@ -11800,7 +12028,7 @@ function startServer(opts = {}) {
           trk.freeHuntReason = '';
           trk.freeHuntAutoSentAt = 0;
           trk.stage = 'waiting-return';
-          trk.returnAt = now + 2000;
+          trk.returnAt = now + sampleLoopWaitMs(2000, 0.35);
           trk.lastDriftReason = `自由打期滿（${freeHuntReturnMin}分），自動返回守點「${dest.spotName}」`;
           trk.diagnosis = trk.lastDriftReason;
           log('info', 'guard-free-return', trk.lastDriftReason);
@@ -11828,7 +12056,7 @@ function startServer(opts = {}) {
         if (driftMode === 'guard-free' && !freeHuntActive && (isHostileKnockout || isPvpDisplaced || isSuddenTeleport || !sameMap || isSafe)) {
           trk.pvpHitPendingSwitch = false;
           trk.freeHuntStartedAt = now;
-          trk.freeHuntUntil = now + freeHuntReturnMin * 60000;
+          trk.freeHuntUntil = now + sampleFreeHuntDurationMs(freeHuntReturnMin, c);
           const koTag = driftReason || (isSuddenTeleport ? `瞬移偏離 ${dist} 格` : '被打飛');
           trk.freeHuntReason = `${koTag} → 先自由打 ${freeHuntReturnMin} 分鐘後回守點`;
           trk.lastDriftAt = now;
@@ -12204,7 +12432,9 @@ function startServer(opts = {}) {
         if (!cp || cp === 'off') continue;
         const subDrift = (typeof c.humanAutoBreakOn === 'boolean' && c.humanAutoBreakOn !== pol.humanAutoBreakOn)
           || (typeof c.humanThresholdDriftOn === 'boolean' && c.humanThresholdDriftOn !== pol.humanThresholdDriftOn)
-          || (typeof c.humanPostKillJitterOn === 'boolean' && c.humanPostKillJitterOn !== pol.humanPostKillJitterOn);
+          || (typeof c.humanPostKillJitterOn === 'boolean' && c.humanPostKillJitterOn !== pol.humanPostKillJitterOn)
+          || (typeof c.squadHumanCombatOn === 'boolean' && c.squadHumanCombatOn !== pol.humanCombatOn)
+          || (typeof c.squadHumanFormationOn === 'boolean' && c.squadHumanFormationOn !== pol.humanFormationOn);
         if (cp === curP.id && !subDrift) continue;
         const lastTry = monitorHumanAutoSyncCooldown.get(c.tabId) || 0;
         if ((now - lastTry) < 90000) continue;
@@ -12321,6 +12551,7 @@ function startServer(opts = {}) {
       }
       for (const [tk, exp] of monitorTabBusyUntil) if (exp < now - 60000) monitorTabBusyUntil.delete(tk);
       for (const [ik, exp] of monitorIpBusyUntil) if (exp < now - 60000) monitorIpBusyUntil.delete(ik);
+      for (const [ik, exp] of monitorHubIpBusyUntil) if (exp < now - 60000) monitorHubIpBusyUntil.delete(ik);
       for (const [hk, ts] of monitorIdentityHinted) if ((now - ts) > 180000) monitorIdentityHinted.delete(hk);
       for (const [uk, ts] of monitorUrlAutoPushed) if ((now - ts) > 180000) monitorUrlAutoPushed.delete(uk);
       for (const [rk, ts] of autoPartyRecruitOpenedByUs) if ((now - ts) > 300000) autoPartyRecruitOpenedByUs.delete(rk);
@@ -12632,6 +12863,8 @@ function startServer(opts = {}) {
       ...(typeof raw.humanAutoBreakOn === 'boolean' ? { humanAutoBreakOn: raw.humanAutoBreakOn } : (typeof prev?.humanAutoBreakOn === 'boolean' ? { humanAutoBreakOn: prev.humanAutoBreakOn } : {})),
       ...(typeof raw.humanThresholdDriftOn === 'boolean' ? { humanThresholdDriftOn: raw.humanThresholdDriftOn } : (typeof prev?.humanThresholdDriftOn === 'boolean' ? { humanThresholdDriftOn: prev.humanThresholdDriftOn } : {})),
       ...(typeof raw.humanPostKillJitterOn === 'boolean' ? { humanPostKillJitterOn: raw.humanPostKillJitterOn } : (typeof prev?.humanPostKillJitterOn === 'boolean' ? { humanPostKillJitterOn: prev.humanPostKillJitterOn } : {})),
+      ...(typeof raw.squadHumanCombatOn === 'boolean' ? { squadHumanCombatOn: raw.squadHumanCombatOn } : (typeof prev?.squadHumanCombatOn === 'boolean' ? { squadHumanCombatOn: prev.squadHumanCombatOn } : {})),
+      ...(typeof raw.squadHumanFormationOn === 'boolean' ? { squadHumanFormationOn: raw.squadHumanFormationOn } : (typeof prev?.squadHumanFormationOn === 'boolean' ? { squadHumanFormationOn: prev.squadHumanFormationOn } : {})),
       squadFollowAllActive: !!raw.squadFollowAllActive,
       squadFollowAllPhase: String(raw.squadFollowAllPhase || 'idle').slice(0, 20),
       squadSupportOnly: !!raw.squadSupportOnly,
@@ -16396,8 +16629,11 @@ function startServer(opts = {}) {
       monitorHumanAudit.startedAt = Date.now();
       monitorHumanAudit.totalDispatches = 0;
       monitorHumanAudit.ipCollisionsAvoided = 0;
+      monitorHumanAudit.hubIpGuards = 0;
       monitorHumanAudit.tabCooldownPads = 0;
       monitorHumanAudit.antiStackApplied = 0;
+      monitorHumanAudit.wavePausesApplied = 0;
+      monitorHumanAudit.diversityApplied = 0;
       monitorHumanAudit.autoSyncedTabs = 0;
       monitorHumanAudit.autoLoopHumanized = 0;
       monitorHumanAudit.recentDispatches = [];
@@ -21105,9 +21341,10 @@ function startServer(opts = {}) {
       }
       if (act === 'clear-caches') {
         const tabBusyN = monitorTabBusyUntil.size;
-        const ipBusyN = monitorIpBusyUntil.size;
+        const ipBusyN = monitorIpBusyUntil.size + monitorHubIpBusyUntil.size;
         monitorTabBusyUntil.clear();
         monitorIpBusyUntil.clear();
+        monitorHubIpBusyUntil.clear();
         latestCache.checkedAt = 0;
         latestCache.entry = null;
         loaderCache.checkedAt = 0;

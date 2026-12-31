@@ -249,6 +249,8 @@ public sealed class MonitorHumanPolicy
     [JsonPropertyName("antiStackRadius")] public int AntiStackRadius { get; set; } = 2;
     [JsonPropertyName("humanizeAutoLoops")] public bool HumanizeAutoLoops { get; set; } = true;
     [JsonPropertyName("circadianDrift")] public bool CircadianDrift { get; set; } = true;
+    [JsonPropertyName("windowSwitchPause")] public bool WindowSwitchPause { get; set; } = true;
+    [JsonPropertyName("behaviorDiversity")] public bool BehaviorDiversity { get; set; } = true;
     [JsonPropertyName("humanAutoBreakOn")] public bool HumanAutoBreakOn { get; set; } = true;
     [JsonPropertyName("humanThresholdDriftOn")] public bool HumanThresholdDriftOn { get; set; } = true;
     [JsonPropertyName("humanPostKillJitterOn")] public bool HumanPostKillJitterOn { get; set; } = true;
@@ -279,6 +281,8 @@ public sealed class MonitorHumanDispatchRec
     [JsonPropertyName("ipGuards")] public int IpGuards { get; set; }
     [JsonPropertyName("tabPads")] public int TabPads { get; set; }
     [JsonPropertyName("antiStack")] public int AntiStack { get; set; }
+    [JsonPropertyName("wavePauses")] public int WavePauses { get; set; }
+    [JsonPropertyName("diversity")] public int Diversity { get; set; }
 }
 
 public sealed class MonitorHumanAudit
@@ -286,8 +290,11 @@ public sealed class MonitorHumanAudit
     [JsonPropertyName("startedAt")] public long StartedAt { get; set; }
     [JsonPropertyName("totalDispatches")] public int TotalDispatches { get; set; }
     [JsonPropertyName("ipCollisionsAvoided")] public int IpCollisionsAvoided { get; set; }
+    [JsonPropertyName("hubIpGuards")] public int HubIpGuards { get; set; }
     [JsonPropertyName("tabCooldownPads")] public int TabCooldownPads { get; set; }
     [JsonPropertyName("antiStackApplied")] public int AntiStackApplied { get; set; }
+    [JsonPropertyName("wavePausesApplied")] public int WavePausesApplied { get; set; }
+    [JsonPropertyName("diversityApplied")] public int DiversityApplied { get; set; }
     [JsonPropertyName("autoSyncedTabs")] public int AutoSyncedTabs { get; set; }
     [JsonPropertyName("autoLoopHumanized")] public int AutoLoopHumanized { get; set; }
     [JsonPropertyName("lastAutoSyncAt")] public long LastAutoSyncAt { get; set; }
@@ -301,6 +308,8 @@ public sealed class MonitorHumanProfileState
     [JsonPropertyName("updatedAt")] public long UpdatedAt { get; set; }
     [JsonPropertyName("sameIpGapMs")] public int SameIpGapMs { get; set; }
     [JsonPropertyName("circadianMult")] public double CircadianMult { get; set; } = 1.0;
+    [JsonPropertyName("ultradianMult")] public double UltradianMult { get; set; } = 1.0;
+    [JsonPropertyName("effectiveTempoMult")] public double EffectiveTempoMult { get; set; } = 1.0;
     [JsonPropertyName("score")] public int Score { get; set; }
     [JsonPropertyName("onlineCount")] public int OnlineCount { get; set; }
     [JsonPropertyName("syncedCount")] public int SyncedCount { get; set; }

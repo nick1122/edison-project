@@ -209,8 +209,10 @@
                                 </ComboBox>
                             </StackPanel>
                             <CheckBox x:Name="ChkAutoLoops" Style="{StaticResource HmChk}" IsChecked="True" Content="⚙ 背景自動引擎全面擬人化（復活／打飛回掛／持續／組隊／補登／跨圖跟隨）"/>
-                            <CheckBox x:Name="ChkCircadian" Style="{StaticResource HmChk}" IsChecked="True" Content="🌙 時段自然節奏微漂移（深夜略從容、尖峰略明快 ±6%）"/>
-                            <TextBlock x:Name="CircadianInfoText" Text="目前時段節奏倍率：1.00×" FontSize="11" Foreground="#8DA2C0" Margin="20,0,0,0"/>
+                            <CheckBox x:Name="ChkWinPause" Style="{StaticResource HmChk}" IsChecked="True" Content="🪟 視窗切換停頓與順序去相關（每 3~5 隻自然換窗微歇 · 近 4 輪不重複領頭）"/>
+                            <CheckBox x:Name="ChkDiversity" Style="{StaticResource HmChk}" IsChecked="True" Content="🎲 行為參數微多樣化（巡邏半徑 ±2 格 · 守點自由打回點時間 ±8% 自然浮動）"/>
+                            <CheckBox x:Name="ChkCircadian" Style="{StaticResource HmChk}" IsChecked="True" Content="🌙 時段＋自然專注波節奏漂移（日夜節奏 × 27/63 分鐘專注週期）"/>
+                            <TextBlock x:Name="CircadianInfoText" Text="目前綜合節奏倍率：1.00×" FontSize="11" Foreground="#8DA2C0" Margin="20,0,0,0"/>
                         </StackPanel>
                     </Border>
 
