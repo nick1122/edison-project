@@ -11776,19 +11776,23 @@ function startServer(opts = {}) {
               dirty = true;
               return;
             }
-            // Guard-Free mode: knocked away (random TP landing within driftRad on same map) -> switch to Free Hunt!
+            // Guard-Free mode: knocked away (knockout event, sudden TP jump >= 15 tiles, or PvP displacement) -> switch to Free Hunt!
             if (driftMode === 'guard-free' && !freeHuntActive && !isSafe) {
               const keIn = c.knockoutEvent;
-              if (keIn && keIn.id > (trk.lastKnockoutId || 0) && (now - (keIn.at || 0)) <= 25000) {
-                trk.lastKnockoutId = keIn.id;
+              const hasKoIn = !!(keIn && keIn.id > (trk.lastKnockoutId || 0) && (now - (keIn.at || 0)) <= 25000);
+              const isSuddenTpIn = jumpDist >= 15 && dist != null && dist > Math.max(12, dest.arriveRadius || 2);
+              const isPvpDispIn = !!(trk.pvpHitPendingSwitch && dist != null && dist > Math.max(12, dest.arriveRadius || 2));
+              if (hasKoIn || isSuddenTpIn || isPvpDispIn) {
+                if (hasKoIn) trk.lastKnockoutId = keIn.id;
                 trk.pvpHitPendingSwitch = false;
                 trk.freeHuntStartedAt = now;
                 trk.freeHuntUntil = now + sampleFreeHuntDurationMs(freeHuntReturnMin, c);
-                trk.freeHuntReason = `${keIn.reason || '被打飛'} → 先自由打 ${freeHuntReturnMin} 分鐘後回守點`;
+                const koLbl = hasKoIn ? (keIn.reason || '被打飛') : (isSuddenTpIn ? `瞬移偏離 ${dist} 格` : '遭玩家攻擊位移');
+                trk.freeHuntReason = `${koLbl} → 先自由打 ${freeHuntReturnMin} 分鐘後回守點`;
                 trk.lastDriftAt = now;
                 trk.lastDriftReason = trk.freeHuntReason;
                 trk.diagnosis = trk.freeHuntReason;
-                log('warn', 'guard-free-hunt', trk.freeHuntReason, { freeHuntReturnMin });
+                log('warn', 'guard-free-hunt', trk.freeHuntReason, { freeHuntReturnMin, dist, jumpDist });
                 if ((want === 'edison' || want === 'game') && (now - (trk.freeHuntAutoSentAt || 0)) >= 3000) {
                   trk.freeHuntAutoSentAt = now;
                   const fhAct = want + '-auto';
@@ -12047,12 +12051,12 @@ function startServer(opts = {}) {
           driftReason = isSafe
             ? ('回到安全區（' + (c.mapName || ('圖' + curMap)) + '）')
             : ('地圖偏離（目標圖' + dest.mapId + '→現圖' + curMap + '）');
-        } else if (driftMode !== 'free-map' && driftRad > 0 && sameMap && dest.x != null && dest.y != null && dist > driftRad) {
+        } else if (driftMode !== 'free-map' && driftMode !== 'guard-free' && driftRad > 0 && sameMap && dest.x != null && dest.y != null && dist > driftRad) {
           driftReason = `座標偏離 ${dist} 格（上限 ${driftRad}，自動回點）`;
           isCoordLeash = true;
         }
-        const isSuddenTeleport = sameMap && !isSafe && jumpDist >= 15 && dist != null && driftRad > 0 && dist > driftRad;
-        const isPvpDisplaced = trk.pvpHitPendingSwitch && (!sameMap || isSafe || (dist != null && driftRad > 0 && dist > driftRad));
+        const isSuddenTeleport = sameMap && !isSafe && jumpDist >= 15 && dist != null && dist > Math.max(12, dest.arriveRadius || 2);
+        const isPvpDisplaced = trk.pvpHitPendingSwitch && (!sameMap || isSafe || (dist != null && dist > Math.max(12, dest.arriveRadius || 2)));
         if (driftMode === 'guard-free' && !freeHuntActive && (isHostileKnockout || isPvpDisplaced || isSuddenTeleport || !sameMap || isSafe)) {
           trk.pvpHitPendingSwitch = false;
           trk.freeHuntStartedAt = now;

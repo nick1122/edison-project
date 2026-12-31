@@ -2874,13 +2874,14 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
                 "once" => "🚀 送到放手",
                 _ => $"📏 限距拉回（上限 {cs.DriftRadius}格）"
             };
+            var driftRadDisp = cs.DriftMode is "free-map" or "guard-free" or "once" ? "AUTO自控範圍" : $"偏離上限 {cs.DriftRadius}格";
             CharSpotTooltip = string.Join("\n", new[]
             {
                 $"練功點1：{cs.PrimaryLabel}（{cs.AutoMode}）",
                 $"守點模式：{driftModeTxt}",
                 $"尋路策略：{routeTxt}",
                 cs.BackupEnabled ? $"備用點：{cs.BackupLabel}（達上限：{limTxt}{(cs.SwitchBackupOnPvpTown ? " · 被打回村自動換點" : "")}）" : "備用點：未設定",
-                $"守衛狀態：{(unconfirmed ? StateBadge : cs.StageLabel)} · 偏離上限 {cs.DriftRadius}格 · 回點 {cs.ReturnCount}/{retLim}",
+                $"守衛狀態：{(unconfirmed ? StateBadge : cs.StageLabel)} · {driftRadDisp} · 回點 {cs.ReturnCount}/{retLim}",
                 progress,
                 string.IsNullOrWhiteSpace(naPresetDisp) ? "" : $"專屬內建預設：{naPresetDisp}",
                 string.IsNullOrWhiteSpace(cs.LastDriftReason) ? "" : $"最近偏離：{cs.LastDriftReason}",

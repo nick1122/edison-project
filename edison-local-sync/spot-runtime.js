@@ -15,8 +15,10 @@ const autoOn = (c, mode) => mode === 'game' ? !!c.gameAutoOn : mode === 'edison'
 // as a zero distance. A teleport-only destination needs its own arrival report.
 // After arrival (patrolling), driftMode 'free-map' / 'once' or driftRadius === 0
 // allows unrestricted same-map AUTO roaming without pulling the character back to origin.
-// In 'guard-free' mode, once knocked away (track.freeHuntUntil > now), unrestricted
-// same-map roaming outside safe zones is allowed until the timer expires.
+// In 'guard-free' mode, normal same-map hunting relies on the game/Edison AUTO's own
+// range control (no coordinate leash pull-back). Only knockouts / teleports / off-map
+// events trigger 10-min Free Hunt, and once that timer expires (freeHuntExpired),
+// freeRoam turns off so the character returns strictly to the guarded spot.
 function position(c, dest, track, driftRadius, driftMode = 'leash', now = Date.now()) {
   const matches = !!track.cmdId && c.groupHuntCmdId === track.cmdId;
   const arrival = matches && c.groupHuntOutcome === 'arrived';
@@ -27,7 +29,10 @@ function position(c, dest, track, driftRadius, driftMode = 'leash', now = Date.n
     ? Math.max(Math.abs(c.x - dest.x), Math.abs(c.y - dest.y)) : null;
   const patrolling = track.stage === 'watching' && track.everAtSpot;
   const freeHuntActive = driftMode === 'guard-free' && Number(track.freeHuntUntil) > now;
+  const freeHuntExpired = driftMode === 'guard-free' && Number(track.freeHuntUntil) > 0 && now >= Number(track.freeHuntUntil);
+  const guardFreeAutoRoam = patrolling && driftMode === 'guard-free' && !freeHuntExpired && c.zoneKind !== 'safe';
   const freeRoam = (patrolling && (driftMode === 'free-map' || driftMode === 'once' || Number(driftRadius) === 0))
+    || guardFreeAutoRoam
     || (freeHuntActive && c.zoneKind !== 'safe');
   const patrolRadius = Math.max(Number(driftRadius) || 0, dest.arriveRadius);
   const radius = patrolling ? patrolRadius : dest.arriveRadius;
@@ -36,7 +41,7 @@ function position(c, dest, track, driftRadius, driftMode = 'leash', now = Date.n
   // because AUTO chased a monster a few tiles before the next telemetry poll.
   const confirmedArrival = arrival && !active(c.groupHuntStage) && sameMap && (
     !hasPoint ||
-    ((driftMode === 'free-map' || driftMode === 'once' || Number(driftRadius) === 0)
+    ((driftMode === 'free-map' || driftMode === 'once' || driftMode === 'guard-free' || Number(driftRadius) === 0)
       ? c.zoneKind !== 'safe'
       : (distance != null && distance <= patrolRadius))
   );

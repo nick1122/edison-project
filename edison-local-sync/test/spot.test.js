@@ -1717,8 +1717,11 @@ test('guard-free mode (守點+自由打): switches to Free Hunt when knocked awa
   const dest = { mapId: 105, x: 32750, y: 32800, arriveRadius: 2 };
   const trk = { stage: 'watching', everAtSpot: true, freeHuntUntil: 0 };
   const t0 = 1_700_000_000_000;
-  // Normal guarding: 110 tiles away is NOT reached
-  assert.equal(runtime.position({ mapId: 105, x: 32860, y: 32700, zoneKind: 'normal' }, dest, trk, 20, 'guard-free', t0).reached, false);
+  // Normal patrolling on same map relies on AUTO's own range (no leash pull-back even at 25 tiles)
+  const pRoam = runtime.position({ mapId: 105, x: 32775, y: 32800, zoneKind: 'normal' }, dest, trk, 16, 'guard-free', t0);
+  assert.equal(pRoam.reached, true);
+  assert.equal(pRoam.freeRoam, true);
+  assert.equal(pRoam.freeHuntActive, false);
   // Active 10-min Free Hunt on same hunting map: 110 tiles away IS reached (freeRoam=true)
   trk.freeHuntUntil = t0 + 600_000;
   const pFree = runtime.position({ mapId: 105, x: 32860, y: 32700, zoneKind: 'normal' }, dest, trk, 20, 'guard-free', t0 + 1000);

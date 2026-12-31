@@ -6927,7 +6927,7 @@ public partial class MainWindow : Window
     private (string mode, int radius) ReadSpotTacDriftPolicy()
     {
         var mode = (SpotTacDriftModeCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "free-map";
-        if (mode is "free-map" or "once") return (mode, 0);
+        if (mode is "free-map" or "guard-free" or "once") return (mode, 0);
         int defRad = mode == "anchor" ? 10 : 28;
         int rad = int.TryParse(SpotTacDriftRadBox?.Text?.Trim(), out var r)
             ? (r <= 0 ? 0 : Math.Clamp(r, 6, 300))
@@ -6939,7 +6939,7 @@ public partial class MainWindow : Window
     {
         if (SpotTacDriftRadBox == null) return;
         var mode = (SpotTacDriftModeCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "free-map";
-        if (mode is "free-map" or "once")
+        if (mode is "free-map" or "guard-free" or "once")
         {
             SpotTacDriftRadBox.Text = "0";
             SpotTacDriftRadBox.IsEnabled = false;
@@ -6982,7 +6982,7 @@ public partial class MainWindow : Window
         {
             "free-map" => "🗺 同圖自由打（走遠不拉回）",
             "anchor" => $"📌 嚴格原地（限 {rad} 格）",
-            "guard-free" => $"🎯 守點+自由打（限 {rad} 格 · 被打飛自由打 {fhMin} 分後回點）",
+            "guard-free" => $"🎯 守點+自由打（AUTO自控範圍 · 被打飛自由打 {fhMin} 分後回點）",
             "once" => "🚀 送到放手（不拉回）",
             _ => rad == 0 ? "🗺 不限距自由打" : $"📏 限距拉回（上限 {rad} 格）"
         };
@@ -7034,12 +7034,12 @@ public partial class MainWindow : Window
         else if (sc == "guardfree")
         {
             SelectComboByTag(SpotTacDriftModeCombo, "guard-free");
-            SpotTacDriftRadBox.Text = "28"; SpotTacPatrolBox.Text = "16"; SpotTacArriveBox.Text = "2"; SpotTacTightChk.IsChecked = false;
+            SpotTacDriftRadBox.Text = "0"; SpotTacPatrolBox.Text = "16"; SpotTacArriveBox.Text = "2"; SpotTacTightChk.IsChecked = false;
             if (SpotTacFreeHuntMinBox != null) SpotTacFreeHuntMinBox.Text = "10";
             SelectComboByTag(SpotTacOnLimitCombo, "keep"); SpotTacMaxRetBox.Text = "0"; SpotTacDelayBox.Text = "8";
             SpotTacCountLeashChk.IsChecked = false; SpotTacPvpSwitchChk.IsChecked = false; SpotTacAutoReturnBox.Text = "0";
             SpotTacMinHpBox.Text = "60"; SpotTacMinMpBox.Text = "0"; SpotTacMaxWeightBox.Text = "80";
-            ShowToast("⚡ 已套用場景範本「🎯 守點+自由打」（平常守點，被打飛後先自由打 10 分鐘再自動回到守點）", 3.5);
+            ShowToast("⚡ 已套用場景範本「🎯 守點+自由打」（平常由 AUTO 控距不拉回，被打飛先自由打 10 分鐘再自動回到守點）", 3.5);
         }
         else if (sc == "highrisk")
         {
