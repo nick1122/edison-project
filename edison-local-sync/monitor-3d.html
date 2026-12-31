@@ -1,0 +1,1719 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Edison 3D 艦隊運行動態全景</title>
+<style>
+  :root{
+    --bg:#050811;
+    --panel:rgba(10,15,26,.86);
+    --panel-hi:rgba(15,23,40,.94);
+    --border:rgba(56,189,248,.22);
+    --border-hi:rgba(45,212,191,.55);
+    --teal:#2dd4bf;
+    --green:#34d399;
+    --gold:#f59e0b;
+    --red:#fb7185;
+    --blue:#38bdf8;
+    --purple:#a78bfa;
+    --text:#f1f5f9;
+    --muted:#8aa0be;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{
+    width:100%;height:100%;overflow:hidden;
+    background:radial-gradient(ellipse 1100px 680px at 50% 45%,#0b172b 0%,#050811 72%);
+    color:var(--text);
+    font:12.5px/1.42 "Microsoft JhengHei","PingFang TC",system-ui,-apple-system,sans-serif;
+    font-variant-numeric:tabular-nums;
+    user-select:none;
+  }
+  button,select,input{font:inherit;color:inherit}
+  button{cursor:pointer}
+  #stage-wrap{position:fixed;inset:0;overflow:hidden}
+  #c3d{display:block;width:100%;height:100%;cursor:grab}
+  #c3d.grabbing{cursor:grabbing}
+  #c3d.panning{cursor:move}
+  #c3d.pointing{cursor:pointer}
+
+  /* Glass HUD Top Bar */
+  .hud-top{
+    position:fixed;top:10px;left:12px;right:12px;z-index:20;
+    display:flex;flex-wrap:wrap;align-items:center;gap:8px;
+    padding:7px 12px;border-radius:13px;
+    background:var(--panel);
+    backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+    border:1px solid var(--border);
+    box-shadow:0 12px 32px rgba(0,0,0,.55),inset 0 1px rgba(255,255,255,.07);
+  }
+  .brand{display:flex;align-items:center;gap:8px;margin-right:4px}
+  .logo{
+    width:28px;height:28px;border-radius:8px;display:grid;place-items:center;
+    background:linear-gradient(135deg,#2dd4bf,#0284c7);color:#041418;
+    font-weight:900;font-size:15px;box-shadow:0 0 16px rgba(45,212,191,.35);
+  }
+  .brand h1{font-size:14px;font-weight:850;letter-spacing:.3px;line-height:1.15}
+  .brand .sub{font-size:10.5px;color:var(--muted)}
+  .seg{
+    display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:9px;
+    background:rgba(5,10,20,.82);border:1px solid rgba(71,98,136,.38);
+  }
+  .seg button{
+    border:none;background:transparent;color:#9bb0cc;padding:4px 9px;border-radius:7px;
+    font-size:11.5px;font-weight:750;transition:all .14s;white-space:nowrap;
+  }
+  .seg button:hover{color:#fff;background:rgba(255,255,255,.07)}
+  .seg button.active{
+    background:linear-gradient(135deg,rgba(45,212,191,.3),rgba(56,189,248,.26));
+    color:#d5fff8;box-shadow:inset 0 0 0 1px rgba(45,212,191,.55);
+  }
+  .btn{
+    background:rgba(20,30,48,.88);border:1px solid rgba(86,116,158,.42);color:#e2e8f0;
+    border-radius:8px;padding:4px 9px;font-size:11.5px;font-weight:750;
+    transition:all .14s;white-space:nowrap;
+  }
+  .btn:hover{border-color:var(--teal);color:#fff;background:rgba(26,42,66,.95)}
+  .btn.on{background:rgba(15,62,64,.85);border-color:var(--teal);color:#8af8e9}
+  .btn.pri{background:linear-gradient(135deg,#0f6b64,#0c5070);border-color:#2dd4bf;color:#f0fdfa}
+  .btn.gold{background:rgba(62,42,12,.88);border-color:#d97706;color:#fde68a}
+  .btn.danger{background:rgba(68,18,30,.88);border-color:#e11d48;color:#fecdd3}
+  .sel,.inp{
+    background:rgba(7,12,22,.9);border:1px solid rgba(86,116,158,.4);border-radius:8px;
+    padding:4px 8px;font-size:11.5px;outline:none;color:var(--text);
+  }
+  .sel:focus,.inp:focus{border-color:var(--teal)}
+  .conn-pill{
+    display:inline-flex;align-items:center;gap:6px;padding:3.5px 9px;border-radius:999px;
+    font-size:11px;font-weight:800;border:1px solid rgba(100,116,139,.45);background:rgba(15,23,42,.82);
+  }
+  .conn-pill .dot{width:7px;height:7px;border-radius:50%;background:currentColor}
+  .conn-pill.ok{color:#5ef2e3;border-color:rgba(45,212,191,.5);background:rgba(10,48,46,.7)}
+  .conn-pill.ok .dot{animation:pulse 1.8s infinite}
+  .conn-pill.warn{color:#fbbf24;border-color:rgba(245,158,11,.5);background:rgba(58,36,12,.7)}
+  .conn-pill.demo{color:#c4b5fd;border-color:rgba(167,139,250,.55);background:rgba(44,24,74,.75)}
+  @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.8)}}
+
+  /* Left Floating Status Filters */
+  .hud-left{
+    position:fixed;top:64px;left:12px;z-index:18;
+    display:flex;flex-direction:column;gap:6px;max-width:210px;
+    pointer-events:none;
+  }
+  .hud-left>*{pointer-events:auto}
+  .stat-card{
+    background:var(--panel);backdrop-filter:blur(12px);
+    border:1px solid var(--border);border-radius:11px;padding:8px 10px;
+    box-shadow:0 8px 24px rgba(0,0,0,.45);
+  }
+  .stat-hd{font-size:10.5px;font-weight:800;color:var(--muted);letter-spacing:.3px;margin-bottom:5px;display:flex;justify-content:space-between;align-items:center}
+  .flt-list{display:flex;flex-direction:column;gap:4px}
+  .flt-row{
+    display:flex;align-items:center;justify-content:space-between;gap:6px;
+    padding:4px 7px;border-radius:7px;border:1px solid transparent;
+    background:rgba(10,18,32,.62);color:#cbd5e1;font-size:11.5px;font-weight:700;
+    transition:all .14s;text-align:left;width:100%;
+  }
+  .flt-row:hover{background:rgba(22,36,58,.88);border-color:rgba(94,234,212,.35);color:#fff}
+  .flt-row.active{background:rgba(16,58,64,.82);border-color:var(--teal);color:#a7fff4}
+  .flt-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;display:inline-block}
+  .flt-lbl{display:flex;align-items:center;gap:6px;min-width:0}
+  .flt-cnt{font-family:ui-monospace,Consolas,monospace;font-weight:850;font-size:11.5px}
+  .kpi-mini-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-top:4px}
+  .kpi-mini{background:rgba(6,12,24,.72);border:1px solid rgba(56,189,248,.16);border-radius:7px;padding:5px 6px}
+  .kpi-mini .k{font-size:10px;color:var(--muted)}
+  .kpi-mini .v{font-size:12.5px;font-weight:900;font-family:ui-monospace,Consolas,monospace;margin-top:1px}
+
+  /* Right Floating Character Inspector */
+  .inspector{
+    position:fixed;top:64px;right:12px;width:308px;max-height:calc(100vh - 140px);
+    overflow-y:auto;z-index:22;display:none;flex-direction:column;gap:8px;
+    padding:11px 12px;border-radius:13px;
+    background:var(--panel-hi);backdrop-filter:blur(16px);
+    border:1px solid var(--border-hi);
+    box-shadow:0 16px 40px rgba(0,0,0,.62),inset 0 1px rgba(255,255,255,.08);
+  }
+  .inspector.open{display:flex}
+  .ins-hd{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+  .ins-name{font-size:15px;font-weight:900;color:#fff;line-height:1.2}
+  .ins-sub{font-size:11px;color:var(--muted);margin-top:2px}
+  .ins-badge{
+    display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;
+    font-size:11px;font-weight:800;margin-top:4px;
+  }
+  .bar-row{display:flex;flex-direction:column;gap:3px}
+  .bar-lbl{display:flex;justify-content:space-between;font-size:11px;font-weight:750}
+  .bar-trk{height:7px;border-radius:99px;background:rgba(15,23,42,.95);overflow:hidden;border:1px solid rgba(148,163,184,.16)}
+  .bar-fill{height:100%;border-radius:99px;transition:width .25s ease}
+  .ins-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+  .ins-cell{background:rgba(7,12,24,.78);border:1px solid rgba(71,98,136,.28);border-radius:8px;padding:5px 7px}
+  .ins-cell .k{font-size:10px;color:var(--muted)}
+  .ins-cell .v{font-size:12px;font-weight:800;margin-top:1px;word-break:break-word}
+  .ins-acts{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+  .ins-log{
+    max-height:110px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;
+    background:rgba(5,9,18,.78);border:1px solid rgba(71,98,136,.24);border-radius:8px;padding:6px;
+    font-size:10.8px;color:#b8cbe2;
+  }
+  .ins-log-item{display:flex;gap:5px}
+  .ins-log-t{color:#64748b;font-family:ui-monospace,Consolas,monospace;flex-shrink:0}
+
+  /* Hover Tooltip */
+  .tip{
+    position:fixed;z-index:28;pointer-events:none;display:none;min-width:215px;max-width:270px;
+    padding:8px 10px;border-radius:10px;background:rgba(8,14,26,.94);
+    border:1px solid rgba(45,212,191,.55);box-shadow:0 10px 28px rgba(0,0,0,.6);
+    backdrop-filter:blur(10px);font-size:11.5px;
+  }
+  .tip.show{display:block}
+  .tip-hd{display:flex;justify-content:space-between;align-items:center;font-weight:850;color:#7ff7ea;margin-bottom:4px}
+  .tip-r{display:flex;justify-content:space-between;gap:10px;color:#cbd5e1;margin-top:2px}
+  .tip-r b{color:#fff}
+  .tip-f{margin-top:5px;padding-top:4px;border-top:1px dashed rgba(94,234,212,.25);font-size:10px;color:#7e98b8}
+
+  /* Bottom Ticker & Camera Controls */
+  .hud-bottom{
+    position:fixed;left:12px;right:12px;bottom:10px;z-index:18;
+    display:flex;align-items:flex-end;justify-content:space-between;gap:10px;
+    pointer-events:none;
+  }
+  .hud-bottom>*{pointer-events:auto}
+  .ticker{
+    flex:1;min-width:260px;max-width:740px;
+    background:var(--panel);backdrop-filter:blur(12px);
+    border:1px solid var(--border);border-radius:11px;padding:6px 10px;
+    display:flex;align-items:center;gap:8px;overflow:hidden;
+  }
+  .ticker-lbl{font-size:11px;font-weight:850;color:var(--teal);white-space:nowrap;flex-shrink:0}
+  .ticker-list{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;align-items:center}
+  .ticker-list::-webkit-scrollbar{display:none}
+  .tk-chip{
+    display:inline-flex;align-items:center;gap:4px;padding:2.5px 8px;border-radius:999px;
+    background:rgba(15,27,46,.85);border:1px solid rgba(71,98,136,.42);
+    font-size:11px;white-space:nowrap;color:#dbeafe;cursor:pointer;transition:border-color .14s;
+  }
+  .tk-chip:hover{border-color:var(--teal);color:#fff}
+  .tk-chip.bad{border-color:rgba(251,113,133,.55);background:rgba(68,18,30,.72);color:#fecdd3}
+  .tk-chip.good{border-color:rgba(52,211,153,.5);background:rgba(12,50,40,.72);color:#a7f3d0}
+  .tk-chip.warn{border-color:rgba(245,158,11,.5);background:rgba(62,40,12,.72);color:#fde68a}
+  .cam-bar{
+    display:flex;align-items:center;gap:5px;flex-wrap:wrap;
+    background:var(--panel);backdrop-filter:blur(12px);
+    border:1px solid var(--border);border-radius:11px;padding:5px 8px;
+  }
+  .cam-hint{font-size:10.5px;color:var(--muted);padding:0 4px}
+
+  /* Empty / Demo Overlay */
+  .empty-ov{
+    position:fixed;inset:0;z-index:12;display:none;align-items:center;justify-content:center;
+    pointer-events:none;
+  }
+  .empty-ov.show{display:flex}
+  .empty-box{
+    pointer-events:auto;text-align:center;padding:20px 26px;border-radius:14px;
+    background:rgba(10,16,28,.9);border:1px solid var(--border);
+    box-shadow:0 16px 40px rgba(0,0,0,.6);max-width:420px;
+  }
+  .empty-box h2{font-size:16px;color:#e2e8f0;margin-bottom:6px}
+  .empty-box p{font-size:12px;color:var(--muted);margin-bottom:12px}
+
+  /* Toast */
+  .toast{
+    position:fixed;top:64px;left:50%;transform:translate(-50%,-8px);z-index:40;
+    padding:7px 14px;border-radius:999px;font-size:12px;font-weight:800;
+    background:rgba(12,48,44,.95);border:1px solid var(--teal);color:#d5fff8;
+    box-shadow:0 10px 26px rgba(0,0,0,.55);opacity:0;pointer-events:none;
+    transition:opacity .2s,transform .2s;
+  }
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+  .toast.err{background:rgba(68,16,28,.95);border-color:var(--red);color:#ffe4e6}
+
+  @media(max-width:980px){
+    .hud-left{display:none}
+    .cam-hint{display:none}
+    .inspector{width:calc(100vw - 24px);top:auto;bottom:62px;max-height:46vh}
+  }
+</style>
+</head>
+<body>
+<div id="stage-wrap">
+  <canvas id="c3d"></canvas>
+</div>
+
+<header class="hud-top">
+  <div class="brand">
+    <div class="logo">3D</div>
+    <div>
+      <h1>Edison 3D 艦隊運行動態</h1>
+      <div class="sub" id="sub-line">即時監控每隻角色狀態、血魔、移動軌跡與效率</div>
+    </div>
+  </div>
+
+  <div class="seg" id="mode-seg" role="group" aria-label="3D 視圖模式">
+    <button type="button" data-mode="matrix" class="active" title="每隻角色獨立 3D 能量台：血魔雙柱＋效率尖塔＋動態光環 (快捷鍵 1)">🏟 動態矩陣</button>
+    <button type="button" data-mode="maps" title="依地圖分島＋真實座標移動軌跡＋練功點偏離連線 (快捷鍵 2)">🗺 地圖星群</button>
+    <button type="button" data-mode="hosts" title="依主機節點 3D 環繞星系＋延遲連線 (快捷鍵 3)">🛰 主機拓樸</button>
+    <button type="button" data-mode="bars" title="全隊 3D 立體柱狀比較圖：HP / MP / 打幣 / 經驗 (快捷鍵 4)">📊 3D 柱狀圖</button>
+  </div>
+
+  <select class="sel" id="metric-sel" title="決定 3D 中央能量柱／排序的高度指標">
+    <option value="activity">⚡ 高度：綜合活躍度</option>
+    <option value="gold10m">🪙 高度：10分打幣</option>
+    <option value="goldNet10m">⚖ 高度：10分淨盈虧</option>
+    <option value="exp10m">📘 高度：10分經驗</option>
+    <option value="kills10m">⚔ 高度：10分擊殺</option>
+    <option value="hpPct">❤️ 高度：生命值 HP%</option>
+    <option value="level">⭐ 高度：角色等級</option>
+  </select>
+
+  <select class="sel" id="host-sel" title="依主機篩選角色">
+    <option value="all">🌐 全部主機</option>
+  </select>
+
+  <input class="inp" id="search-inp" type="search" placeholder="🔍 搜角色 / 地圖…" style="width:136px">
+
+  <div style="margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+    <span class="conn-pill warn" id="conn-pill"><span class="dot"></span><span id="conn-txt">連線中…</span></span>
+    <button class="btn" id="btn-demo" type="button" title="切換模擬艦隊展示（無實機連線時也可體驗 3D 動態效果）">🎭 模擬展示</button>
+    <button class="btn" id="btn-back" type="button" title="返回標準 Web 指揮控制台">← 回控制台</button>
+  </div>
+</header>
+
+<aside class="hud-left">
+  <div class="stat-card">
+    <div class="stat-hd"><span>即時運行分佈</span><span id="total-cnt" style="color:#fff">0 隻</span></div>
+    <div class="flt-list" id="flt-list">
+      <button type="button" class="flt-row active" data-flt="all"><span class="flt-lbl"><span class="flt-dot" style="background:#94a3b8"></span>全部角色</span><span class="flt-cnt" id="cnt-all">0</span></button>
+      <button type="button" class="flt-row" data-flt="hunting"><span class="flt-lbl"><span class="flt-dot" style="background:#34d399;box-shadow:0 0 6px #34d399"></span>狩獵掛機中</span><span class="flt-cnt" id="cnt-hunting" style="color:#34d399">0</span></button>
+      <button type="button" class="flt-row" data-flt="moving"><span class="flt-lbl"><span class="flt-dot" style="background:#a78bfa;box-shadow:0 0 6px #a78bfa"></span>移動／返場</span><span class="flt-cnt" id="cnt-moving" style="color:#c4b5fd">0</span></button>
+      <button type="button" class="flt-row" data-flt="pk"><span class="flt-lbl"><span class="flt-dot" style="background:#fb7185;box-shadow:0 0 6px #fb7185"></span>PK 戰鬥中</span><span class="flt-cnt" id="cnt-pk" style="color:#fda4af">0</span></button>
+      <button type="button" class="flt-row" data-flt="alert"><span class="flt-lbl"><span class="flt-dot" style="background:#f59e0b;box-shadow:0 0 6px #f59e0b"></span>偏離／異常</span><span class="flt-cnt" id="cnt-alert" style="color:#fcd34d">0</span></button>
+      <button type="button" class="flt-row" data-flt="takeover"><span class="flt-lbl"><span class="flt-dot" style="background:#eab308"></span>手動接管</span><span class="flt-cnt" id="cnt-takeover" style="color:#fde047">0</span></button>
+      <button type="button" class="flt-row" data-flt="idle"><span class="flt-lbl"><span class="flt-dot" style="background:#38bdf8"></span>待命／停掛</span><span class="flt-cnt" id="cnt-idle" style="color:#7dd3fc">0</span></button>
+      <button type="button" class="flt-row" data-flt="down"><span class="flt-lbl"><span class="flt-dot" style="background:#ef4444"></span>死亡／斷線</span><span class="flt-cnt" id="cnt-down" style="color:#fca5a5">0</span></button>
+    </div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-hd"><span>艦隊即時產出</span><span id="fps-txt" style="font-family:monospace">60 FPS</span></div>
+    <div class="kpi-mini-grid">
+      <div class="kpi-mini"><div class="k">10分打幣</div><div class="v" id="kpi-g10" style="color:#fbbf24">+0</div></div>
+      <div class="kpi-mini"><div class="k">10分淨盈虧</div><div class="v" id="kpi-gn10" style="color:#34d399">0</div></div>
+      <div class="kpi-mini"><div class="k">10分經驗</div><div class="v" id="kpi-e10" style="color:#38bdf8">+0</div></div>
+      <div class="kpi-mini"><div class="k">10分擊殺</div><div class="v" id="kpi-k10" style="color:#f472b6">0</div></div>
+    </div>
+  </div>
+</aside>
+
+<aside class="inspector" id="inspector">
+  <div class="ins-hd">
+    <div>
+      <div class="ins-name" id="ins-name">—</div>
+      <div class="ins-sub" id="ins-sub">—</div>
+      <div class="ins-badge" id="ins-badge">—</div>
+    </div>
+    <button class="btn" id="ins-close" type="button" style="padding:2px 7px">✕</button>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-lbl"><span style="color:#86efac">❤️ 生命值 HP</span><span id="ins-hp-txt">—</span></div>
+    <div class="bar-trk"><div class="bar-fill" id="ins-hp-bar" style="width:0;background:linear-gradient(90deg,#16a34a,#34d399)"></div></div>
+  </div>
+  <div class="bar-row">
+    <div class="bar-lbl"><span style="color:#7dd3fc">💧 魔力值 MP</span><span id="ins-mp-txt">—</span></div>
+    <div class="bar-trk"><div class="bar-fill" id="ins-mp-bar" style="width:0;background:linear-gradient(90deg,#0284c7,#38bdf8)"></div></div>
+  </div>
+
+  <div class="ins-grid" id="ins-grid"></div>
+
+  <div style="font-size:10.5px;font-weight:800;color:var(--muted)">遠端即時操控</div>
+  <div class="ins-acts">
+    <button class="btn pri" type="button" data-act="game-auto-on">🎮 開遊戲 AUTO</button>
+    <button class="btn pri" type="button" data-act="edison-auto-on">⚡ 開修改器 AUTO</button>
+    <button class="btn gold" type="button" data-act="auto-off">⏹ 停止掛機</button>
+    <button class="btn" type="button" data-act="spot-go">🎯 回專屬練功點</button>
+    <button class="btn danger" type="button" data-act="town-recall">🏠 緊急回城</button>
+    <button class="btn danger" type="button" data-act="revive">💉 立即復活</button>
+  </div>
+
+  <div style="font-size:10.5px;font-weight:800;color:var(--muted)">角色近期動態紀錄</div>
+  <div class="ins-log" id="ins-log"></div>
+</aside>
+
+<div class="tip" id="tip"></div>
+
+<div class="empty-ov" id="empty-ov">
+  <div class="empty-box">
+    <h2>📡 等待角色遙測連線中…</h2>
+    <p>當瀏覽器遊戲分頁連上本機同步服務後，每一隻角色的 3D 狀態柱、移動軌跡、血魔與打幣動態會立即出現。</p>
+    <button class="btn pri" id="btn-empty-demo" type="button">🎭 先開啟 16 隻模擬艦隊預覽 3D 動態</button>
+  </div>
+</div>
+
+<footer class="hud-bottom">
+  <div class="ticker">
+    <span class="ticker-lbl">⚡ 即時動態</span>
+    <div class="ticker-list" id="ticker-list">
+      <span class="tk-chip">監聽角色狀態變動、擊殺、掉寶、偏離與移動事件…</span>
+    </div>
+  </div>
+  <div class="cam-bar">
+    <button class="btn" id="btn-spin" type="button" title="自動緩慢環繞旋轉 (Space)">🔄 巡航</button>
+    <button class="btn" id="btn-preset-iso" type="button">等距</button>
+    <button class="btn" id="btn-preset-low" type="button">低空</button>
+    <button class="btn" id="btn-preset-top" type="button">俯視</button>
+    <button class="btn" id="btn-reset" type="button" title="重置視角 (R)">↺ 重置</button>
+    <span class="cam-hint">左拖旋轉 · 右拖平移 · 滾輪縮放 · 點角色操控</span>
+  </div>
+</footer>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const TOKEN = __EDISON_MONITOR_TOKEN__;
+  const $ = (id) => document.getElementById(id);
+  const num = (v, fb = 0) => { const n = Number(v); return Number.isFinite(n) ? n : fb; };
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const cleanName = (raw) => {
+    const s = String(raw || '').trim();
+    if (s.startsWith('[☁')) { const i = s.indexOf(']'); if (i > 0 && i + 1 < s.length) return s.slice(i + 1).trim(); }
+    return s || '未命名';
+  };
+  const fmtN = (v, signed = false) => {
+    const n = num(v, 0);
+    const sign = n < 0 ? '-' : (signed && n > 0 ? '+' : '');
+    const a = Math.abs(n);
+    if (a >= 1e8) return sign + (a / 1e8).toFixed(2) + '億';
+    if (a >= 1e6) return sign + Math.round(a / 1e4).toLocaleString() + '萬';
+    if (a >= 1e4) return sign + (a / 1e4).toFixed(1) + '萬';
+    return sign + Math.round(a).toLocaleString();
+  };
+  const fmtTime = (ts = Date.now()) => {
+    const d = new Date(ts);
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+  };
+
+  let toastTimer = 0;
+  function showToast(msg, isErr = false) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast show' + (isErr ? ' err' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  // ===== Operational Dynamic State Classification =====
+  const STATE_META = {
+    hunting:  { label: '狩獵掛機', color: '#34d399', glow: 'rgba(52,211,153,.42)', icon: '⚡', priority: 4 },
+    moving:   { label: '移動返場', color: '#a78bfa', glow: 'rgba(167,139,250,.45)', icon: '🧭', priority: 5 },
+    pk:       { label: 'PK 戰鬥',  color: '#fb7185', glow: 'rgba(251,113,133,.58)', icon: '⚔', priority: 8 },
+    alert:    { label: '異常預警', color: '#f59e0b', glow: 'rgba(245,158,11,.55)', icon: '⚠', priority: 7 },
+    takeover: { label: '手動接管', color: '#eab308', glow: 'rgba(234,179,8,.45)', icon: '🖐', priority: 6 },
+    idle:     { label: '待命停掛', color: '#38bdf8', glow: 'rgba(56,189,248,.36)', icon: '⏸', priority: 3 },
+    dead:     { label: '已死亡',   color: '#ef4444', glow: 'rgba(239,68,68,.62)', icon: '💀', priority: 9 },
+    offline:  { label: '斷線重連', color: '#64748b', glow: 'rgba(100,116,139,.38)', icon: '🔌', priority: 8 }
+  };
+
+  function effectiveHpPct(c) {
+    if (c.dead || (c.hp != null && c.maxHp > 0 && c.hp <= 0)) return 0;
+    if (c.hpPct != null && Number.isFinite(Number(c.hpPct))) return clamp(Math.round(Number(c.hpPct)), 0, 100);
+    if (c.hp != null && c.maxHp > 0) return clamp(Math.round(c.hp * 100 / c.maxHp), 0, 100);
+    return 100;
+  }
+  function effectiveMpPct(c) {
+    if (c.mpPct != null && Number.isFinite(Number(c.mpPct))) return clamp(Math.round(Number(c.mpPct)), 0, 100);
+    if (c.mp != null && c.maxMp > 0) return clamp(Math.round(c.mp * 100 / c.maxMp), 0, 100);
+    return 100;
+  }
+
+  function classifyDynamic(c) {
+    const hp = effectiveHpPct(c);
+    const dead = !!(c.dead || (c.inWorld && c.hp != null && c.maxHp > 0 && c.hp <= 0));
+    if (dead) return { key: 'dead', bucket: 'down', short: '💀 死亡', detail: c.deathReturnStage ? ('死亡返場：' + c.deathReturnStage) : '等待復活' };
+    if (c.stale || c.reconnecting || (!c.online && !c.basicOnly) || !c.inWorld) {
+      const sub = c.reconnecting ? '重連中' : (c.stale ? '訊號逾時' : (!c.inWorld ? '登入／選角' : '離線'));
+      return { key: 'offline', bucket: 'down', short: '🔌 ' + sub, detail: c.stateSummary || sub };
+    }
+    if (c.pkEnabled) {
+      const tgt = c.pkTargetName ? (' → ' + c.pkTargetName) : '';
+      return { key: 'pk', bucket: 'pk', short: '⚔ PK' + (c.pkTargetName ? (':' + c.pkTargetName.slice(0, 5)) : '戰鬥'), detail: 'PK 戰鬥中' + tgt };
+    }
+    const spot = c.charSpot || null;
+    const spotStage = String(spot?.stage || '');
+    const spotNeedAttn = !!(spot?.assigned && (spot.runState === 'running' || (!spot.runState && spot.enabled)) && (spotStage === 'blocked' || spotStage === 'recovering' || spotStage === 'waiting-gold' || spotStage === 'drifted'));
+    if (hp < 35) return { key: 'alert', bucket: 'alert', short: '🩸 低血 ' + hp + '%', detail: '生命值低於 35% 警戒線' };
+    if (c.weightWarn === 'over' || c.weightWarn === 'no-attack') return { key: 'alert', bucket: 'alert', short: '⚖ 超重停攻', detail: '負重 ' + Math.round(num(c.weightPct)) + '% 無法攻擊' };
+    if (spotNeedAttn) {
+      const distTxt = spot.dist != null ? (' ' + Math.round(spot.dist) + '格') : '';
+      const short = spotStage === 'drifted' ? ('⚠ 偏離' + distTxt) : (spotStage === 'recovering' ? '🛠 修復重試' : '🚨 練功受阻');
+      return { key: 'alert', bucket: 'alert', short, detail: spot.diagnosis || spot.stageLabel || short };
+    }
+    if (c.manualTakeover) return { key: 'takeover', bucket: 'takeover', short: '🖐 手動接管', detail: c.manualTakeoverReason || '玩家手動操作中' };
+    if (c.marketRunActive) return { key: 'moving', bucket: 'moving', short: '🏪 交易所', detail: '自動交易所上架／收幣中' };
+    if (c.tripStage && c.tripStage !== 'idle') return { key: 'moving', bucket: 'moving', short: '🎒 回城整備', detail: '回城賣物／存倉：' + c.tripStage };
+    if (c.groupHuntStage && c.groupHuntStage !== 'idle') return { key: 'moving', bucket: 'moving', short: '🧭 集結移動', detail: c.groupHuntStatus || ('前往 ' + (c.groupHuntTarget || '目標')) };
+    if (c.followCharStage && c.followCharStage !== 'idle') return { key: 'moving', bucket: 'moving', short: '🔗 跟隨中', detail: c.followCharStatus || ('跟隨 ' + (c.followCharTarget || '')) };
+    if (c.hitReturnStage && c.hitReturnStage !== 'idle') return { key: 'moving', bucket: 'moving', short: '🛡 受擊返場', detail: c.hitReturnReason || c.hitReturnStage };
+    if (c.pathHuntStage && c.pathHuntStage !== 'idle') return { key: 'moving', bucket: 'moving', short: '🗺 路徑跑圖', detail: '路徑掛機：' + c.pathHuntStage };
+    if (spot?.assigned && (spotStage === 'traveling' || spotStage === 'returning' || spotStage === 'waiting-return' || spotStage === 'boot-wait')) {
+      return { key: 'moving', bucket: 'moving', short: '🚀 前往練功點', detail: (spot.spotName || spot.spotLabel || '') + (spot.dist != null ? (' · 剩 ' + Math.round(spot.dist) + ' 格') : '') };
+    }
+    if (c.humanBreaking) return { key: 'idle', bucket: 'idle', short: '☕ 擬人短休', detail: '擬人化防偵測短暫休息' };
+    if (c.gameAutoOn || c.edisonAutoOn) {
+      const modeTxt = c.gameAutoOn ? '🎮 遊戲AUTO' : '⚡ 修改AUTO';
+      const extra = spot?.assigned && spot.spotName ? (' · ' + spot.spotName) : '';
+      return { key: 'hunting', bucket: 'hunting', short: modeTxt, detail: modeTxt + extra };
+    }
+    return { key: 'idle', bucket: 'idle', short: '⏸ 待命停掛', detail: c.autoStopReason || '目前未開啟 AUTO' };
+  }
+
+  // ===== Live State & Dynamics History =====
+  let liveChars = [];
+  let demoMode = false;
+  let demoTimer = 0;
+  let serverNodes = [];
+  const charDyn = new Map(); // tabId -> { trail:[], lastX, lastY, lastMap, lastKills, lastGold, lastStateKey, movingUntil, events:[], smoothH, smoothHp, smoothMp }
+  const floatEvents = [];    // { tabId, text, color, bornAt, ttl }
+  const particles = [];      // { x, y, z, vx, vy, vz, color, size, bornAt, ttl }
+  const globalTicker = [];   // { ts, tabId, name, text, tone }
+
+  function pushTicker(tabId, name, text, tone = '') {
+    globalTicker.unshift({ ts: Date.now(), tabId, name, text, tone });
+    if (globalTicker.length > 26) globalTicker.length = 26;
+    renderTicker();
+  }
+
+  function renderTicker() {
+    const el = $('ticker-list');
+    if (!globalTicker.length) return;
+    const frag = document.createDocumentFragment();
+    for (const ev of globalTicker.slice(0, 14)) {
+      const sp = document.createElement('button');
+      sp.type = 'button';
+      sp.className = 'tk-chip ' + (ev.tone || '');
+      sp.textContent = fmtTime(ev.ts) + ' ' + ev.name + ' · ' + ev.text;
+      sp.onclick = () => focusCharByTabId(ev.tabId);
+      frag.appendChild(sp);
+    }
+    el.replaceChildren(frag);
+  }
+
+  function ingestCharacters(chars) {
+    const now = Date.now();
+    liveChars = Array.isArray(chars) ? chars.filter(Boolean) : [];
+    const seen = new Set();
+
+    for (const c of liveChars) {
+      const id = c.tabId || c.charKey || c.charName;
+      seen.add(id);
+      const dyn = classifyDynamic(c);
+      const hp = effectiveHpPct(c);
+      const mp = effectiveMpPct(c);
+      let st = charDyn.get(id);
+      const nm = cleanName(c.charName);
+      if (!st) {
+        st = {
+          trail: [],
+          lastX: c.x, lastY: c.y, lastMap: c.mapId,
+          lastKills: num(c.killsSession),
+          lastGold: num(c.goldLootSession),
+          lastStateKey: dyn.key,
+          lastHp: hp,
+          movingUntil: 0,
+          events: [{ ts: now, text: '連線載入 · ' + dyn.short }],
+          smoothHp: hp, smoothMp: mp, smoothH: 20,
+          worldPos: { x: 0, y: 0, z: 0 }
+        };
+        if (c.x != null && c.y != null) st.trail.push({ x: c.x, y: c.y, mapId: c.mapId, ts: now });
+        charDyn.set(id, st);
+      } else {
+        // Position trail & movement pulse
+        if (c.x != null && c.y != null) {
+          if (c.mapId !== st.lastMap) {
+            st.trail = [{ x: c.x, y: c.y, mapId: c.mapId, ts: now }];
+            st.events.unshift({ ts: now, text: '切圖 → ' + (c.mapName || ('地圖 ' + c.mapId)) });
+            pushTicker(id, nm, '切圖 ' + (c.mapName || ('M' + c.mapId)), '');
+            st.movingUntil = now + 4500;
+          } else if (c.x !== st.lastX || c.y !== st.lastY) {
+            st.trail.push({ x: c.x, y: c.y, mapId: c.mapId, ts: now });
+            if (st.trail.length > 20) st.trail.shift();
+            st.movingUntil = now + 3800;
+          }
+          st.lastX = c.x; st.lastY = c.y; st.lastMap = c.mapId;
+        }
+        // Kills & Gold delta sparks
+        const dk = num(c.killsSession) - st.lastKills;
+        if (dk > 0 && dk < 50) {
+          floatEvents.push({ tabId: id, text: '+' + dk + ' 擊殺', color: '#34d399', bornAt: now, ttl: 2000 });
+          spawnPodSparks(st.worldPos, '#34d399', Math.min(8, dk * 3));
+        }
+        st.lastKills = num(c.killsSession);
+
+        const dg = num(c.goldLootSession) - st.lastGold;
+        if (dg >= 1500 && dg < 5e8) {
+          floatEvents.push({ tabId: id, text: '+' + fmtN(dg) + '🪙', color: '#fbbf24', bornAt: now, ttl: 2200 });
+          spawnPodSparks(st.worldPos, '#fbbf24', 5);
+        }
+        st.lastGold = num(c.goldLootSession);
+
+        // Heavy damage flash
+        if (st.lastHp - hp >= 18 && hp > 0) {
+          floatEvents.push({ tabId: id, text: '-' + (st.lastHp - hp) + '% HP', color: '#fb7185', bornAt: now, ttl: 1900 });
+          spawnPodSparks(st.worldPos, '#fb7185', 6);
+        }
+        st.lastHp = hp;
+
+        // State transitions
+        if (dyn.key !== st.lastStateKey) {
+          st.events.unshift({ ts: now, text: '狀態 → ' + dyn.short });
+          if (st.events.length > 24) st.events.length = 24;
+          const tone = (dyn.key === 'dead' || dyn.key === 'pk') ? 'bad' : (dyn.key === 'alert' || dyn.key === 'offline' ? 'warn' : (dyn.key === 'hunting' ? 'good' : ''));
+          pushTicker(id, nm, dyn.short, tone);
+          floatEvents.push({ tabId: id, text: dyn.short, color: STATE_META[dyn.key].color, bornAt: now, ttl: 2600 });
+          st.lastStateKey = dyn.key;
+        }
+      }
+    }
+    for (const k of charDyn.keys()) { if (!seen.has(k)) charDyn.delete(k); }
+
+    updateSidebarUi();
+    if (selectedTabId) renderInspector();
+  }
+
+  function spawnPodSparks(wp, color, count) {
+    if (!wp) return;
+    const now = performance.now();
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 8 + Math.random() * 18;
+      particles.push({
+        x: wp.x + (Math.random() - 0.5) * 10,
+        y: wp.y + (Math.random() - 0.5) * 10,
+        z: (wp.z || 18) + Math.random() * 10,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        vz: 26 + Math.random() * 32,
+        color,
+        size: 2.2 + Math.random() * 2.2,
+        bornAt: now,
+        ttl: 950 + Math.random() * 550
+      });
+    }
+    if (particles.length > 220) particles.splice(0, particles.length - 220);
+  }
+
+  // ===== Filters & UI =====
+  const ui = {
+    mode: 'matrix',     // matrix | maps | hosts | bars
+    metric: 'activity', // activity | gold10m | goldNet10m | exp10m | kills10m | hpPct | level
+    flt: 'all',
+    host: 'all',
+    search: ''
+  };
+  let selectedTabId = '';
+  let hoveredNode = null;
+
+  function getFilteredChars() {
+    const q = ui.search.trim().toLowerCase();
+    return liveChars.filter(c => {
+      if (ui.host !== 'all' && (c.remoteNodeLabel || '本機') !== ui.host) return false;
+      const dyn = classifyDynamic(c);
+      if (ui.flt !== 'all' && dyn.bucket !== ui.flt) return false;
+      if (q) {
+        const hay = (cleanName(c.charName) + ' ' + (c.mapName || '') + ' ' + (c.className || '') + ' ' + (c.remoteNodeLabel || '本機') + ' ' + (c.charSpot?.spotName || '')).toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function updateSidebarUi() {
+    const cnt = { all: liveChars.length, hunting: 0, moving: 0, pk: 0, alert: 0, takeover: 0, idle: 0, down: 0 };
+    let g10 = 0, gn10 = 0, e10 = 0, k10 = 0;
+    const hosts = new Set();
+    for (const c of liveChars) {
+      const d = classifyDynamic(c);
+      cnt[d.bucket] = (cnt[d.bucket] || 0) + 1;
+      g10 += num(c.gold10m);
+      gn10 += num(c.goldNet10m);
+      e10 += num(c.exp10m);
+      k10 += num(c.kills10m);
+      hosts.add(c.remoteNodeLabel || '本機');
+    }
+    $('total-cnt').textContent = cnt.all + ' 隻';
+    for (const k of Object.keys(cnt)) { const el = $('cnt-' + k); if (el) el.textContent = String(cnt[k]); }
+    $('kpi-g10').textContent = fmtN(g10, true);
+    $('kpi-gn10').textContent = fmtN(gn10, true);
+    $('kpi-gn10').style.color = gn10 >= 0 ? '#34d399' : '#fb7185';
+    $('kpi-e10').textContent = fmtN(e10, true);
+    $('kpi-k10').textContent = fmtN(k10);
+
+    // Sync host dropdown without losing selection
+    const hostSel = $('host-sel');
+    const curVal = hostSel.value;
+    const sortedHosts = [...hosts].sort();
+    const sig = sortedHosts.join('|');
+    if (hostSel.dataset.sig !== sig) {
+      hostSel.dataset.sig = sig;
+      hostSel.innerHTML = '<option value="all">🌐 全部主機 (' + sortedHosts.length + ')</option>' +
+        sortedHosts.map(h => '<option value="' + esc(h) + '">💻 ' + esc(h) + '</option>').join('');
+      hostSel.value = sortedHosts.includes(curVal) ? curVal : 'all';
+      ui.host = hostSel.value;
+    }
+
+    $('empty-ov').classList.toggle('show', liveChars.length === 0);
+  }
+
+  // ===== 3D Camera & Projection Engine =====
+  const cam = {
+    yaw: 0.68, pitch: 0.62, zoom: 1.0, panX: 0, panY: 0,
+    tYaw: 0.68, tPitch: 0.62, tZoom: 1.0, tPanX: 0, tPanY: 0,
+    autoSpin: false,
+    dragging: false, dragMode: 'orbit', dragMoved: false,
+    lastX: 0, lastY: 0, startX: 0, startY: 0
+  };
+
+  function project(x, y, z, w, h) {
+    const px0 = x - cam.panX;
+    const py0 = y - cam.panY;
+    const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+    const rx = px0 * cy - py0 * sy;
+    const ry = px0 * sy + py0 * cy;
+    const py = ry * cp - z * sp;
+    const pz = ry * sp + z * cp;
+    const fov = 860;
+    const dist = 760 / clamp(cam.zoom, 0.35, 3.2);
+    const denom = Math.max(120, dist + pz);
+    const scale = fov / denom;
+    return { sx: w * 0.5 + rx * scale, sy: h * 0.54 + py * scale, depth: pz, scale, visible: denom > 125 };
+  }
+
+  function metricHeight(c, maxMetric) {
+    const m = ui.metric;
+    let raw = 0;
+    if (m === 'activity') {
+      const dyn = classifyDynamic(c);
+      const base = dyn.key === 'pk' ? 88 : (dyn.key === 'hunting' ? 68 : (dyn.key === 'moving' ? 56 : (dyn.key === 'alert' ? 76 : (dyn.key === 'takeover' ? 52 : (dyn.key === 'dead' ? 24 : 26)))));
+      raw = base + clamp(num(c.kills10m) * 0.45, 0, 32);
+      return 18 + (clamp(raw, 10, 120) / 120) * 86;
+    }
+    if (m === 'hpPct') return 14 + effectiveHpPct(c) * 0.85;
+    if (m === 'level') return 16 + clamp(num(c.level, 1), 1, 99) * 0.9;
+    raw = Math.max(0, num(c[m], 0));
+    const norm = maxMetric > 0 ? clamp(raw / maxMetric, 0, 1) : 0;
+    return 16 + norm * 88;
+  }
+
+  // ===== 3D Geometry Helpers =====
+  function drawPoly(ctx, pts, fill, stroke, lw = 1) {
+    if (!pts.length) return;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      if (i === 0) ctx.moveTo(pts[i].sx, pts[i].sy);
+      else ctx.lineTo(pts[i].sx, pts[i].sy);
+    }
+    ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+  }
+
+  function draw3DBox(ctx, cx, cy, z0, z1, rx, ry, topCol, sideColA, sideColB, edgeCol, w, h) {
+    const b0 = project(cx - rx, cy - ry, z0, w, h);
+    const b1 = project(cx + rx, cy - ry, z0, w, h);
+    const b2 = project(cx + rx, cy + ry, z0, w, h);
+    const b3 = project(cx - rx, cy + ry, z0, w, h);
+    const t0 = project(cx - rx, cy - ry, z1, w, h);
+    const t1 = project(cx + rx, cy - ry, z1, w, h);
+    const t2 = project(cx + rx, cy + ry, z1, w, h);
+    const t3 = project(cx - rx, cy + ry, z1, w, h);
+
+    const faces = [
+      { pts: [b0, b1, t1, t0], col: sideColA, d: (b0.depth + b1.depth) * 0.5 },
+      { pts: [b1, b2, t2, t1], col: sideColB, d: (b1.depth + b2.depth) * 0.5 },
+      { pts: [b2, b3, t3, t2], col: sideColA, d: (b2.depth + b3.depth) * 0.5 },
+      { pts: [b3, b0, t0, t3], col: sideColB, d: (b3.depth + b0.depth) * 0.5 }
+    ];
+    faces.sort((a, b) => b.d - a.d);
+    for (const f of faces.slice(2)) {
+      drawPoly(ctx, f.pts, f.col, edgeCol, 0.7);
+    }
+    drawPoly(ctx, [t0, t1, t2, t3], topCol, edgeCol, 0.85);
+  }
+
+  function draw3DHexPod(ctx, cx, cy, r, zTop, fillTop, fillSide, strokeCol, w, h) {
+    const bot = [], top = [];
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+      const px = cx + Math.cos(a) * r, py = cy + Math.sin(a) * r;
+      bot.push(project(px, py, 0, w, h));
+      top.push(project(px, py, zTop, w, h));
+    }
+    const sides = [];
+    for (let i = 0; i < 6; i++) {
+      const j = (i + 1) % 6;
+      sides.push({ pts: [bot[i], bot[j], top[j], top[i]], d: (bot[i].depth + bot[j].depth) * 0.5 });
+    }
+    sides.sort((a, b) => b.d - a.d);
+    for (const s of sides.slice(3)) drawPoly(ctx, s.pts, fillSide, strokeCol, 0.7);
+    drawPoly(ctx, top, fillTop, strokeCol, 1.15);
+  }
+
+  function draw3DOctahedron(ctx, cx, cy, cz, rad, rot, colMain, colLight, colDark, w, h) {
+    const top = project(cx, cy, cz + rad * 1.45, w, h);
+    const bot = project(cx, cy, cz - rad * 1.15, w, h);
+    const ring = [];
+    for (let i = 0; i < 4; i++) {
+      const a = rot + (i * Math.PI) / 2;
+      ring.push(project(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad, cz, w, h));
+    }
+    const tris = [];
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      const d = (ring[i].depth + ring[j].depth) * 0.5;
+      tris.push({ pts: [top, ring[i], ring[j]], col: i % 2 === 0 ? colLight : colMain, d: d - 1 });
+      tris.push({ pts: [bot, ring[j], ring[i]], col: colDark, d: d + 1 });
+    }
+    tris.sort((a, b) => b.d - a.d);
+    for (const t of tris) drawPoly(ctx, t.pts, t.col, 'rgba(255,255,255,0.22)', 0.65);
+    return top;
+  }
+
+  function draw3DRing(ctx, cx, cy, z, r, strokeCol, lw, w, h, dashed = false, dashOff = 0) {
+    const segs = 28;
+    ctx.save();
+    if (dashed) { ctx.setLineDash([4, 4]); ctx.lineDashOffset = dashOff; }
+    ctx.beginPath();
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const p = project(cx + Math.cos(a) * r, cy + Math.sin(a) * r, z, w, h);
+      if (i === 0) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
+    }
+    ctx.strokeStyle = strokeCol;
+    ctx.lineWidth = lw;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ===== Main 3D Render Loop =====
+  let projectedNodes = [];
+  let lastFrameTs = performance.now();
+  let fpsAvg = 60;
+  let lastFpsDomAt = 0;
+
+  function renderFrame(ts) {
+    const dt = Math.min(0.05, Math.max(0.001, (ts - lastFrameTs) * 0.001));
+    lastFrameTs = ts;
+    fpsAvg = lerp(fpsAvg, 1 / dt, 0.08);
+    if (ts - lastFpsDomAt > 500) {
+      lastFpsDomAt = ts;
+      const el = $('fps-txt');
+      if (el) el.textContent = Math.round(fpsAvg) + ' FPS';
+    }
+
+    const tSec = ts * 0.001;
+    if (cam.autoSpin && !cam.dragging) cam.tYaw += dt * 0.28;
+    const damp = 1 - Math.exp(-dt * 11);
+    cam.yaw = lerp(cam.yaw, cam.tYaw, damp);
+    cam.pitch = lerp(cam.pitch, cam.tPitch, damp);
+    cam.zoom = lerp(cam.zoom, cam.tZoom, damp);
+    cam.panX = lerp(cam.panX, cam.tPanX, damp);
+    cam.panY = lerp(cam.panY, cam.tPanY, damp);
+
+    const cv = $('c3d');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = window.innerWidth, h = window.innerHeight;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+    }
+    const ctx = cv.getContext('2d');
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle atmospheric horizon glow
+    const bgG = ctx.createRadialGradient(w * 0.5, h * 0.5, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.65);
+    bgG.addColorStop(0, 'rgba(20, 72, 118, 0.22)');
+    bgG.addColorStop(0.6, 'rgba(10, 22, 42, 0.08)');
+    bgG.addColorStop(1, 'rgba(4, 8, 16, 0)');
+    ctx.fillStyle = bgG;
+    ctx.fillRect(0, 0, w, h);
+
+    // 3D Reference Grid Floor
+    const gLim = 340, gStep = 42.5;
+    ctx.lineWidth = 1;
+    for (let g = -gLim; g <= gLim; g += gStep) {
+      const isAxis = Math.abs(g) < 1;
+      ctx.strokeStyle = isAxis ? 'rgba(45, 212, 191, 0.18)' : 'rgba(56, 189, 248, 0.075)';
+      const a = project(g, -gLim, 0, w, h), b = project(g, gLim, 0, w, h);
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+      const c1 = project(-gLim, g, 0, w, h), d1 = project(gLim, g, 0, w, h);
+      ctx.beginPath(); ctx.moveTo(c1.sx, c1.sy); ctx.lineTo(d1.sx, d1.sy); ctx.stroke();
+    }
+    // Outer radar ring + animated scan sweep
+    draw3DRing(ctx, 0, 0, 0.5, 320, 'rgba(56,189,248,0.14)', 1.2, w, h);
+    const sweepA = (tSec * 0.55) % (Math.PI * 2);
+    const sw0 = project(0, 0, 1, w, h);
+    const sw1 = project(Math.cos(sweepA) * 320, Math.sin(sweepA) * 320, 1, w, h);
+    const swG = ctx.createLinearGradient(sw0.sx, sw0.sy, sw1.sx, sw1.sy);
+    swG.addColorStop(0, 'rgba(45,212,191,0.34)');
+    swG.addColorStop(1, 'rgba(45,212,191,0)');
+    ctx.strokeStyle = swG;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(sw0.sx, sw0.sy); ctx.lineTo(sw1.sx, sw1.sy); ctx.stroke();
+
+    const chars = getFilteredChars();
+    const maxMetric = chars.reduce((mx, c) => Math.max(mx, Math.max(0, num(c[ui.metric], 0))), 1);
+    const nowMs = Date.now();
+    projectedNodes = [];
+
+    if (ui.mode === 'matrix') {
+      drawMatrixMode(ctx, chars, maxMetric, tSec, nowMs, w, h);
+    } else if (ui.mode === 'maps') {
+      drawMapsMode(ctx, chars, maxMetric, tSec, nowMs, w, h);
+    } else if (ui.mode === 'hosts') {
+      drawHostsMode(ctx, chars, maxMetric, tSec, nowMs, w, h);
+    } else {
+      drawBarsMode(ctx, chars, tSec, nowMs, w, h);
+    }
+
+    // Draw 3D spark particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      const age = ts - p.bornAt;
+      if (age >= p.ttl) { particles.splice(i, 1); continue; }
+      const life = 1 - age / p.ttl;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.vz -= 22 * dt;
+      const pr = project(p.x, p.y, Math.max(2, p.z), w, h);
+      ctx.globalAlpha = life;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(pr.sx, pr.sy, Math.max(1.2, p.size * pr.scale * life), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Draw 3D floating delta event popups
+    for (let i = floatEvents.length - 1; i >= 0; i--) {
+      const fe = floatEvents[i];
+      const age = nowMs - fe.bornAt;
+      if (age >= fe.ttl) { floatEvents.splice(i, 1); continue; }
+      const st = charDyn.get(fe.tabId);
+      if (!st || !st.worldPos) continue;
+      const frac = age / fe.ttl;
+      const pr = project(st.worldPos.x, st.worldPos.y, (st.worldPos.z || 40) + 34 + frac * 42, w, h);
+      ctx.save();
+      ctx.globalAlpha = frac < 0.2 ? (frac / 0.2) : (1 - (frac - 0.2) / 0.8);
+      ctx.font = 'bold 11.5px "Microsoft JhengHei",system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(4,9,18,0.78)';
+      const tw = ctx.measureText(fe.text).width + 10;
+      ctx.fillRect(pr.sx - tw / 2, pr.sy - 11, tw, 16);
+      ctx.fillStyle = fe.color;
+      ctx.fillText(fe.text, pr.sx, pr.sy + 1);
+      ctx.restore();
+    }
+
+    ctx.restore();
+    requestAnimationFrame(renderFrame);
+  }
+
+  // ===== MODE 1: 3D Operational Dynamic Matrix =====
+  function drawMatrixMode(ctx, chars, maxMetric, tSec, nowMs, w, h) {
+    const sorted = chars.slice().sort((a, b) => {
+      const da = classifyDynamic(a), db = classifyDynamic(b);
+      const pa = STATE_META[da.key].priority, pb = STATE_META[db.key].priority;
+      if (pa !== pb) return pb - pa;
+      return cleanName(a.charName).localeCompare(cleanName(b.charName), 'zh-Hant');
+    });
+    const n = sorted.length;
+    if (!n) return;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(n * 1.25)));
+    const rows = Math.ceil(n / cols);
+    const spX = cols > 6 ? 78 : 94;
+    const spY = rows > 5 ? 78 : 94;
+
+    const items = sorted.map((c, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const wx = (col - (cols - 1) * 0.5) * spX;
+      const wy = (row - (rows - 1) * 0.5) * spY;
+      const baseP = project(wx, wy, 0, w, h);
+      return { c, wx, wy, depth: baseP.depth };
+    });
+
+    items.sort((a, b) => b.depth - a.depth);
+    for (const it of items) drawCharacterPod(ctx, it.c, it.wx, it.wy, 28, maxMetric, tSec, nowMs, w, h);
+  }
+
+  function drawCharacterPod(ctx, c, wx, wy, podR, maxMetric, tSec, nowMs, w, h) {
+    const id = c.tabId || c.charKey || c.charName;
+    const dyn = classifyDynamic(c);
+    const meta = STATE_META[dyn.key];
+    const hp = effectiveHpPct(c);
+    const mp = effectiveMpPct(c);
+    const isSel = selectedTabId === id;
+    const isHov = hoveredNode && hoveredNode.id === id;
+    const st = charDyn.get(id);
+    const targetH = metricHeight(c, maxMetric);
+    if (st) {
+      st.smoothHp = lerp(st.smoothHp, hp, 0.14);
+      st.smoothMp = lerp(st.smoothMp, mp, 0.14);
+      st.smoothH = lerp(st.smoothH, targetH, 0.12);
+      st.worldPos = { x: wx, y: wy, z: st.smoothH };
+    }
+    const sHp = st ? st.smoothHp : hp;
+    const sMp = st ? st.smoothMp : mp;
+    const sH = st ? st.smoothH : targetH;
+    const isMovingNow = !!(st && nowMs < st.movingUntil) || dyn.key === 'moving';
+
+    // 1. Hexagonal 3D Pedestal
+    const fillTop = isSel ? 'rgba(20, 78, 86, 0.72)' : (dyn.key === 'dead' || dyn.key === 'pk' ? 'rgba(72, 16, 30, 0.55)' : (dyn.key === 'alert' ? 'rgba(72, 44, 12, 0.55)' : 'rgba(13, 30, 52, 0.62)'));
+    const fillSide = 'rgba(7, 16, 30, 0.78)';
+    const strokeCol = isSel ? '#5ef2e3' : (isHov ? '#ffffff' : meta.color);
+    draw3DHexPod(ctx, wx, wy, podR, 6, fillTop, fillSide, strokeCol, w, h);
+
+    // 2. Dynamic State Ground Rings / Shockwaves
+    const pulse = 0.5 + 0.5 * Math.sin(tSec * (dyn.key === 'pk' || dyn.key === 'dead' ? 7 : (dyn.key === 'alert' ? 5 : 2.6)) + wx * 0.05);
+    if (dyn.key === 'pk' || dyn.key === 'alert' || dyn.key === 'dead' || isMovingNow || isSel) {
+      const ringR = podR * (1.05 + pulse * 0.32);
+      draw3DRing(ctx, wx, wy, 7, ringR, isSel ? 'rgba(94,242,227,0.85)' : meta.glow, isSel ? 2.1 : 1.4, w, h, dyn.key === 'moving', -tSec * 22);
+    }
+    if (dyn.key === 'hunting') {
+      draw3DRing(ctx, wx, wy, 8, podR * 0.78, 'rgba(52,211,153,0.45)', 1.2, w, h, true, -tSec * 16);
+    }
+
+    // 3. Sky Alert Beacon Beam for Alert / PK / Dead
+    if (dyn.key === 'alert' || dyn.key === 'pk' || dyn.key === 'dead') {
+      const b0 = project(wx, wy, 8, w, h);
+      const b1 = project(wx, wy, 155, w, h);
+      const bg = ctx.createLinearGradient(b0.sx, b0.sy, b1.sx, b1.sy);
+      bg.addColorStop(0, meta.glow);
+      bg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.strokeStyle = bg;
+      ctx.lineWidth = Math.max(4, 10 * b0.scale);
+      ctx.beginPath(); ctx.moveTo(b0.sx, b0.sy); ctx.lineTo(b1.sx, b1.sy); ctx.stroke();
+    }
+
+    // 4. Twin 3D HP & MP Energy Pillars + Central Efficiency Spire
+    const hpH = 6 + (sHp / 100) * 44;
+    const mpH = 6 + (sMp / 100) * 44;
+    const hpCol = sHp < 35 ? '#fb7185' : (sHp < 65 ? '#f59e0b' : '#34d399');
+    const hpSideA = sHp < 35 ? 'rgba(225,29,72,0.75)' : (sHp < 65 ? 'rgba(217,119,6,0.72)' : 'rgba(16,185,129,0.72)');
+    const hpSideB = sHp < 35 ? 'rgba(159,18,57,0.85)' : (sHp < 65 ? 'rgba(146,64,14,0.82)' : 'rgba(6,95,70,0.82)');
+    draw3DBox(ctx, wx - podR * 0.42, wy + podR * 0.16, 6, 6 + hpH, 3.6, 3.6, hpCol, hpSideA, hpSideB, 'rgba(255,255,255,0.2)', w, h);
+    draw3DBox(ctx, wx + podR * 0.42, wy + podR * 0.16, 6, 6 + mpH, 3.6, 3.6, '#38bdf8', 'rgba(14,165,233,0.72)', 'rgba(7,89,133,0.84)', 'rgba(255,255,255,0.2)', w, h);
+
+    // Central glowing spire beam
+    const spBase = project(wx, wy - podR * 0.08, 6, w, h);
+    const spTop = project(wx, wy - podR * 0.08, sH, w, h);
+    const spG = ctx.createLinearGradient(spBase.sx, spBase.sy, spTop.sx, spTop.sy);
+    spG.addColorStop(0, 'rgba(15, 35, 62, 0.25)');
+    spG.addColorStop(1, meta.color);
+    ctx.strokeStyle = spG;
+    ctx.lineWidth = Math.max(3, 5.2 * spTop.scale);
+    ctx.beginPath(); ctx.moveTo(spBase.sx, spBase.sy); ctx.lineTo(spTop.sx, spTop.sy); ctx.stroke();
+
+    // 5. Floating 3D Crystal Avatar Core (rotates & bobs dynamically!)
+    const bob = dyn.key === 'dead' || dyn.key === 'offline' ? 0 : Math.sin(tSec * (dyn.key === 'pk' ? 6 : 2.8) + wx) * 3.5;
+    const rotSpd = dyn.key === 'pk' ? 4.5 : (dyn.key === 'hunting' ? 1.8 : (isMovingNow ? 2.8 : 0.4));
+    const coreZ = sH + 9 + bob;
+    const topP = draw3DOctahedron(ctx, wx, wy - podR * 0.08, coreZ, isSel ? 9.5 : 7.8, tSec * rotSpd + wy, meta.color, '#ffffff', 'rgba(10,18,34,0.85)', w, h);
+
+    // 6. Floating Nameplate + Status Pill
+    const nm = cleanName(c.charName).slice(0, 9);
+    const lv = c.level ? ('Lv' + c.level + ' ') : '';
+    const line1 = (c.squadRole === 'leader' ? '👑' : '') + nm;
+    const line2 = dyn.short + (isMovingNow && dyn.key !== 'moving' ? ' · 🏃' : '');
+    const sc = topP.scale;
+    if (sc > 0.35) {
+      ctx.font = (isSel || isHov ? 'bold 11.5px' : '700 10.5px') + ' "Microsoft JhengHei",system-ui';
+      ctx.textAlign = 'center';
+      const w1 = ctx.measureText(line1).width;
+      ctx.font = '600 9.5px "Microsoft JhengHei",system-ui';
+      const w2 = ctx.measureText(line2).width;
+      const boxW = Math.max(w1, w2) + 14;
+      const boxH = 27;
+      const bx = topP.sx - boxW * 0.5;
+      const by = topP.sy - boxH - 8;
+
+      ctx.fillStyle = isSel ? 'rgba(12, 48, 56, 0.94)' : 'rgba(6, 12, 24, 0.84)';
+      ctx.strokeStyle = isSel ? '#5ef2e3' : meta.color;
+      ctx.lineWidth = isSel || isHov ? 1.6 : 0.9;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, boxW, boxH, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = (isSel || isHov ? 'bold 11px' : '700 10.5px') + ' "Microsoft JhengHei",system-ui';
+      ctx.fillStyle = isSel ? '#99f6e4' : '#f1f5f9';
+      ctx.fillText(line1, topP.sx, by + 12);
+
+      ctx.font = '600 9.5px "Microsoft JhengHei",system-ui';
+      ctx.fillStyle = meta.color;
+      ctx.fillText(line2, topP.sx, by + 23);
+
+      // Tiny HP/MP readout under pedestal when zoomed in
+      if (sc > 0.72) {
+        const bp = project(wx, wy + podR * 0.85, 2, w, h);
+        ctx.font = '700 9.5px ui-monospace,Consolas,monospace';
+        ctx.fillStyle = 'rgba(203,213,225,0.85)';
+        ctx.fillText(lv + 'H' + Math.round(sHp) + '% M' + Math.round(sMp) + '%', bp.sx, bp.sy + 4);
+      }
+    }
+
+    projectedNodes.push({ id, c, sx: topP.sx, sy: topP.sy, r: Math.max(16, 18 * sc) });
+  }
+
+  // ===== MODE 2: 3D Map Islands with Live Motion Trails & Spot Tethers =====
+  function drawMapsMode(ctx, chars, maxMetric, tSec, nowMs, w, h) {
+    const groups = new Map();
+    for (const c of chars) {
+      const k = c.mapId != null ? String(c.mapId) : 'login';
+      const label = c.mapName || (c.mapId != null ? ('地圖 ' + c.mapId) : '🔑 登入／離線');
+      let g = groups.get(k);
+      if (!g) { g = { key: k, label, mapId: c.mapId, chars: [] }; groups.set(k, g); }
+      g.chars.push(c);
+    }
+    const list = [...groups.values()].sort((a, b) => b.chars.length - a.chars.length);
+    const nG = list.length;
+    const allPlaced = [];
+
+    list.forEach((g, gi) => {
+      let cx0 = 0, cy0 = 0, rad = 165;
+      if (nG > 1) {
+        const ang = (gi / nG) * Math.PI * 2 - Math.PI / 2;
+        const ringR = nG <= 3 ? 165 : (nG <= 6 ? 215 : 250);
+        cx0 = Math.cos(ang) * ringR;
+        cy0 = Math.sin(ang) * ringR;
+        rad = nG <= 3 ? 105 : 82;
+      }
+      const hasDanger = g.chars.some(x => { const k = classifyDynamic(x).key; return k === 'pk' || k === 'dead' || k === 'alert'; });
+      draw3DHexPod(ctx, cx0, cy0, rad, 5, hasDanger ? 'rgba(72,20,34,0.34)' : 'rgba(14,44,72,0.32)', 'rgba(8,18,34,0.7)', hasDanger ? 'rgba(251,113,133,0.65)' : 'rgba(45,212,191,0.5)', w, h);
+
+      const lblP = project(cx0, cy0 + rad + 16, 6, w, h);
+      ctx.font = 'bold 12px "Microsoft JhengHei",system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#93c5fd';
+      ctx.fillText(g.label + ' (' + g.chars.length + ')', lblP.sx, lblP.sy);
+
+      // Compute map bounding box including assigned spot anchors
+      const pts = [];
+      for (const c of g.chars) {
+        if (c.x != null && c.y != null) pts.push([c.x, c.y]);
+        if (c.charSpot?.assigned && c.charSpot.sameMap && c.charSpot.x != null && c.charSpot.y != null) pts.push([c.charSpot.x, c.charSpot.y]);
+      }
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const [px, py] of pts) {
+        if (px < minX) minX = px; if (px > maxX) maxX = px;
+        if (py < minY) minY = py; if (py > maxY) maxY = py;
+      }
+      const span = Math.max(24, maxX - minX, maxY - minY);
+      const midX = pts.length ? (minX + maxX) / 2 : 0;
+      const midY = pts.length ? (minY + maxY) / 2 : 0;
+      const mapToLocal = (mx, my) => ({
+        x: cx0 + clamp(((mx - midX) / span) * (rad * 1.15), -rad * 0.72, rad * 0.72),
+        y: cy0 + clamp(((my - midY) / span) * (rad * 1.15), -rad * 0.72, rad * 0.72)
+      });
+
+      g.chars.forEach((c, idx) => {
+        const id = c.tabId || c.charKey || c.charName;
+        let wx, wy;
+        if (c.x != null && c.y != null && pts.length >= 2 && (maxX - minX > 0 || maxY - minY > 0)) {
+          const p = mapToLocal(c.x, c.y);
+          wx = p.x; wy = p.y;
+        } else {
+          const a = (idx / Math.max(1, g.chars.length)) * Math.PI * 2;
+          const rr = g.chars.length === 1 ? 0 : rad * (0.45 + (idx % 2) * 0.18);
+          wx = cx0 + Math.cos(a) * rr;
+          wy = cy0 + Math.sin(a) * rr;
+        }
+
+        // Draw live movement trail ribbon on this island!
+        const st = charDyn.get(id);
+        if (st && st.trail.length >= 2 && pts.length >= 2) {
+          ctx.save();
+          ctx.beginPath();
+          let started = false;
+          for (const tp of st.trail) {
+            if (tp.mapId !== c.mapId) continue;
+            const lp = mapToLocal(tp.x, tp.y);
+            const pr = project(lp.x, lp.y, 9, w, h);
+            if (!started) { ctx.moveTo(pr.sx, pr.sy); started = true; } else ctx.lineTo(pr.sx, pr.sy);
+          }
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Draw assigned Spot Anchor Pin + Tether Line if same map!
+        if (c.charSpot?.assigned && c.charSpot.sameMap && c.charSpot.x != null && c.charSpot.y != null) {
+          const sp = mapToLocal(c.charSpot.x, c.charSpot.y);
+          const a0 = project(sp.x, sp.y, 6, w, h);
+          const a1 = project(sp.x, sp.y, 26, w, h);
+          const c0 = project(wx, wy, 10, w, h);
+          const drifted = c.charSpot.stage === 'drifted' || num(c.charSpot.dist) > num(c.charSpot.driftRadius, 28);
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.lineDashOffset = -tSec * 20;
+          ctx.strokeStyle = drifted ? 'rgba(245,158,11,0.85)' : 'rgba(45,212,191,0.45)';
+          ctx.lineWidth = drifted ? 1.8 : 1.1;
+          ctx.beginPath(); ctx.moveTo(c0.sx, c0.sy); ctx.lineTo(a0.sx, a0.sy); ctx.stroke();
+          ctx.restore();
+          ctx.strokeStyle = drifted ? '#f59e0b' : '#2dd4bf';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.moveTo(a0.sx, a0.sy); ctx.lineTo(a1.sx, a1.sy); ctx.stroke();
+          ctx.fillStyle = drifted ? '#fbbf24' : '#5ef2e3';
+          ctx.beginPath(); ctx.arc(a1.sx, a1.sy, 3.2, 0, Math.PI * 2); ctx.fill();
+        }
+
+        allPlaced.push({ c, wx, wy, depth: project(wx, wy, 0, w, h).depth });
+      });
+    });
+
+    // Squad / Follow energy links
+    const leaders = new Map();
+    for (const p of allPlaced) {
+      if (p.c.squadRole === 'leader') leaders.set((p.c.server || 's2') + ':' + (p.c.squadChannel || 1), p);
+    }
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.lineDashOffset = -tSec * 28;
+    for (const p of allPlaced) {
+      let tgt = null;
+      if (p.c.followCharStage && p.c.followCharTarget) {
+        tgt = allPlaced.find(x => cleanName(x.c.charName) === cleanName(p.c.followCharTarget));
+      } else if (p.c.squadRole === 'member' && p.c.squadActive) {
+        tgt = leaders.get((p.c.server || 's2') + ':' + (p.c.squadChannel || 1));
+      }
+      if (tgt && tgt !== p) {
+        const a = project(p.wx, p.wy, 28, w, h);
+        const b = project(tgt.wx, tgt.wy, 28, w, h);
+        ctx.strokeStyle = p.c.followCharStage ? 'rgba(192,132,252,0.68)' : 'rgba(45,212,191,0.42)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    allPlaced.sort((a, b) => b.depth - a.depth);
+    for (const p of allPlaced) drawCharacterPod(ctx, p.c, p.wx, p.wy, 20, maxMetric, tSec, nowMs, w, h);
+  }
+
+  // ===== MODE 3: 3D Multi-Host Server Galaxy =====
+  function drawHostsMode(ctx, chars, maxMetric, tSec, nowMs, w, h) {
+    const groups = new Map();
+    for (const c of chars) {
+      const hLbl = c.remoteNodeLabel || '本機';
+      let g = groups.get(hLbl);
+      if (!g) { g = { label: hLbl, chars: [] }; groups.set(hLbl, g); }
+      g.chars.push(c);
+    }
+    const list = [...groups.values()].sort((a, b) => (a.label === '本機' ? -1 : b.label === '本機' ? 1 : b.chars.length - a.chars.length));
+    const nH = list.length;
+    const allPlaced = [];
+
+    list.forEach((g, hi) => {
+      let cx0 = 0, cy0 = 0, orbR = 130;
+      if (nH > 1) {
+        const ang = (hi / nH) * Math.PI * 2 - Math.PI / 2;
+        const ringR = nH <= 3 ? 175 : 225;
+        cx0 = Math.cos(ang) * ringR;
+        cy0 = Math.sin(ang) * ringR;
+        orbR = nH <= 3 ? 105 : 85;
+      }
+      // Draw 3D Host Server Tower at center
+      const nodeInfo = serverNodes.find(n => n.label === g.label);
+      const towerCol = nodeInfo && !nodeInfo.connected ? '#fb7185' : '#38bdf8';
+      draw3DHexPod(ctx, cx0, cy0, orbR, 4, 'rgba(12, 34, 62, 0.25)', 'rgba(6, 14, 28, 0.6)', 'rgba(56, 189, 248, 0.35)', w, h);
+      draw3DBox(ctx, cx0, cy0, 4, 48, 13, 13, towerCol, 'rgba(14,116,144,0.85)', 'rgba(12,74,110,0.9)', 'rgba(186,230,253,0.45)', w, h);
+      draw3DRing(ctx, cx0, cy0, 26, 22 + Math.sin(tSec * 2.5 + hi) * 3, 'rgba(56,189,248,0.5)', 1.2, w, h);
+
+      const topL = project(cx0, cy0, 62, w, h);
+      ctx.font = 'bold 12px "Microsoft JhengHei",system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#bae6fd';
+      const rttTxt = nodeInfo && nodeInfo.rttMs > 0 ? (' · ' + nodeInfo.rttMs + 'ms') : '';
+      ctx.fillText('💻 ' + g.label + ' (' + g.chars.length + ')' + rttTxt, topL.sx, topL.sy);
+
+      g.chars.forEach((c, idx) => {
+        const a = (idx / Math.max(1, g.chars.length)) * Math.PI * 2 + tSec * 0.14;
+        const rr = orbR * (0.58 + (idx % 2) * 0.22);
+        const wx = cx0 + Math.cos(a) * rr;
+        const wy = cy0 + Math.sin(a) * rr;
+        const p0 = project(cx0, cy0, 26, w, h);
+        const p1 = project(wx, wy, 14, w, h);
+        ctx.strokeStyle = 'rgba(56,189,248,0.22)';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(p0.sx, p0.sy); ctx.lineTo(p1.sx, p1.sy); ctx.stroke();
+        allPlaced.push({ c, wx, wy, depth: project(wx, wy, 0, w, h).depth });
+      });
+    });
+
+    allPlaced.sort((a, b) => b.depth - a.depth);
+    for (const p of allPlaced) drawCharacterPod(ctx, p.c, p.wx, p.wy, 19, maxMetric, tSec, nowMs, w, h);
+  }
+
+  // ===== MODE 4: 3D Multi-Series Performance Bar Landscape =====
+  function drawBarsMode(ctx, chars, tSec, nowMs, w, h) {
+    const list = chars.slice().sort((a, b) => num(b.gold10m) - num(a.gold10m)).slice(0, 24);
+    const n = list.length;
+    if (!n) return;
+    const maxG = Math.max(1, ...list.map(c => num(c.gold10m)));
+    const maxE = Math.max(1, ...list.map(c => num(c.exp10m)));
+    const stepX = clamp(480 / Math.max(1, n), 22, 46);
+    const series = [
+      { key: 'hp',   lbl: '❤️ HP%',     y: -78, top: '#34d399', sA: 'rgba(16,185,129,0.82)', sB: 'rgba(6,95,70,0.88)',   val: c => effectiveHpPct(c) / 100 },
+      { key: 'mp',   lbl: '💧 MP%',     y: -26, top: '#38bdf8', sA: 'rgba(14,165,233,0.82)', sB: 'rgba(7,89,133,0.88)',  val: c => effectiveMpPct(c) / 100 },
+      { key: 'gold', lbl: '🪙 10分打幣', y:  26, top: '#fbbf24', sA: 'rgba(245,158,11,0.82)', sB: 'rgba(146,64,14,0.88)', val: c => clamp(num(c.gold10m) / maxG, 0, 1) },
+      { key: 'exp',  lbl: '📘 10分經驗', y:  78, top: '#a78bfa', sA: 'rgba(139,92,246,0.82)', sB: 'rgba(76,29,149,0.88)', val: c => clamp(num(c.exp10m) / maxE, 0, 1) }
+    ];
+
+    // Row labels on left edge
+    const leftX = -((n - 1) * 0.5) * stepX - 42;
+    ctx.font = 'bold 11px "Microsoft JhengHei",system-ui';
+    ctx.textAlign = 'right';
+    for (const s of series) {
+      const lp = project(leftX, s.y, 4, w, h);
+      ctx.fillStyle = s.top;
+      ctx.fillText(s.lbl, lp.sx, lp.sy);
+    }
+
+    const bars = [];
+    list.forEach((c, ci) => {
+      const wx = (ci - (n - 1) * 0.5) * stepX;
+      const id = c.tabId || c.charKey || c.charName;
+      const st = charDyn.get(id);
+      if (st) st.worldPos = { x: wx, y: 26, z: 60 };
+      for (const s of series) {
+        const hBar = 4 + s.val(c) * 96;
+        bars.push({ c, id, wx, wy: s.y, hBar, s, depth: project(wx, s.y, 0, w, h).depth });
+      }
+      // Character name label at front
+      const fp = project(wx, 114, 2, w, h);
+      const dyn = classifyDynamic(c);
+      const isSel = selectedTabId === id;
+      ctx.font = (isSel ? 'bold 11px' : '600 10px') + ' "Microsoft JhengHei",system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isSel ? '#5ef2e3' : STATE_META[dyn.key].color;
+      ctx.fillText(cleanName(c.charName).slice(0, 6), fp.sx, fp.sy);
+      projectedNodes.push({ id, c, sx: fp.sx, sy: fp.sy - 20, r: 22 });
+    });
+
+    bars.sort((a, b) => b.depth - a.depth);
+    const bw = Math.min(11, stepX * 0.34);
+    for (const b of bars) {
+      const isSel = selectedTabId === b.id;
+      const edge = isSel ? '#ffffff' : 'rgba(255,255,255,0.22)';
+      draw3DBox(ctx, b.wx, b.wy, 0, b.hBar, bw, 9, b.s.top, b.s.sA, b.s.sB, edge, w, h);
+    }
+  }
+
+  // ===== Inspector & Direct Remote Controls =====
+  function focusCharByTabId(tabId) {
+    selectedTabId = tabId;
+    const st = charDyn.get(tabId);
+    if (st && st.worldPos) {
+      cam.tPanX = st.worldPos.x;
+      cam.tPanY = st.worldPos.y;
+      cam.tZoom = Math.max(cam.tZoom, 1.28);
+    }
+    renderInspector();
+  }
+
+  function renderInspector() {
+    const el = $('inspector');
+    const c = liveChars.find(x => (x.tabId || x.charKey || x.charName) === selectedTabId);
+    if (!c) { el.classList.remove('open'); return; }
+    el.classList.add('open');
+    const dyn = classifyDynamic(c);
+    const meta = STATE_META[dyn.key];
+    const hp = effectiveHpPct(c);
+    const mp = effectiveMpPct(c);
+    const st = charDyn.get(selectedTabId);
+
+    $('ins-name').textContent = cleanName(c.charName) + (c.level ? ('  Lv.' + c.level) : '');
+    $('ins-sub').textContent = String(c.server || 's2').toUpperCase() + ' · ' + (c.className || '未知職業') + ' · 💻 ' + (c.remoteNodeLabel || '本機');
+    const bdg = $('ins-badge');
+    bdg.textContent = dyn.short + ' — ' + dyn.detail;
+    bdg.style.background = meta.glow.replace(/[\d.]+\)$/, '0.22)');
+    bdg.style.border = '1px solid ' + meta.color;
+    bdg.style.color = '#fff';
+
+    $('ins-hp-txt').textContent = (c.hp != null && c.maxHp ? (c.hp + ' / ' + c.maxHp + ' (' + hp + '%)') : (hp + '%'));
+    $('ins-hp-bar').style.width = hp + '%';
+    $('ins-hp-bar').style.background = hp < 35 ? 'linear-gradient(90deg,#be123c,#fb7185)' : (hp < 65 ? 'linear-gradient(90deg,#b45309,#f59e0b)' : 'linear-gradient(90deg,#15803d,#34d399)');
+    $('ins-mp-txt').textContent = (c.mp != null && c.maxMp ? (c.mp + ' / ' + c.maxMp + ' (' + mp + '%)') : (mp + '%'));
+    $('ins-mp-bar').style.width = mp + '%';
+
+    const spotTxt = c.charSpot?.assigned ? ((c.charSpot.spotName || c.charSpot.spotLabel || '已設點') + (c.charSpot.dist != null ? (' (' + Math.round(c.charSpot.dist) + '格)') : '')) : '未設定';
+    const cells = [
+      ['📍 目前位置', (c.mapName || '—') + (c.x != null ? (' (' + c.x + ',' + c.y + ')') : '')],
+      ['🎯 專屬練功點', spotTxt],
+      ['🪙 10分打幣 / 盈虧', fmtN(c.gold10m, true) + ' / ' + fmtN(c.goldNet10m, true)],
+      ['📘 10分經驗 / 擊殺', fmtN(c.exp10m, true) + ' / ' + num(c.kills10m) + '隻'],
+      ['💰 持有金幣', fmtN(c.gold)],
+      ['⚖ 負重 / 背包', Math.round(num(c.weightPct)) + '% / ' + Math.round(num(c.bagPct)) + '%'],
+      ['👾 周圍怪 / 玩家', num(c.nearbyMob) + ' 怪 / ' + num(c.nearbyPc) + ' 人'],
+      ['🛡 防禦 / 魔防', 'AC ' + num(c.ac) + ' / MR ' + num(c.mr)]
+    ];
+    $('ins-grid').innerHTML = cells.map(([k, v]) => '<div class="ins-cell"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div></div>').join('');
+
+    const evs = st?.events || [];
+    $('ins-log').innerHTML = evs.length
+      ? evs.slice(0, 12).map(e => '<div class="ins-log-item"><span class="ins-log-t">' + fmtTime(e.ts) + '</span><span>' + esc(e.text) + '</span></div>').join('')
+      : '<div style="color:#64748b">尚無狀態變動紀錄</div>';
+  }
+
+  async function fireControl(act) {
+    const c = liveChars.find(x => (x.tabId || x.charKey || x.charName) === selectedTabId);
+    if (!c) return;
+    if (demoMode) {
+      if (act === 'game-auto-on') { c.gameAutoOn = true; c.edisonAutoOn = false; c.dead = false; c.pkEnabled = false; }
+      else if (act === 'edison-auto-on') { c.edisonAutoOn = true; c.gameAutoOn = false; c.dead = false; c.pkEnabled = false; }
+      else if (act === 'auto-off') { c.gameAutoOn = false; c.edisonAutoOn = false; c.pkEnabled = false; }
+      else if (act === 'town-recall') { c.gameAutoOn = false; c.tripStage = 'recall'; }
+      else if (act === 'revive') { c.dead = false; c.hpPct = 85; c.hp = Math.round((c.maxHp || 1000) * 0.85); }
+      else if (act === 'spot-go') { c.tripStage = ''; if (c.charSpot) { c.charSpot.stage = 'traveling'; c.charSpot.dist = 18; } }
+      ingestCharacters(liveChars);
+      showToast('🎭 模擬指令已執行：' + cleanName(c.charName));
+      return;
+    }
+    try {
+      let url = '/api/monitor/control', body;
+      const targets = [c.tabId];
+      if (act === 'game-auto-on') body = { action: 'game-auto', targets, payload: { enabled: true } };
+      else if (act === 'edison-auto-on') body = { action: 'edison-auto', targets, payload: { enabled: true } };
+      else if (act === 'auto-off') {
+        await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN }, body: JSON.stringify({ action: 'game-auto', targets, payload: { enabled: false } }) });
+        body = { action: 'edison-auto', targets, payload: { enabled: false } };
+      } else if (act === 'town-recall') body = { action: 'town-recall', targets, payload: {} };
+      else if (act === 'revive') body = { action: 'revive-char', targets, payload: {} };
+      else if (act === 'spot-go') {
+        url = '/api/monitor/char-spots/dispatch';
+        body = { charKeys: [c.charKey], reason: '3d-inspector' };
+      }
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
+        body: JSON.stringify(body)
+      });
+      const j = await r.json().catch(() => ({}));
+      if (j.ok === false) showToast('⚠ 指令失敗：' + (j.msg || j.error || r.status), true);
+      else showToast('✓ 已派送指令給 ' + cleanName(c.charName));
+    } catch (e) {
+      showToast('⚠ 連線失敗：' + (e.message || e), true);
+    }
+  }
+
+  // ===== Pointer & Keyboard Interactions =====
+  function hitTest(mx, my) {
+    for (let i = projectedNodes.length - 1; i >= 0; i--) {
+      const n = projectedNodes[i];
+      const dx = mx - n.sx, dy = my - n.sy;
+      if (dx * dx + dy * dy <= n.r * n.r) return n;
+    }
+    return null;
+  }
+
+  function updateTip(hit, mx, my) {
+    const tip = $('tip');
+    if (!hit) { tip.classList.remove('show'); return; }
+    const c = hit.c;
+    const dyn = classifyDynamic(c);
+    tip.innerHTML =
+      '<div class="tip-hd"><span>' + esc(cleanName(c.charName)) + (c.level ? (' Lv.' + c.level) : '') + '</span><span>' + esc(String(c.server || 's2').toUpperCase()) + '</span></div>' +
+      '<div class="tip-r"><span>動態狀態</span><b style="color:' + STATE_META[dyn.key].color + '">' + esc(dyn.short) + '</b></div>' +
+      '<div class="tip-r"><span>HP / MP</span><b>' + effectiveHpPct(c) + '% / ' + effectiveMpPct(c) + '%</b></div>' +
+      '<div class="tip-r"><span>地圖座標</span><span>' + esc((c.mapName || '—') + (c.x != null ? (' (' + c.x + ',' + c.y + ')') : '')) + '</span></div>' +
+      '<div class="tip-r"><span>10分打幣 / 經驗</span><b>' + fmtN(c.gold10m, true) + ' / ' + fmtN(c.exp10m, true) + '</b></div>' +
+      '<div class="tip-r"><span>主機節點</span><span>' + esc(c.remoteNodeLabel || '本機') + '</span></div>' +
+      '<div class="tip-f">點擊鎖定視角並開啟即時操控面板</div>';
+    tip.style.left = Math.min(window.innerWidth - 265, mx + 16) + 'px';
+    tip.style.top = Math.min(window.innerHeight - 160, Math.max(66, my - 18)) + 'px';
+    tip.classList.add('show');
+  }
+
+  const cv = $('c3d');
+  cv.addEventListener('contextmenu', e => e.preventDefault());
+  cv.addEventListener('pointerdown', (e) => {
+    cam.dragging = true;
+    cam.dragMoved = false;
+    cam.dragMode = (e.button === 2 || e.shiftKey) ? 'pan' : 'orbit';
+    cam.startX = cam.lastX = e.clientX;
+    cam.startY = cam.lastY = e.clientY;
+    cv.classList.add(cam.dragMode === 'pan' ? 'panning' : 'grabbing');
+    try { cv.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (cam.dragging) {
+      const dx = e.clientX - cam.lastX, dy = e.clientY - cam.lastY;
+      if (Math.hypot(e.clientX - cam.startX, e.clientY - cam.startY) > 4) cam.dragMoved = true;
+      if (cam.dragMode === 'pan') {
+        const sc = 1 / Math.max(0.4, cam.zoom);
+        const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+        cam.tPanX -= (dx * cy + dy * sy) * sc * 0.9;
+        cam.tPanY -= (-dx * sy + dy * cy) * sc * 0.9;
+      } else {
+        cam.tYaw += dx * 0.0075;
+        cam.tPitch = clamp(cam.tPitch + dy * 0.0065, 0.14, 1.48);
+      }
+      cam.lastX = e.clientX; cam.lastY = e.clientY;
+      updateTip(null, 0, 0);
+      return;
+    }
+    const hit = hitTest(e.clientX, e.clientY);
+    hoveredNode = hit;
+    cv.classList.toggle('pointing', !!hit);
+    updateTip(hit, e.clientX, e.clientY);
+  });
+  cv.addEventListener('pointerup', (e) => {
+    if (!cam.dragging) return;
+    cam.dragging = false;
+    cv.classList.remove('grabbing', 'panning');
+    if (!cam.dragMoved && e.button === 0) {
+      const hit = hitTest(e.clientX, e.clientY);
+      if (hit) focusCharByTabId(hit.id);
+    }
+  });
+  cv.addEventListener('pointerleave', () => { hoveredNode = null; updateTip(null, 0, 0); });
+  cv.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    cam.tZoom = clamp(cam.tZoom * (e.deltaY > 0 ? 0.9 : 1.11), 0.38, 2.9);
+  }, { passive: false });
+
+  // Bind UI controls
+  function setMode(m) {
+    ui.mode = m;
+    document.querySelectorAll('#mode-seg button').forEach(b => b.classList.toggle('active', b.dataset.mode === m));
+    if (m === 'bars') { cam.tYaw = 0.55; cam.tPitch = 0.58; cam.tPanX = 0; cam.tPanY = 0; }
+  }
+  document.querySelectorAll('#mode-seg button').forEach(b => { b.onclick = () => setMode(b.dataset.mode); });
+  document.querySelectorAll('#flt-list .flt-row').forEach(b => {
+    b.onclick = () => {
+      ui.flt = b.dataset.flt;
+      document.querySelectorAll('#flt-list .flt-row').forEach(x => x.classList.toggle('active', x.dataset.flt === ui.flt));
+    };
+  });
+  $('metric-sel').onchange = (e) => { ui.metric = e.target.value; };
+  $('host-sel').onchange = (e) => { ui.host = e.target.value; };
+  $('search-inp').oninput = (e) => { ui.search = e.target.value || ''; };
+  $('ins-close').onclick = () => { selectedTabId = ''; $('inspector').classList.remove('open'); };
+  document.querySelectorAll('.ins-acts button[data-act]').forEach(b => { b.onclick = () => fireControl(b.dataset.act); });
+  $('btn-spin').onclick = () => { cam.autoSpin = !cam.autoSpin; $('btn-spin').classList.toggle('on', cam.autoSpin); };
+  $('btn-preset-iso').onclick = () => { cam.tYaw = 0.68; cam.tPitch = 0.62; cam.tZoom = 1.0; cam.tPanX = 0; cam.tPanY = 0; };
+  $('btn-preset-low').onclick = () => { cam.tYaw = 0.45; cam.tPitch = 0.28; cam.tZoom = 1.18; };
+  $('btn-preset-top').onclick = () => { cam.tYaw = 0; cam.tPitch = 1.44; cam.tZoom = 0.96; };
+  $('btn-reset').onclick = () => { cam.tYaw = 0.68; cam.tPitch = 0.62; cam.tZoom = 1.0; cam.tPanX = 0; cam.tPanY = 0; };
+  $('btn-back').onclick = () => { location.href = '/monitor'; };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+    if (e.key === '1') setMode('matrix');
+    else if (e.key === '2') setMode('maps');
+    else if (e.key === '3') setMode('hosts');
+    else if (e.key === '4') setMode('bars');
+    else if (e.key === 'r' || e.key === 'R') $('btn-reset').click();
+    else if (e.key === ' ') { e.preventDefault(); $('btn-spin').click(); }
+    else if (e.key === 'Escape') { selectedTabId = ''; $('inspector').classList.remove('open'); }
+  });
+
+  // ===== Live WebSocket + HTTP Fallback Connection =====
+  let ws = null, wsOk = false, reconnectTimer = 0, httpTimer = 0, pingTimer = 0, lastPingAt = 0;
+  let prevByTab = new Map();
+
+  function setConn(cls, txt) {
+    const p = $('conn-pill');
+    p.className = 'conn-pill ' + cls;
+    $('conn-txt').textContent = txt;
+  }
+
+  function applyLiveSnapshot(snap) {
+    if (!snap || !Array.isArray(snap.characters)) return false;
+    if (demoMode) return true;
+    const nextMap = new Map();
+    for (const c of snap.characters) {
+      if (!c || !c.tabId) return false;
+      const omit = num(c._omit);
+      if (omit && snap.delta) {
+        const prev = prevByTab.get(c.tabId);
+        if (!prev || prev.charKey !== c.charKey) return false;
+      }
+      nextMap.set(c.tabId, c);
+    }
+    prevByTab = nextMap;
+    if (Array.isArray(snap.serverStats?.remoteNodes)) serverNodes = snap.serverStats.remoteNodes;
+    ingestCharacters(snap.characters);
+    return true;
+  }
+
+  async function pullHttpSnapshot() {
+    if (demoMode) return;
+    try {
+      const r = await fetch('/api/monitor/snapshot?slim=1&tk=' + encodeURIComponent(TOKEN), { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      applyLiveSnapshot(d);
+      if (!wsOk) setConn('ok', '🔄 HTTP 同步 · ' + liveChars.length + ' 隻');
+    } catch (_) {
+      if (!wsOk && !demoMode) setConn('warn', '⚠ 等待本機服務');
+    }
+  }
+
+  function connectWs() {
+    if (demoMode || ws) return;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    try {
+      ws = new WebSocket(proto + '//' + location.host + '/api/monitor/ws?tk=' + encodeURIComponent(TOKEN) + '&delta=1');
+    } catch (_) { scheduleWsReconnect(); return; }
+    const sock = ws;
+    sock.onopen = () => {
+      if (ws !== sock) return;
+      pingTimer = setInterval(() => {
+        if (ws !== sock || sock.readyState !== 1) return;
+        lastPingAt = Date.now();
+        try { sock.send('{"type":"ping"}'); } catch (_) {}
+      }, 10000);
+    };
+    sock.onmessage = (ev) => {
+      if (ws !== sock || demoMode) return;
+      let d;
+      try { d = JSON.parse(ev.data); } catch (_) { return; }
+      if (d.type === 'pong' && lastPingAt > 0) {
+        const rtt = Math.max(0, Date.now() - lastPingAt);
+        lastPingAt = 0;
+        if (wsOk) setConn('ok', '⚡ 即時串流 · ' + rtt + 'ms');
+        return;
+      }
+      if (d.type === 'snapshot') {
+        if (!applyLiveSnapshot(d)) {
+          try { sock.send('{"type":"refresh"}'); } catch (_) {}
+        } else if (!wsOk) {
+          wsOk = true;
+          setConn('ok', '⚡ WS 即時 · ' + liveChars.length + ' 隻');
+        }
+      }
+    };
+    sock.onclose = sock.onerror = () => {
+      if (ws !== sock) return;
+      clearInterval(pingTimer); pingTimer = 0;
+      ws = null; wsOk = false;
+      if (!demoMode) {
+        setConn('warn', '🟠 重連中 · HTTP 備援');
+        pullHttpSnapshot();
+        scheduleWsReconnect();
+      }
+    };
+  }
+  function scheduleWsReconnect() {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connectWs, 2500);
+  }
+
+  // ===== Demo Simulation (Optional Preview when 0 live bots or toggled) =====
+  function startDemo() {
+    demoMode = true;
+    $('btn-demo').classList.add('on');
+    setConn('demo', '🎭 模擬艦隊運行中 (16隻)');
+    const maps = [
+      { id: 101, name: '傲慢之塔 1F', x: 32720, y: 32810 },
+      { id: 103, name: '傲慢之塔 3F', x: 32760, y: 32840 },
+      { id: 53,  name: '龍之谷地監 3F', x: 32800, y: 32770 },
+      { id: 4,   name: '奇岩村莊', x: 33428, y: 32815 }
+    ];
+    const hosts = ['本機', '副機-A', '副機-B'];
+    const classes = ['騎士', '妖精', '黑暗妖精', '法師', '王族'];
+    const names = ['暗影戰神','冰霜精靈','金幣獵人','龍谷收割','傲塔先鋒','幻影刺客','聖光補師','疾風射手','赤血狂戰','星塵法師','夜叉黑妖','白銀騎士','幽冥遊俠','雷霆王族','緋紅女巫','蒼穹守護'];
+    const sim = names.map((nm, i) => {
+      const mp = maps[i % maps.length];
+      const isPk = i === 2, isDead = i === 13, isDrift = i === 6, isMove = i === 4 || i === 9, isTk = i === 11, isIdle = i === 14;
+      return {
+        tabId: 'sim-' + i, charKey: 's3:' + nm, server: 's3', charName: nm,
+        className: classes[i % classes.length], level: 58 + (i % 14),
+        remoteNodeLabel: hosts[i % hosts.length],
+        online: true, inWorld: i !== 15, dead: isDead, reconnecting: i === 15, stale: false,
+        mapId: mp.id, mapName: mp.name, x: mp.x + (i % 5) * 9 - 18, y: mp.y + Math.floor(i / 5) * 8 - 12,
+        hp: isDead ? 0 : (isDrift ? 290 : 780 + (i % 4) * 90), maxHp: 1100,
+        hpPct: isDead ? 0 : (isDrift ? 28 : 74 + (i % 24)),
+        mp: 240 + (i % 5) * 45, maxMp: 520, mpPct: 48 + (i % 48),
+        weightPct: 38 + (i % 34), bagPct: 42 + (i % 45), ac: -62 - (i % 18), mr: 85 + (i % 25),
+        nearbyMob: isIdle ? 0 : 2 + (i % 6), nearbyPc: isPk ? 2 : (i % 3),
+        gold: 1800000 + i * 420000, goldLootSession: 45000 + i * 12000,
+        gold10m: isIdle || isDead ? 0 : 28000 + (i % 7) * 9500,
+        goldNet10m: isIdle || isDead ? -2000 : 19000 + (i % 7) * 8200,
+        exp10m: isIdle || isDead ? 0 : 480000 + (i % 6) * 145000,
+        killsSession: 120 + i * 23, kills10m: isIdle || isDead ? 0 : 18 + (i % 22),
+        gameAutoOn: !isPk && !isDead && !isMove && !isTk && !isIdle && i !== 15 && i % 2 === 0,
+        edisonAutoOn: !isPk && !isDead && !isMove && !isTk && !isIdle && i !== 15 && i % 2 === 1,
+        pkEnabled: isPk, pkTargetName: isPk ? '敵盟法師' : '',
+        manualTakeover: isTk, manualTakeoverReason: isTk ? '交易視窗開啟' : '',
+        groupHuntStage: isMove ? 'walking' : '', groupHuntTarget: isMove ? '傲慢之塔 3F' : '',
+        squadRole: i === 0 ? 'leader' : (i < 5 ? 'member' : 'off'), squadActive: i < 5, squadChannel: 1,
+        charSpot: {
+          assigned: i < 12, enabled: true, runState: 'running',
+          stage: isDrift ? 'drifted' : (isMove ? 'traveling' : 'hunting'),
+          spotName: mp.name + ' 中心點', sameMap: true,
+          x: mp.x, y: mp.y, dist: isDrift ? 36 : (isMove ? 19 : 5), driftRadius: 28,
+          diagnosis: isDrift ? '偏離專屬點 36 格，自動導航返場中' : ''
+        }
+      };
+    });
+    serverNodes = [{ label: '副機-A', connected: true, rttMs: 14 }, { label: '副機-B', connected: true, rttMs: 22 }];
+    ingestCharacters(sim);
+    clearInterval(demoTimer);
+    demoTimer = setInterval(() => {
+      if (!demoMode) return;
+      for (const c of sim) {
+        if (c.dead || !c.inWorld) continue;
+        if (c.gameAutoOn || c.edisonAutoOn || c.pkEnabled || c.groupHuntStage) {
+          c.x += Math.round((Math.random() - 0.5) * 4);
+          c.y += Math.round((Math.random() - 0.5) * 4);
+          if (Math.random() < 0.45) {
+            c.killsSession += 1;
+            c.kills10m = clamp(c.kills10m + (Math.random() < 0.5 ? 1 : 0), 8, 60);
+            const g = Math.round(1800 + Math.random() * 4800);
+            c.goldLootSession += g; c.gold += g;
+            c.gold10m = Math.max(8000, c.gold10m + Math.round((Math.random() - 0.45) * 3500));
+            c.goldNet10m = Math.round(c.gold10m * 0.78);
+            c.exp10m = Math.max(120000, c.exp10m + Math.round((Math.random() - 0.45) * 45000));
+          }
+          c.hpPct = clamp(c.hpPct + Math.round((Math.random() - 0.48) * 14), 22, 100);
+          c.mpPct = clamp(c.mpPct + Math.round((Math.random() - 0.5) * 10), 18, 100);
+          c.hp = Math.round(c.maxHp * c.hpPct / 100);
+          c.mp = Math.round(c.maxMp * c.mpPct / 100);
+        }
+      }
+      ingestCharacters(sim);
+    }, 1300);
+  }
+
+  function stopDemo() {
+    demoMode = false;
+    clearInterval(demoTimer); demoTimer = 0;
+    $('btn-demo').classList.remove('on');
+    liveChars = [];
+    charDyn.clear();
+    updateSidebarUi();
+    setConn('warn', '重連實機中…');
+    connectWs();
+    pullHttpSnapshot();
+  }
+
+  $('btn-demo').onclick = () => { if (demoMode) stopDemo(); else startDemo(); };
+  $('btn-empty-demo').onclick = () => startDemo();
+
+  // Boot
+  connectWs();
+  pullHttpSnapshot();
+  httpTimer = setInterval(() => { if (!wsOk && !demoMode) pullHttpSnapshot(); }, 3500);
+  requestAnimationFrame(renderFrame);
+})();
+</script>
+</body>
+</html>

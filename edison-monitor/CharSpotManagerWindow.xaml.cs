@@ -29,10 +29,26 @@ public sealed class CharSpotMgrRow : INotifyPropertyChanged
     public CharacterTelemetry Telemetry { get; set; } = new();
     public string CharKey { get; init; } = "";
     public string CharHost { get; init; } = "";
+    public string ClassName { get; init; } = "未知";
+    public string SpotBucketName { get; init; } = "";
     public string HostTag { get; init; } = "本機";
     public string GroupTag { get; init; } = "";
     public bool IsAssigned { get; init; }
-    public bool IsIssue => Telemetry.CharSpot?.Stage is "blocked" or "dead" or "drifted" or "recovering" or "paused" or "waiting-gold" or "waiting-hp";
+    public bool IsIssue => Telemetry.CharSpot?.Stage is "blocked" or "dead" or "drifted" or "recovering" or "paused" or "waiting-gold" or "waiting-hp" or "resting";
+    public long GoldPerHourSort => _disconnected ? -1 : Telemetry.GoldPerHour;
+    public string LivePerfText
+    {
+        get
+        {
+            if (_disconnected) return "—";
+            var g = Telemetry.GoldPerHour;
+            var gTxt = g >= 1000 ? $"{g / 1000.0:0.#}k/h" : $"{g}/h";
+            var kph = Telemetry.Kills10m * 6;
+            var pvp = Telemetry.CharSpot?.PvpHits1h ?? 0;
+            var pvpTag = pvp > 0 ? $" · ⚔{pvp}" : "";
+            return $"💰{gTxt} · {kph}殺{pvpTag}";
+        }
+    }
     public string CurrentLoc => (string.IsNullOrWhiteSpace(Telemetry.MapName) ? $"圖{Telemetry.MapId?.ToString() ?? "?"}" : Telemetry.MapName)
         + (Telemetry.X.HasValue && Telemetry.Y.HasValue ? $" ({Telemetry.X},{Telemetry.Y})" : "");
     public string PrimarySummary { get; init; } = "";
@@ -50,10 +66,10 @@ public sealed class CharSpotMgrRow : INotifyPropertyChanged
     };
     public void UpdateTelemetry(CharacterTelemetry? telemetry)
     {
-        var old = (CurrentLoc, StatusLabel, ProgressText, StateColor);
+        var old = (CurrentLoc, StatusLabel, ProgressText, StateColor, LivePerfText);
         _disconnected = telemetry == null;
         if (telemetry != null) Telemetry = telemetry;
-        if (old != (CurrentLoc, StatusLabel, ProgressText, StateColor))
+        if (old != (CurrentLoc, StatusLabel, ProgressText, StateColor, LivePerfText))
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
     }
     public string MetaTag { get; init; } = "";
@@ -78,9 +94,13 @@ public partial class CharSpotManagerWindow : Window
     private readonly Func<Dictionary<string, object?>, Task<MonitorCharSpotsState?>> _onPlanAsync;
     private readonly Func<string, Task<MonitorCharSpotsState?>> _onImportJsonAsync;
     private readonly Func<CharacterTelemetry, Task<MonitorCharSpotsState?>> _onEditCharAsync;
+    private readonly Func<string, JsonElement?, string?, (bool Accepted, bool Cleared, JsonElement? Patch)>? _onEditSpotAuto;
+    private readonly Action<Window, string[]?, string>? _onOpenSpotLibrary;
     private readonly HashSet<string> _mainInitialKeys;
     private readonly List<string> _nativePresets;
     private List<CharSpotMgrRow> _allRows = new();
+    private readonly List<SpotCatalogChoice> _distQueue = new();
+    private string _activeSpotBucketFilter = "";
     private string _lastAnchorKey = "";
     private bool _hydratingFilters;
 
@@ -95,7 +115,9 @@ public partial class CharSpotManagerWindow : Window
         Func<string, Task<MonitorCharSpotsState?>> onImportJsonAsync,
         Func<CharacterTelemetry, Task<MonitorCharSpotsState?>> onEditCharAsync,
         IEnumerable<string>? initialCheckedKeys = null,
-        List<string>? nativePresets = null)
+        List<string>? nativePresets = null,
+        Func<string, JsonElement?, string?, (bool Accepted, bool Cleared, JsonElement? Patch)>? onEditSpotAuto = null,
+        Action<Window, string[]?, string>? onOpenSpotLibrary = null)
     {
         InitializeComponent();
         _state = state;
@@ -107,6 +129,8 @@ public partial class CharSpotManagerWindow : Window
         _onPlanAsync = onPlanAsync;
         _onImportJsonAsync = onImportJsonAsync;
         _onEditCharAsync = onEditCharAsync;
+        _onEditSpotAuto = onEditSpotAuto;
+        _onOpenSpotLibrary = onOpenSpotLibrary;
         _mainInitialKeys = initialCheckedKeys != null
             ? new HashSet<string>(initialCheckedKeys.Where(k => !string.IsNullOrWhiteSpace(k)), StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -114,6 +138,7 @@ public partial class CharSpotManagerWindow : Window
 
         PopulateBatchSpotCombo("");
         PopulateBatchPresets();
+        RenderDistQueue();
         ImportMainSelBtn.Visibility = _mainInitialKeys.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ImportMainSelBtn.Content = $"📌 帶入主頁勾選 ({_mainInitialKeys.Count})";
 
@@ -144,6 +169,7 @@ public partial class CharSpotManagerWindow : Window
         var items = new List<ComboBoxItem>
         {
             new() { Content = "預設:不變", Tag = "__unchanged__" },
+            new() { Content = "⚙ 按照內建AUTO設置", Tag = "__active__" },
             new() { Content = "（清除預設）", Tag = "" }
         };
         foreach (var n in _nativePresets.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct())
@@ -168,7 +194,10 @@ public partial class CharSpotManagerWindow : Window
     private void UpdateSummary(MonitorCharSpotsState st)
     {
         var sum = st.Summary ?? new CharSpotSummary();
-        SummaryText.Text = $"已設 {sum.AssignedCount}/{sum.TotalOnline} · 掛機 {sum.HuntingCount} · 移動 {sum.MovingCount} · 修復 {sum.RecoveringCount} · 受阻 {sum.BlockedCount} · 暫停 {sum.PausedCount} · 停止 {sum.StoppedCount}";
+        var gTxt = sum.TotalGoldPerHour >= 1000 ? $"{sum.TotalGoldPerHour / 1000.0:0.#}k/h" : $"{sum.TotalGoldPerHour}/h";
+        var dzCnt = st.DangerZones?.Count ?? 0;
+        var dzTag = dzCnt > 0 ? $" · 🚨避險區 {dzCnt}" : "";
+        SummaryText.Text = $"已設 {sum.AssignedCount}/{sum.TotalOnline} · 掛機 {sum.HuntingCount} · 移動 {sum.MovingCount} · 備點 {sum.FallbackCount} · 受阻 {sum.BlockedCount} · 💰總時薪 {gTxt}{dzTag}";
     }
 
     public void HydrateState(MonitorCharSpotsState st, bool hydrateCfg, bool useMainInitialSelection = false)
@@ -182,6 +211,12 @@ public partial class CharSpotManagerWindow : Window
             CfgAutoBootChk.IsChecked = cfg.AutoStartOnBoot;
             CfgBootDelayBox.Text = cfg.BootDelaySec.ToString();
             CfgTownDelayBox.Text = cfg.TownReturnDelaySec.ToString();
+            var dMode = string.IsNullOrWhiteSpace(cfg.DefaultDriftMode) ? "leash" : cfg.DefaultDriftMode;
+            if (CfgDriftModeCombo != null)
+            {
+                foreach (var it in CfgDriftModeCombo.Items)
+                    if (it is ComboBoxItem cbi && string.Equals(cbi.Tag?.ToString(), dMode, StringComparison.Ordinal)) { CfgDriftModeCombo.SelectedItem = cbi; break; }
+            }
             CfgDriftBox.Text = cfg.DefaultDriftRadius.ToString();
             CfgMaxRetBox.Text = cfg.DefaultMaxReturns.ToString();
             CfgWinBox.Text = cfg.ReturnWindowMin.ToString();
@@ -238,18 +273,34 @@ public partial class CharSpotManagerWindow : Window
             st.Spots?.TryGetValue(ck, out prof);
             var assigned = (cs != null && cs.Assigned) || (prof?.Primary != null);
             var gTag = (cs?.GroupTag ?? prof?.GroupTag ?? "").Trim();
+            var pAutoTag = !string.IsNullOrWhiteSpace(cs?.PrimaryAutoSummary)
+                ? $" ⚙({cs.PrimaryAutoSummary})"
+                : (prof?.Primary?.NativeAutoConfig.HasValue == true ? " ⚙自訂AUTO" : "");
+            var bAutoTag = !string.IsNullOrWhiteSpace(cs?.BackupAutoSummary)
+                ? $" ⚙({cs.BackupAutoSummary})"
+                : (prof?.Backup?.NativeAutoConfig.HasValue == true ? " ⚙自訂AUTO" : "");
+            var presetDisp = cs?.NativeAutoPreset == "__active__" ? "按照內建AUTO" : (cs?.NativeAutoPreset ?? "");
             var pLbl = cs != null && cs.Assigned
-                ? $"{cs.PrimaryLabel} [{cs.AutoMode}{(string.IsNullOrWhiteSpace(cs.NativeAutoPreset) ? "" : "/" + cs.NativeAutoPreset)}]"
-                : (prof?.Primary != null ? $"{prof.Primary.SpotName} [{prof.Primary.AutoMode}]" : "尚未設定");
+                ? $"{cs.PrimaryLabel} [{cs.AutoMode}{(string.IsNullOrWhiteSpace(presetDisp) ? "" : "/" + presetDisp)}]{pAutoTag}"
+                : (prof?.Primary != null ? $"{prof.Primary.SpotName} [{prof.Primary.AutoMode}]{pAutoTag}" : "尚未設定");
+            var pvpSwTag = (cs?.SwitchBackupOnPvpTown ?? prof?.SwitchBackupOnPvpTown ?? true) ? " · ⚔被攻回村換" : "";
             var bLbl = cs != null && cs.BackupEnabled
-                ? $"{cs.BackupLabel} ({(cs.OnLimitAction == "fallback" ? "自動切" : "手動")})"
-                : (prof?.Backup?.Enabled == true ? prof.Backup.SpotName : "—");
+                ? $"{cs.BackupLabel} ({(cs.OnLimitAction == "fallback" ? "自動切" : "手動")}{pvpSwTag}){bAutoTag}"
+                : (prof?.Backup?.Enabled == true ? $"{prof.Backup.SpotName} ({(pvpSwTag.Length > 0 ? "⚔被攻回村換" : "備用")}){bAutoTag}" : "—");
+            var clsName = string.IsNullOrWhiteSpace(c.ClassName) ? "未知" : c.ClassName.Trim();
+            var bucketName = assigned
+                ? (cs != null && cs.Assigned && !string.IsNullOrWhiteSpace(cs.PrimaryLabel)
+                    ? cs.PrimaryLabel.Split('(')[0].Trim()
+                    : (prof?.Primary?.SpotName ?? "已設點"))
+                : "__unassigned__";
             var row = new CharSpotMgrRow
             {
                 IsSelected = prevChecked.Contains(ck),
                 Telemetry = c,
                 CharKey = ck,
                 CharHost = $"{Fmt.CleanCharName(c.CharName)} ({host})",
+                ClassName = clsName,
+                SpotBucketName = bucketName,
                 HostTag = host,
                 GroupTag = gTag,
                 IsAssigned = assigned,
@@ -271,7 +322,118 @@ public partial class CharSpotManagerWindow : Window
         CopySrcCharCombo.SelectedIndex = srcIdx >= 0 ? srcIdx : 0;
 
         RebuildFilterDropdowns();
+        RenderSpotDistributionBar();
         ApplyFleetFilter();
+    }
+
+    private void RenderSpotDistributionBar()
+    {
+        if (SpotDistWrap == null) return;
+        SpotDistWrap.Children.Clear();
+        SpotDistWrap.Children.Add(new TextBlock
+        {
+            Text = "📊 點位分佈（點擊篩選）：",
+            Foreground = Fmt.BrushOf("#93C5FD"),
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5, 0)
+        });
+        var groups = _allRows
+            .GroupBy(r => r.SpotBucketName, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(g => g.Key != "__unassigned__")
+            .ThenByDescending(g => g.Count())
+            .ThenBy(g => g.Key)
+            .Take(12)
+            .ToList();
+        foreach (var g in groups)
+        {
+            var key = g.Key;
+            var active = string.Equals(_activeSpotBucketFilter, key, StringComparison.OrdinalIgnoreCase);
+            var label = key == "__unassigned__" ? $"❓ 未設點 ×{g.Count()}" : $"{key} ×{g.Count()}";
+            var btn = new Button
+            {
+                Content = label,
+                Style = (Style)FindResource(active ? "CmPriBtn" : "CmBtn"),
+                Padding = new Thickness(6.5, 1.5, 6.5, 1.5),
+                FontSize = 10.5,
+                Margin = new Thickness(0, 0, 4, 2),
+                ToolTip = active ? "再次點擊取消地點篩選" : $"點擊僅顯示分佈於「{label}」的角色"
+            };
+            btn.Click += (_, _) =>
+            {
+                _activeSpotBucketFilter = active ? "" : key;
+                RenderSpotDistributionBar();
+                ApplyFleetFilter();
+            };
+            SpotDistWrap.Children.Add(btn);
+        }
+        if (!string.IsNullOrEmpty(_activeSpotBucketFilter))
+        {
+            var clr = new Button
+            {
+                Content = "✕ 清除地點篩選",
+                Style = (Style)FindResource("CmGoldBtn"),
+                Padding = new Thickness(6, 1.5, 6, 1.5),
+                FontSize = 10.5,
+                Margin = new Thickness(2, 0, 0, 2)
+            };
+            clr.Click += (_, _) => { _activeSpotBucketFilter = ""; RenderSpotDistributionBar(); ApplyFleetFilter(); };
+            SpotDistWrap.Children.Add(clr);
+        }
+    }
+
+    private void RenderDistQueue()
+    {
+        if (DistSpotsWrap == null) return;
+        DistSpotsWrap.Children.Clear();
+        if (_distQueue.Count == 0)
+        {
+            DistSpotsWrap.Children.Add(new TextBlock
+            {
+                Text = "尚未加入地點（上方選地點按「＋ 加分流」或按「⭐ 帶入常用點」）",
+                Foreground = Fmt.BrushOf("#7E8DA6"),
+                FontSize = 10.5,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            return;
+        }
+        for (int i = 0; i < _distQueue.Count; i++)
+        {
+            var idx = i;
+            var it = _distQueue[i];
+            var pill = new Border
+            {
+                Background = Fmt.BrushOf("#1A2942"),
+                BorderBrush = Fmt.BrushOf("#3B5D8C"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(6, 1.5, 4, 1.5),
+                Margin = new Thickness(0, 0, 4, 2)
+            };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(new TextBlock
+            {
+                Text = $"{idx + 1}. {it.Dest.SpotName}",
+                Foreground = Fmt.BrushOf("#FFE694"),
+                FontSize = 10.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 4, 0)
+            });
+            var del = new Button
+            {
+                Content = "✕",
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Foreground = Fmt.BrushOf("#FDA4AF"),
+                FontSize = 10,
+                Cursor = Cursors.Hand
+            };
+            del.Click += (_, _) => { _distQueue.RemoveAt(idx); RenderDistQueue(); };
+            sp.Children.Add(del);
+            pill.Child = sp;
+            DistSpotsWrap.Children.Add(pill);
+        }
     }
 
     private void RebuildFilterDropdowns()
@@ -279,6 +441,18 @@ public partial class CharSpotManagerWindow : Window
         _hydratingFilters = true;
         try
         {
+            if (FleetClassFilterCombo != null)
+            {
+                var curCls = (FleetClassFilterCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
+                FleetClassFilterCombo.Items.Clear();
+                FleetClassFilterCombo.Items.Add(new ComboBoxItem { Content = "職業:全部", Tag = "all" });
+                foreach (var cl in _allRows.Select(r => r.ClassName).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x))
+                    FleetClassFilterCombo.Items.Add(new ComboBoxItem { Content = $"⚔ {cl}", Tag = cl });
+                var ci = 0;
+                for (int i = 0; i < FleetClassFilterCombo.Items.Count; i++)
+                    if (FleetClassFilterCombo.Items[i] is ComboBoxItem cbi && string.Equals(cbi.Tag?.ToString(), curCls, StringComparison.OrdinalIgnoreCase)) { ci = i; break; }
+                FleetClassFilterCombo.SelectedIndex = ci;
+            }
             var curHost = (FleetHostFilterCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
             FleetHostFilterCombo.Items.Clear();
             FleetHostFilterCombo.Items.Add(new ComboBoxItem { Content = "主機:全部", Tag = "all" });
@@ -305,19 +479,26 @@ public partial class CharSpotManagerWindow : Window
     private void ApplyFleetFilter()
     {
         var q = (FleetSearchBox?.Text ?? "").Trim();
+        var clsTag = (FleetClassFilterCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
         var hostTag = (FleetHostFilterCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
         var grpTag = (FleetGroupFilterCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
         var stTag = (FleetStatusFilterCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
         var filtered = _allRows.Where(r =>
         {
+            if (clsTag != "all" && !string.Equals(r.ClassName, clsTag, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrEmpty(_activeSpotBucketFilter) && !string.Equals(r.SpotBucketName, _activeSpotBucketFilter, StringComparison.OrdinalIgnoreCase)) return false;
             if (hostTag != "all" && !string.Equals(r.HostTag, hostTag, StringComparison.OrdinalIgnoreCase)) return false;
             if (grpTag != "all" && !string.Equals(r.GroupTag, grpTag, StringComparison.OrdinalIgnoreCase)) return false;
+            if (stTag == "hunting" && r.Telemetry.CharSpot?.Stage is not ("hunting" or "fallback-active")) return false;
+            if (stTag == "moving" && r.Telemetry.CharSpot?.Stage is not ("moving" or "returning" or "waiting-return" or "boot-wait" or "boot-deploying" or "town-recover" or "reviving")) return false;
+            if (stTag == "backup" && r.Telemetry.CharSpot?.ActiveSlot != "backup") return false;
+            if (stTag == "pvp" && (r.Telemetry.CharSpot?.PvpHits1h ?? 0) <= 0) return false;
             if (stTag == "assigned" && !r.IsAssigned) return false;
             if (stTag == "unassigned" && r.IsAssigned) return false;
             if (stTag == "issue" && !r.IsIssue) return false;
             if (!string.IsNullOrEmpty(q))
             {
-                var hay = $"{r.CharHost} {r.CurrentLoc} {r.PrimarySummary} {r.BackupSummary} {r.MetaTag} {r.StatusLabel}";
+                var hay = $"{r.CharHost} {r.ClassName} {r.CurrentLoc} {r.PrimarySummary} {r.BackupSummary} {r.MetaTag} {r.StatusLabel}";
                 if (!hay.Contains(q, StringComparison.OrdinalIgnoreCase)) return false;
             }
             return true;
@@ -360,6 +541,22 @@ public partial class CharSpotManagerWindow : Window
         foreach (var r in GetFleetRows()) r.IsSelected = true;
         SyncFleetHeaderCheck();
         FooterStatusText.Text = $"☑ 已全選目前顯示的 {GetFleetRows().Count} 位角色（總計已勾選 {GetCheckedRowKeys().Length} 隻）";
+    }
+
+    private void SelectUnassigned_Click(object sender, RoutedEventArgs e)
+    {
+        int cnt = 0;
+        foreach (var r in _allRows) { r.IsSelected = !r.IsAssigned; if (r.IsSelected) cnt++; }
+        SyncFleetHeaderCheck();
+        FooterStatusText.Text = $"❓ 已一鍵勾選 {cnt} 位尚未設點的角色";
+    }
+
+    private void SelectIssues_Click(object sender, RoutedEventArgs e)
+    {
+        int cnt = 0;
+        foreach (var r in _allRows) { r.IsSelected = r.IsIssue; if (r.IsSelected) cnt++; }
+        SyncFleetHeaderCheck();
+        FooterStatusText.Text = $"⚠ 已一鍵勾選 {cnt} 位異常／受阻／暫停中的角色";
     }
 
     private void InvertRows_Click(object sender, RoutedEventArgs e)
@@ -469,6 +666,9 @@ public partial class CharSpotManagerWindow : Window
     private async void BatchUpdateFields_Click(object sender, RoutedEventArgs e)
     {
         var fields = new Dictionary<string, object?>();
+        var autoTag = (BatchAutoFieldCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+        if (!string.IsNullOrEmpty(autoTag))
+            fields["autoMode"] = autoTag;
         var grpTxt = (BatchGroupBox.Text ?? "").Trim();
         if (!string.IsNullOrEmpty(grpTxt))
             fields["groupTag"] = grpTxt == "-" ? "" : grpTxt;
@@ -478,6 +678,20 @@ public partial class CharSpotManagerWindow : Window
         var onLimTag = (BatchOnLimitCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
         if (!string.IsNullOrEmpty(onLimTag))
             fields["onLimitAction"] = onLimTag;
+        var pvpSwTag = (BatchPvpSwitchCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+        if (pvpSwTag == "on") fields["switchBackupOnPvpTown"] = true;
+        else if (pvpSwTag == "off") fields["switchBackupOnPvpTown"] = false;
+        var dmTag = (BatchDriftModeCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+        if (!string.IsNullOrEmpty(dmTag))
+        {
+            fields["driftMode"] = dmTag;
+            if (dmTag is "free-map" or "once") fields["driftRadius"] = 0;
+            else if (dmTag == "anchor") fields["patrolRadius"] = 0;
+        }
+        if (int.TryParse((BatchDriftBox?.Text ?? "").Trim(), out var dr))
+            fields["driftRadius"] = dr <= 0 ? 0 : Math.Clamp(dr, 6, 300);
+        if (int.TryParse((BatchMaxRetBox?.Text ?? "").Trim(), out var mr))
+            fields["maxReturns"] = Math.Clamp(mr, 0, 50);
         var schedTag = (BatchSchedCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
         if (schedTag == "on") fields["scheduleEnabled"] = true;
         else if (schedTag == "off") fields["scheduleEnabled"] = false;
@@ -487,7 +701,7 @@ public partial class CharSpotManagerWindow : Window
 
         if (fields.Count == 0)
         {
-            FooterStatusText.Text = "⚠ 請先填寫或選擇至少一個要批量套用的欄位（分組／AUTO預設／上限動作／排程）";
+            FooterStatusText.Text = "⚠ 請先填寫或選擇至少一個要批量套用的欄位（AUTO模式／分組／預設／上限／偏離／排程）";
             return;
         }
         var req = new Dictionary<string, object?> { ["op"] = "update-fields", ["fields"] = fields };
@@ -499,6 +713,243 @@ public partial class CharSpotManagerWindow : Window
             HydrateState(ns, false);
             FooterStatusText.Text = $"🛠 已批量套用 {fields.Count} 項欄位（保留各角色原地圖與座標）";
         }
+    }
+
+    private void DistAddSpot_Click(object sender, RoutedEventArgs e)
+    {
+        if (BatchSpotCombo.SelectedItem is not SpotCatalogChoice ch)
+        {
+            FooterStatusText.Text = "⚠ 請先在上方下拉選單選擇一個地點再按「＋ 加分流」";
+            return;
+        }
+        if (_distQueue.Count >= 12) { FooterStatusText.Text = "⚠ 分流佇列最多 12 個地點"; return; }
+        _distQueue.Add(ch);
+        RenderDistQueue();
+        FooterStatusText.Text = $"🎲 已加入分流地點「{ch.Dest.SpotName}」（目前共 {_distQueue.Count} 個點）";
+    }
+
+    private void DistLoadCustom_Click(object sender, RoutedEventArgs e)
+    {
+        var customs = _catalog.Where(c => c.Key.StartsWith("cu:", StringComparison.OrdinalIgnoreCase)).Take(12).ToList();
+        if (customs.Count == 0)
+        {
+            FooterStatusText.Text = "⚠ 尚未收藏全域常用練功點（可於練功點分頁按「⭐ 存常用」）";
+            return;
+        }
+        _distQueue.Clear();
+        _distQueue.AddRange(customs);
+        RenderDistQueue();
+        FooterStatusText.Text = $"⭐ 已將 {customs.Count} 個常用練功點帶入分流佇列";
+    }
+
+    private void DistClear_Click(object sender, RoutedEventArgs e)
+    {
+        _distQueue.Clear();
+        RenderDistQueue();
+        FooterStatusText.Text = "已清空多點分流佇列";
+    }
+
+    private async Task RunDistributeAsync(bool dispatchAfter)
+    {
+        if (_distQueue.Count == 0) { MessageBox.Show("請先加入至少 1 個地點到多點分流佇列。", "提示"); return; }
+        var slot = (BatchSlotCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "primary";
+        var auto = (BatchAutoCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "game";
+        var spread = int.TryParse((BatchSpreadCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
+        var spots = _distQueue.Select(ch => new CharSpotDest
+        {
+            SpotName = ch.Dest.SpotName, MapId = ch.Dest.MapId, MapName = ch.Dest.MapName,
+            X = ch.Dest.X, Y = ch.Dest.Y, TeleportId = ch.Dest.TeleportId, ToiFloor = ch.Dest.ToiFloor,
+            AutoMode = auto, PatrolRadius = 16, ArriveRadius = 2
+        }).ToList();
+        var keys = GetCheckedRowKeys();
+        var req = new Dictionary<string, object?>
+        {
+            ["op"] = "distribute-spots",
+            ["slot"] = slot,
+            ["spots"] = spots,
+            ["autoSpreadRadius"] = spread,
+            ["dispatchAfter"] = dispatchAfter
+        };
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null)
+        {
+            HydrateState(ns, false);
+            FooterStatusText.Text = dispatchAfter
+                ? $"🚀 已將角色平均分流至 {spots.Count} 個練功點並立即錯峰出發！"
+                : $"🎲 已將角色平均分流至 {spots.Count} 個練功點（同點自動防疊散開 {spread} 格）";
+        }
+    }
+
+    private async void DistApply_Click(object sender, RoutedEventArgs e) => await RunDistributeAsync(false);
+    private async void DistApplyGo_Click(object sender, RoutedEventArgs e) => await RunDistributeAsync(true);
+
+    private async void BatchSwapBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var keys = GetCheckedRowKeys();
+        var req = new Dictionary<string, object?> { ["op"] = "swap-backup" };
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "⇄ 已互換勾選角色的主練功點與備用點"; }
+    }
+
+    private async void BatchSwitchBackupGo_Click(object sender, RoutedEventArgs e)
+    {
+        var keys = GetCheckedRowKeys();
+        var req = new Dictionary<string, object?> { ["op"] = "switch-slot", ["slot"] = "backup", ["dispatchAfter"] = true };
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🔀 已將勾選角色切往備用點並立即出發"; }
+    }
+
+    private async void BatchCaptureBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var keys = GetCheckedRowKeys();
+        var req = new Dictionary<string, object?> { ["op"] = "capture-current", ["slot"] = "backup" };
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "📌 已將勾選角色目前座標鎖定為備用練功點"; }
+    }
+
+    private async void BatchClearSpots_Click(object sender, RoutedEventArgs e)
+    {
+        var keys = GetCheckedRowKeys();
+        var desc = keys.Length > 0 ? $"已勾選的 {keys.Length} 隻角色" : "目前主畫面作用範圍內的角色";
+        if (MessageBox.Show($"確定要清除「{desc}」的專屬練功點設定嗎？", "確認清除", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        var req = new Dictionary<string, object?> { ["op"] = "clear" };
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🗑 已清除目標角色的專屬練功點設定"; }
+    }
+
+    private async void FleetGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (FindAncestor<ButtonBase>(e.OriginalSource as DependencyObject) != null) return;
+        if (FleetGrid.SelectedItem is CharSpotMgrRow r)
+        {
+            var ns = await _onEditCharAsync(r.Telemetry);
+            if (ns != null) HydrateState(ns, false);
+        }
+    }
+
+    private CharSpotMgrRow? GetContextRow() => FleetGrid.SelectedItem as CharSpotMgrRow;
+
+    private async void CtxEdit_Click(object sender, RoutedEventArgs e)
+    {
+        var r = GetContextRow(); if (r == null) return;
+        var ns = await _onEditCharAsync(r.Telemetry);
+        if (ns != null) HydrateState(ns, false);
+    }
+
+    private async void CtxEditPrimaryAuto_Click(object sender, RoutedEventArgs e) => await EditRowSpotAutoAsync("primary");
+    private async void CtxEditBackupAuto_Click(object sender, RoutedEventArgs e) => await EditRowSpotAutoAsync("backup");
+
+    private async Task EditRowSpotAutoAsync(string slot)
+    {
+        var r = GetContextRow(); if (r == null || _onEditSpotAuto == null) return;
+        CharSpotProfile? prof = null;
+        _state.Spots?.TryGetValue(r.CharKey, out prof);
+        var dest = slot == "backup" ? prof?.Backup : prof?.Primary;
+        if (dest == null)
+        {
+            MessageBox.Show(slot == "backup" ? "此角色尚未設定備用練功點，請先設定備用點。" : "此角色尚未設定主練功點，請先設定主點。", "提示");
+            return;
+        }
+        var slotName = slot == "backup" ? "備用點" : "主點";
+        var res = _onEditSpotAuto($"{slotName}：{dest.SpotName}（{r.CharHost}）", dest.NativeAutoConfig, r.Telemetry.TabId);
+        if (!res.Accepted) return;
+        var fields = new Dictionary<string, object?> { ["nativeAutoConfig"] = res.Cleared ? null : (object?)res.Patch };
+        var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "update-fields", ["slot"] = slot, ["targets"] = new[] { r.CharKey }, ["fields"] = fields });
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = res.Cleared ? $"🗑 已清除「{r.CharHost}」{slotName}專屬 AUTO" : $"⚙ 已更新「{r.CharHost}」{slotName}專屬 AUTO"; }
+    }
+
+    private async void BatchEditSpotAuto_Click(object sender, RoutedEventArgs e)
+    {
+        if (_onEditSpotAuto == null) return;
+        var keys = GetCheckedRowKeys();
+        var slot = (BatchSlotCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "primary";
+        var slotName = slot == "backup" ? "備用點" : "主點";
+        var scopeLbl = keys.Length > 0 ? $"已勾選 {keys.Length} 隻角色" : "作用範圍角色";
+        JsonElement? initCfg = null;
+        string? firstTabId = null;
+        if (keys.Length > 0)
+        {
+            var first = _allRows.FirstOrDefault(x => string.Equals(x.CharKey, keys[0], StringComparison.OrdinalIgnoreCase));
+            firstTabId = first?.Telemetry.TabId;
+            if (_state.Spots != null && _state.Spots.TryGetValue(keys[0], out var fp))
+                initCfg = slot == "backup" ? fp.Backup?.NativeAutoConfig : fp.Primary?.NativeAutoConfig;
+        }
+        var res = _onEditSpotAuto($"批量設定【{slotName}】專屬 AUTO（{scopeLbl}）", initCfg, firstTabId);
+        if (!res.Accepted) return;
+        var fields = new Dictionary<string, object?> { ["nativeAutoConfig"] = res.Cleared ? null : (object?)res.Patch };
+        var req = new Dictionary<string, object?> { ["op"] = "update-fields", ["slot"] = slot, ["fields"] = fields };
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null)
+        {
+            HydrateState(ns, false);
+            FooterStatusText.Text = res.Cleared
+                ? $"🗑 已清除 {scopeLbl} 的{slotName}專屬 AUTO"
+                : $"⚙ 已將專屬 AUTO 批次套用至 {scopeLbl} 的{slotName}（保留各自座標）";
+        }
+    }
+
+    private async void CtxGo_Click(object sender, RoutedEventArgs e)
+    {
+        var r = GetContextRow(); if (r == null) return;
+        var ns = await _onDispatchAsync(new Dictionary<string, object?> { ["targets"] = new[] { r.CharKey }, ["scope"] = "targets", ["includeDisabled"] = true });
+        if (ns != null) HydrateState(ns, false);
+    }
+
+    private async void CtxSwitchBackupGo_Click(object sender, RoutedEventArgs e)
+    {
+        var r = GetContextRow(); if (r == null) return;
+        var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "switch-slot", ["slot"] = "backup", ["targets"] = new[] { r.CharKey }, ["dispatchAfter"] = true });
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🔀 已將「{r.CharHost}」切往備用點出發"; }
+    }
+
+    private async void CtxSwapBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var r = GetContextRow(); if (r == null) return;
+        var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "swap-backup", ["targets"] = new[] { r.CharKey } });
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"⇄ 已互換「{r.CharHost}」主／備用點"; }
+    }
+
+    private async void CtxLockPrimary_Click(object sender, RoutedEventArgs e)
+    {
+        var r = GetContextRow(); if (r == null) return;
+        var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "capture-current", ["slot"] = "primary", ["targets"] = new[] { r.CharKey } });
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"📌 已鎖定「{r.CharHost}」現位為主練功點"; }
+    }
+
+    private async void CtxLockBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var r = GetContextRow(); if (r == null) return;
+        var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "capture-current", ["slot"] = "backup", ["targets"] = new[] { r.CharKey } });
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"📌 已鎖定「{r.CharHost}」現位為備用點"; }
+    }
+
+    private async void CtxCopyToChecked_Click(object sender, RoutedEventArgs e)
+    {
+        var r = GetContextRow(); if (r == null) return;
+        var keys = GetCheckedRowKeys().Where(k => !string.Equals(k, r.CharKey, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (keys.Length == 0) { FooterStatusText.Text = "⚠ 請先勾選至少 1 位其他目標角色"; return; }
+        var spread = int.TryParse((BatchSpreadCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
+        var ns = await _onBatchAsync(new Dictionary<string, object?>
+        {
+            ["op"] = "copy-from", ["sourceCharKey"] = r.CharKey, ["targets"] = keys,
+            ["copyPrimary"] = true, ["copyBackup"] = true, ["copyGuard"] = true, ["copySchedule"] = true, ["copyGroupTag"] = true,
+            ["autoSpreadRadius"] = spread
+        });
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"📋 已將「{r.CharHost}」練功點設定複製至 {keys.Length} 位已勾選角色"; }
+    }
+
+    private async void CtxClear_Click(object sender, RoutedEventArgs e)
+    {
+        var r = GetContextRow(); if (r == null) return;
+        if (MessageBox.Show($"確定清除「{r.CharHost}」的專屬練功點？", "確認", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "clear", ["targets"] = new[] { r.CharKey } });
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🗑 已清除「{r.CharHost}」練功點"; }
     }
 
     private async void BatchCopyFrom_Click(object sender, RoutedEventArgs e)
@@ -538,7 +989,8 @@ public partial class CharSpotManagerWindow : Window
             ["autoStartOnBoot"] = CfgAutoBootChk.IsChecked == true,
             ["bootDelaySec"] = int.TryParse(CfgBootDelayBox.Text.Trim(), out var bd) ? Math.Clamp(bd, 2, 60) : 4,
             ["townReturnDelaySec"] = int.TryParse(CfgTownDelayBox.Text.Trim(), out var td) ? Math.Clamp(td, 3, 120) : 6,
-            ["defaultDriftRadius"] = int.TryParse(CfgDriftBox.Text.Trim(), out var dr) ? Math.Clamp(dr, 6, 150) : 28,
+            ["defaultDriftMode"] = (CfgDriftModeCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "leash",
+            ["defaultDriftRadius"] = int.TryParse(CfgDriftBox.Text.Trim(), out var dr) ? (dr <= 0 ? 0 : Math.Clamp(dr, 6, 300)) : 28,
             ["defaultMaxReturns"] = int.TryParse(CfgMaxRetBox.Text.Trim(), out var mr) ? Math.Clamp(mr, 0, 50) : 3,
             ["returnWindowMin"] = int.TryParse(CfgWinBox.Text.Trim(), out var wn) ? Math.Clamp(wn, 0, 720) : 60,
             ["defaultRetryDelaySec"] = int.TryParse(CfgDelayBox.Text.Trim(), out var dl) ? Math.Clamp(dl, 2, 120) : 8,
@@ -594,6 +1046,102 @@ public partial class CharSpotManagerWindow : Window
             if (op == "start-auto-hunt" && ns.Config != null) CfgGuardChk.IsChecked = ns.Config.GuardEnabled;
         }
         catch (Exception ex) { FooterStatusText.Text = $"練功操作失敗 · {ex.Message}"; }
+    }
+
+    private async void CtxEditCoords_Click(object sender, RoutedEventArgs e)
+    {
+        if (FleetGrid.SelectedItem is not CharSpotMgrRow r) return;
+        var cs = r.Telemetry.CharSpot;
+        var dlg = new SpotCoordEditorWindow(
+            Fmt.CleanCharName(r.Telemetry.CharName),
+            cs?.MapId ?? r.Telemetry.MapId,
+            cs?.X ?? r.Telemetry.X,
+            cs?.Y ?? r.Telemetry.Y,
+            _getChars(),
+            cs?.PatrolRadius ?? 16, 2, cs?.DriftRadius ?? 28, 0, showApplyGoButton: true) { Owner = this };
+        if (dlg.ShowDialog() != true || !dlg.Result.Accepted) return;
+        var ns = await _onBatchAsync(new Dictionary<string, object?>
+        {
+            ["op"] = "adjust-coords",
+            ["mode"] = "set",
+            ["slot"] = "active",
+            ["targets"] = new[] { r.CharKey },
+            ["mapId"] = dlg.Result.MapId,
+            ["x"] = dlg.Result.X,
+            ["y"] = dlg.Result.Y,
+            ["clearXY"] = dlg.Result.ClearXY,
+            ["autoSpreadRadius"] = 0,
+            ["dispatchAfter"] = dlg.Result.DispatchAfter
+        });
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🎯 已更新「{Fmt.CleanCharName(r.Telemetry.CharName)}」座標！"; }
+    }
+
+    private async void BatchAdjustCoords_Click(object sender, RoutedEventArgs e)
+    {
+        var keys = GetCheckedRowKeys();
+        var first = (keys.Length > 0 ? _allRows.FirstOrDefault(r => keys.Contains(r.CharKey)) : _allRows.FirstOrDefault())?.Telemetry;
+        var cs = first?.CharSpot;
+        var scopeLbl = keys.Length > 0 ? $"已勾選 {keys.Length} 隻" : "目標範圍角色";
+        var dlg = new SpotCoordEditorWindow(
+            $"批次座標（{scopeLbl}）",
+            cs?.MapId ?? first?.MapId,
+            cs?.X ?? first?.X,
+            cs?.Y ?? first?.Y,
+            _getChars(),
+            cs?.PatrolRadius ?? 16, 2, cs?.DriftRadius ?? 28, 2, showApplyGoButton: true) { Owner = this };
+        if (dlg.ShowDialog() != true || !dlg.Result.Accepted) return;
+        var req = new Dictionary<string, object?>
+        {
+            ["op"] = "adjust-coords",
+            ["mode"] = "set",
+            ["slot"] = "active",
+            ["mapId"] = dlg.Result.MapId,
+            ["x"] = dlg.Result.X,
+            ["y"] = dlg.Result.Y,
+            ["clearXY"] = dlg.Result.ClearXY,
+            ["autoSpreadRadius"] = dlg.Result.SpreadRadius,
+            ["dispatchAfter"] = dlg.Result.DispatchAfter
+        };
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🎯 已批次更新「{scopeLbl}」座標（散點 {dlg.Result.SpreadRadius} 格）！"; }
+    }
+
+    private async void BatchHealIssues_Click(object sender, RoutedEventArgs e)
+    {
+        var keys = GetCheckedRowKeys();
+        var req = new Dictionary<string, object?> { ["op"] = "heal-issues", ["switchBlockedToBackup"] = true, ["dispatchAfter"] = true };
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🩺 已修復異常／受阻／休息中角色並重新出發！"; }
+    }
+
+    private async void BatchRebalance_Click(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show("確定要執行⚡智慧均衡重配嗎？\n將自動避開高危／避險冷卻點，並依練功點清單的職業適性與人數上限平衡分配。", "智慧均衡重配", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        var keys = GetCheckedRowKeys();
+        var req = new Dictionary<string, object?> { ["op"] = "rebalance-spots", ["dispatchAfter"] = true };
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "⚡ 已依職業適性、人數上限與安全度完成智慧均衡重配並出發！"; }
+    }
+
+    private async void BatchMigrateLowYield_Click(object sender, RoutedEventArgs e)
+    {
+        var keys = GetCheckedRowKeys();
+        var req = new Dictionary<string, object?> { ["op"] = "migrate-low-yield", ["thresholdPct"] = 65, ["dispatchAfter"] = true };
+        if (keys.Length > 0) req["targets"] = keys;
+        var ns = await _onBatchAsync(req);
+        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "📈 已將低產掛機角色遷移至有空位的高評級練功點並出發！"; }
+    }
+
+    private async void CtxPartySameSpot_Click(object sender, RoutedEventArgs e)
+    {
+        if (FleetGrid.SelectedItem is not CharSpotMgrRow r || string.IsNullOrWhiteSpace(r.SpotBucketName)) return;
+        var same = _allRows.Where(x => string.Equals(x.SpotBucketName, r.SpotBucketName, StringComparison.OrdinalIgnoreCase)).Select(x => x.CharKey).Where(k => !string.IsNullOrWhiteSpace(k)).ToArray();
+        if (same.Length < 2) { FooterStatusText.Text = $"「{r.SpotBucketName}」目前只有 {same.Length} 隻角色，無須組隊。"; return; }
+        var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "party-spot", ["targets"] = same });
+        if (ns != null) { RefreshLive(ns); FooterStatusText.Text = $"🤝 已觸發「{r.SpotBucketName}」{same.Length} 隻角色自動組隊！"; }
     }
 
     private async void ResetAll_Click(object sender, RoutedEventArgs e)
@@ -684,6 +1232,14 @@ public partial class CharSpotManagerWindow : Window
             if (ns != null) { HydrateState(ns, true); FooterStatusText.Text = "📥 已成功匯入角色練功點與方案！"; }
         }
         catch (Exception ex) { MessageBox.Show("匯入失敗：" + ex.Message); }
+    }
+
+    private void OpenSpotLibraryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_onOpenSpotLibrary == null) return;
+        var keys = GetCheckedRowKeys();
+        var lbl = keys.Length > 0 ? $"總控已勾選 {keys.Length} 隻角色" : "主頁作用範圍角色";
+        _onOpenSpotLibrary(this, keys.Length > 0 ? keys : null, lbl);
     }
 
     private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();

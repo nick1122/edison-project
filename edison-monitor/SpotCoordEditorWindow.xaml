@@ -1,0 +1,255 @@
+<Window x:Class="EdisonMonitor.SpotCoordEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="🎯 練功點視覺化座標編輯器"
+        Width="860" Height="620" MinWidth="760" MinHeight="540"
+        WindowStartupLocation="CenterOwner"
+        Background="#080D17" Foreground="#F3F6FC"
+        FontFamily="Segoe UI, Microsoft JhengHei UI"
+        PreviewKeyDown="Window_PreviewKeyDown">
+    <Window.Resources>
+        <Style x:Key="CeBtn" TargetType="Button">
+            <Setter Property="Background" Value="#142034"/>
+            <Setter Property="Foreground" Value="#E2EBF8"/>
+            <Setter Property="BorderBrush" Value="#273B5E"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CePriBtn" BasedOn="{StaticResource CeBtn}" TargetType="Button">
+            <Setter Property="Background" Value="#0F3C3D"/>
+            <Setter Property="Foreground" Value="#7EF7D4"/>
+            <Setter Property="BorderBrush" Value="#288B83"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+        </Style>
+        <Style x:Key="CeGoldBtn" BasedOn="{StaticResource CeBtn}" TargetType="Button">
+            <Setter Property="Background" Value="#36280E"/>
+            <Setter Property="Foreground" Value="#FDE68A"/>
+            <Setter Property="BorderBrush" Value="#B48324"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style x:Key="CeDangerBtn" BasedOn="{StaticResource CeBtn}" TargetType="Button">
+            <Setter Property="Background" Value="#3E1421"/>
+            <Setter Property="Foreground" Value="#FDA4AF"/>
+            <Setter Property="BorderBrush" Value="#9F2C45"/>
+        </Style>
+        <Style x:Key="CeInp" TargetType="TextBox">
+            <Setter Property="Background" Value="#0C1424"/>
+            <Setter Property="Foreground" Value="#F3F6FC"/>
+            <Setter Property="BorderBrush" Value="#263959"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="6,3"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="12,10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#0D222B" BorderBrush="#236578" BorderThickness="1" CornerRadius="9" Padding="12,8" Margin="0,0,0,8">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="HeaderTitleText" Text="🎯 練功點視覺化座標編輯器" FontSize="14.5" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center"/>
+                    <Border Background="#11343D" BorderBrush="#2B7A85" BorderThickness="1" CornerRadius="8" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="HoverCoordText" Text="點擊左側雷達格線可直接指定座標" FontSize="11" Foreground="#A7F3D0"/>
+                    </Border>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="↩ 復原" Style="{StaticResource CeBtn}" Margin="0,0,5,0" Click="UndoBtn_Click" ToolTip="還原上一步座標修改 (Ctrl+Z)"/>
+                    <Button Content="📋 貼上解析" Style="{StaticResource CeGoldBtn}" Margin="0,0,5,0" Click="PasteParseBtn_Click" ToolTip="自動從剪貼簿解析任意座標格式，例如：32800,32850 或 圖310 (32800, 32850)"/>
+                    <Button Content="📋 複製座標" Style="{StaticResource CeBtn}" Click="CopyCoordBtn_Click"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Main Split: Left 2D Interactive Radar / Right Controls -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="320"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Left: Interactive 2D Coordinate Radar -->
+            <Border Grid.Column="0" Background="#070D18" BorderBrush="#1F3B52" BorderThickness="1" CornerRadius="9" Padding="8">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="🗺 2D 座標雷達（左鍵點擊／拖曳設定目標座標）" FontSize="11.5" FontWeight="Bold" Foreground="#93C5FD" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="視野：" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <ComboBox x:Name="ZoomCombo" Width="82" SelectedIndex="1" SelectionChanged="ZoomCombo_SelectionChanged">
+                                <ComboBoxItem Content="±16 格" Tag="16"/>
+                                <ComboBoxItem Content="±30 格" Tag="30"/>
+                                <ComboBoxItem Content="±50 格" Tag="50"/>
+                                <ComboBoxItem Content="±80 格" Tag="80"/>
+                            </ComboBox>
+                        </StackPanel>
+                    </DockPanel>
+                    <Border Grid.Row="1" Background="#050A12" BorderBrush="#173046" BorderThickness="1" CornerRadius="6" ClipToBounds="True">
+                        <Canvas x:Name="RadarCanvas" Background="Transparent" Cursor="Cross"
+                                MouseLeftButtonDown="RadarCanvas_MouseLeftButtonDown"
+                                MouseMove="RadarCanvas_MouseMove"
+                                MouseLeftButtonUp="RadarCanvas_MouseLeftButtonUp"
+                                SizeChanged="RadarCanvas_SizeChanged"/>
+                    </Border>
+                    <WrapPanel Grid.Row="2" Margin="0,6,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="● " Foreground="#3EE0CF" FontSize="11" VerticalAlignment="Center"/><TextBlock Text="目標點　" Foreground="#94A3B8" FontSize="10.5" VerticalAlignment="Center"/>
+                        <TextBlock Text="● " Foreground="#FDE68A" FontSize="11" VerticalAlignment="Center"/><TextBlock Text="散點預覽　" Foreground="#94A3B8" FontSize="10.5" VerticalAlignment="Center"/>
+                        <TextBlock Text="● " Foreground="#6EE7B7" FontSize="11" VerticalAlignment="Center"/><TextBlock Text="同圖在線角色　" Foreground="#94A3B8" FontSize="10.5" VerticalAlignment="Center"/>
+                        <TextBlock Text="◯ " Foreground="#60A5FA" FontSize="11" VerticalAlignment="Center"/><TextBlock Text="巡邏/偏離半徑" Foreground="#94A3B8" FontSize="10.5" VerticalAlignment="Center"/>
+                    </WrapPanel>
+                </Grid>
+            </Border>
+
+            <!-- Right: Precision Input, D-Pad & Quick Tools -->
+            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <!-- Exact Coordinates -->
+                    <Border Background="#0B1322" BorderBrush="#1F304D" BorderThickness="1" CornerRadius="8" Padding="10,9" Margin="0,0,0,8">
+                        <StackPanel>
+                            <TextBlock Text="📍 精準座標數值" FontSize="12" FontWeight="Bold" Foreground="#6EE7B7" Margin="0,0,0,7"/>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="52"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="46"/>
+                                    <ColumnDefinition Width="58"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="地圖ID" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                                <TextBox x:Name="MapIdBox" Grid.Column="1" Style="{StaticResource CeInp}" TextChanged="CoordInput_TextChanged"/>
+                                <TextBlock Grid.Column="3" Text="散點" Foreground="#94A3B8" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,4,0"/>
+                                <ComboBox x:Name="SpreadPreviewCombo" Grid.Column="4" SelectedIndex="2" SelectionChanged="PreviewOpt_Changed" ToolTip="預覽防重疊散點半徑">
+                                    <ComboBoxItem Content="0格" Tag="0"/>
+                                    <ComboBoxItem Content="1格" Tag="1"/>
+                                    <ComboBoxItem Content="2格" Tag="2"/>
+                                    <ComboBoxItem Content="3格" Tag="3"/>
+                                    <ComboBoxItem Content="4格" Tag="4"/>
+                                </ComboBox>
+                            </Grid>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="24"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="24"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="X" Foreground="#7EF7D4" FontWeight="Bold" VerticalAlignment="Center"/>
+                                <TextBox x:Name="XBox" Grid.Column="1" Style="{StaticResource CeInp}" TextChanged="CoordInput_TextChanged"/>
+                                <TextBlock Grid.Column="3" Text="Y" Foreground="#7EF7D4" FontWeight="Bold" VerticalAlignment="Center"/>
+                                <TextBox x:Name="YBox" Grid.Column="4" Style="{StaticResource CeInp}" TextChanged="CoordInput_TextChanged"/>
+                            </Grid>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="56"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="56"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="預覽人數" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="SpreadCountCombo" Grid.Column="1" SelectedIndex="3" SelectionChanged="PreviewOpt_Changed">
+                                    <ComboBoxItem Content="1人" Tag="1"/>
+                                    <ComboBoxItem Content="2人" Tag="2"/>
+                                    <ComboBoxItem Content="3人" Tag="3"/>
+                                    <ComboBoxItem Content="4人" Tag="4"/>
+                                    <ComboBoxItem Content="6人" Tag="6"/>
+                                    <ComboBoxItem Content="8人" Tag="8"/>
+                                </ComboBox>
+                                <TextBlock Grid.Column="3" Text="巡邏半徑" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center"/>
+                                <TextBox x:Name="PatrolBox" Grid.Column="4" Style="{StaticResource CeInp}" Text="16" TextChanged="CoordInput_TextChanged"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 9-Way Precision Nudge D-Pad -->
+                    <Border Background="#0B1322" BorderBrush="#264366" BorderThickness="1" CornerRadius="8" Padding="10,9" Margin="0,0,0,8">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,7">
+                                <TextBlock DockPanel.Dock="Left" Text="🕹 九宮格微調" FontSize="12" FontWeight="Bold" Foreground="#FDE68A" VerticalAlignment="Center"/>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="步距：" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center"/>
+                                    <ComboBox x:Name="StepCombo" Width="64" SelectedIndex="1">
+                                        <ComboBoxItem Content="1 格" Tag="1"/>
+                                        <ComboBoxItem Content="2 格" Tag="2"/>
+                                        <ComboBoxItem Content="5 格" Tag="5"/>
+                                        <ComboBoxItem Content="10 格" Tag="10"/>
+                                        <ComboBoxItem Content="20 格" Tag="20"/>
+                                    </ComboBox>
+                                </StackPanel>
+                            </DockPanel>
+                            <UniformGrid Columns="3" Rows="3" Height="114">
+                                <Button Content="↖" Tag="-1,-1" Style="{StaticResource CeBtn}" Margin="2" FontSize="14" Click="Nudge_Click"/>
+                                <Button Content="↑  Y-" Tag="0,-1" Style="{StaticResource CePriBtn}" Margin="2" FontSize="12" Click="Nudge_Click"/>
+                                <Button Content="↗" Tag="1,-1" Style="{StaticResource CeBtn}" Margin="2" FontSize="14" Click="Nudge_Click"/>
+                                <Button Content="←  X-" Tag="-1,0" Style="{StaticResource CePriBtn}" Margin="2" FontSize="12" Click="Nudge_Click"/>
+                                <Button Content="🎯 置中" Style="{StaticResource CeGoldBtn}" Margin="2" FontSize="11" Click="Recenter_Click" ToolTip="將雷達視野置中於目標座標"/>
+                                <Button Content="X+  →" Tag="1,0" Style="{StaticResource CePriBtn}" Margin="2" FontSize="12" Click="Nudge_Click"/>
+                                <Button Content="↙" Tag="-1,1" Style="{StaticResource CeBtn}" Margin="2" FontSize="14" Click="Nudge_Click"/>
+                                <Button Content="↓  Y+" Tag="0,1" Style="{StaticResource CePriBtn}" Margin="2" FontSize="12" Click="Nudge_Click"/>
+                                <Button Content="↘" Tag="1,1" Style="{StaticResource CeBtn}" Margin="2" FontSize="14" Click="Nudge_Click"/>
+                            </UniformGrid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Live Character Pick & Smart Tools -->
+                    <Border Background="#0B1322" BorderBrush="#1F304D" BorderThickness="1" CornerRadius="8" Padding="10,9">
+                        <StackPanel>
+                            <TextBlock Text="⚡ 快速帶入座標" FontSize="12" FontWeight="Bold" Foreground="#C4B5FD" Margin="0,0,0,6"/>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="CharPickCombo" Grid.Column="0"/>
+                                <Button Grid.Column="2" Content="📍 帶入" Style="{StaticResource CeGoldBtn}" Click="SnapCharBtn_Click"/>
+                            </Grid>
+                            <UniformGrid Columns="2" Margin="0,0,0,6">
+                                <Button Content="📊 同圖隊友中心" Style="{StaticResource CeBtn}" Margin="0,0,3,0" FontSize="11" Click="CentroidBtn_Click" ToolTip="自動計算同一張地圖上所有在線角色的平均中心座標"/>
+                                <Button Content="🧹 清空(全圖掛)" Style="{StaticResource CeDangerBtn}" Margin="3,0,0,0" FontSize="11" Click="ClearXYBtn_Click" ToolTip="清除 X/Y 座標，改為整張地圖自由掛機"/>
+                            </UniformGrid>
+                            <TextBlock x:Name="SameMapCharsInfo" Text="同圖在線角色：0 隻" Foreground="#94A3B8" FontSize="10.5" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- Footer -->
+        <Border Grid.Row="2" Background="#0D1422" BorderBrush="#1F2C44" BorderThickness="1" CornerRadius="9" Padding="12,8" Margin="0,8,0,0">
+            <DockPanel LastChildFill="False">
+                <TextBlock x:Name="FooterInfoText" DockPanel.Dock="Left" Text="提示：可用方向鍵微調座標（按住 Shift 一次移動 5 倍步距），Enter 確認套用。" Foreground="#93C5FD" FontSize="11" VerticalAlignment="Center"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="取消" Style="{StaticResource CeBtn}" Margin="0,0,6,0" Click="CancelBtn_Click"/>
+                    <Button x:Name="ApplyGoBtn" Content="🚀 套用並出發" Style="{StaticResource CeGoldBtn}" Margin="0,0,6,0" Visibility="Collapsed" Click="ApplyGoBtn_Click"/>
+                    <Button Content="✅ 套用座標 (Enter)" Style="{StaticResource CePriBtn}" Click="ApplyBtn_Click"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

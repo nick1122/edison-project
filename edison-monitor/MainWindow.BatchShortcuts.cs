@@ -356,6 +356,13 @@ public partial class MainWindow
 
         void AddSep() => menu.Items.Add(new Separator { Style = sepStyle });
 
+        // 0. Quick Selection Presets (Consolidated from Row A toolbar)
+        menu.Items.Add(MakeItem("⚡ 僅選在線健康帳號", _ => SelOnlineBtn_Click(btn, e), "僅勾選目前在線且健康存活的帳號"));
+        menu.Items.Add(MakeItem("🗺 勾選同地圖角色", _ => SelSameMapBtn_Click(btn, e), "勾選與目前選取（或首位勾選）角色位於同一地圖的所有顯示帳號"));
+        menu.Items.Add(MakeItem("⏸ 僅選未掛機待命帳號", _ => SelIdleBtn_Click(btn, e), "僅勾選在線健康且目前未開啟 AUTO／未 PK 的待命帳號"));
+        menu.Items.Add(MakeItem("🔄 反轉目前勾選 (Ctrl+Shift+A)", _ => SelInvertBtn_Click(btn, e), "反轉目前列表帳號的勾選狀態"));
+        AddSep();
+
         // 1. Saved Selection Groups
         menu.Items.Add(MakeItem("💾 儲存目前勾選為常用組合...", _ => PromptSaveSelectionGroup(), "將目前勾選清單存成可重複一鍵選取的群組"));
         if (_savedSelectionGroups.Count > 0)
@@ -477,7 +484,7 @@ public partial class MainWindow
     {
         var vm = GetSelectedRow();
         if (vm?.Raw == null) return;
-        OpenGroupAutoSettingsDialog(vm.Raw);
+        OpenNativeAutoTab(vm.Raw);
     }
 
     private async void RowCopySpotToChecked_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
@@ -583,47 +590,7 @@ public partial class MainWindow
                 _latestChars.ToList(),
                 _groupAutoPresets,
                 _savedGroupNativeAutoPatch,
-                async (patch, staggerMs, alsoStartGameAuto, scopedOverride) =>
-                {
-                    _savedGroupNativeAutoPatch = patch;
-                    UpdateGhApplyNaUi();
-                    object targets;
-                    string scopeLabel;
-                    if (scopedOverride != null)
-                    {
-                        var tabs = TargetTabs(scopedOverride);
-                        if (tabs.Length == 0) return "⚠ 篩選後的目標範圍沒有可操作的在線分頁！";
-                        targets = tabs;
-                        scopeLabel = $"篩選目標 {tabs.Length} 隻";
-                    }
-                    else
-                    {
-                        if (!ResolveBulkTargets(out targets, out _, out _, out scopeLabel))
-                            return "⚠ 已啟用「僅對勾選做動」，請先勾選至少 1 個帳號！";
-                    }
-                    if (patch.TryGetValue("sections", out var secsObj) && secsObj is List<string> sList && sList.Count == 0)
-                        return "⚠ 請至少勾選 1 個要套用的設定分區！";
-
-                    var sendPayload = new Dictionary<string, object?>(patch) { ["startGameAuto"] = alsoStartGameAuto };
-                    var res = await SendServerControlAsync("native-auto-settings", targets, skipPk: false, staggerMs: staggerMs, payload: sendPayload);
-                    var rErr = FormatRemoteErrorsSuffix(res);
-                    if (res == null || !res.Ok)
-                    {
-                        var errMsg = $"⚠ [{scopeLabel}] 同步內建 AUTO 失敗：{res?.Error ?? "本機服務未連線"}{rErr}";
-                        ShowToast(errMsg, 5);
-                        return errMsg;
-                    }
-                    if (res.DispatchedCount <= 0)
-                    {
-                        var zMsg = $"⚠ [{scopeLabel}] 沒有已升級的可遙控分頁{rErr}";
-                        ShowToast(zMsg, 5);
-                        return zMsg;
-                    }
-                    var okMsg = $"⚙ [{scopeLabel}] 已派發完整內建 AUTO 設置" + (alsoStartGameAuto ? "並開啟遊戲 AUTO" : "") + $"（{res.DispatchedCount} 隻）" + (res.FallbackCount > 0 ? $"（另有 {res.FallbackCount} 隻舊版）" : "") + rErr;
-                    ShowToast(okMsg, 5.5);
-                    AddAlertEvent("info", "內建AUTO設置", scopeLabel, $"批次套用內建 AUTO{(alsoStartGameAuto ? "並開掛" : "")}（{res.DispatchedCount} 隻）");
-                    return okMsg;
-                },
+                ApplyNativeAutoPatchAsync,
                 SaveOrDeleteAutoPresetAsync,
                 targetList,
                 sourceChar?.TabId)
@@ -634,14 +601,20 @@ public partial class MainWindow
             if (dlg.ShowDialog() == true)
             {
                 _savedGroupNativeAutoPatch = dlg.CurrentPatch;
+                if (_nativeAutoEditorReady && _savedGroupNativeAutoPatch != null)
+                    NativeAutoTabEditor?.HydrateFromPatch(_savedGroupNativeAutoPatch, "視窗儲存配置");
                 UpdateGhApplyNaUi();
                 _ = SaveOrDeleteAutoPresetAsync("set-active", "", _savedGroupNativeAutoPatch);
+                RefreshNativeAutoKpis();
                 ShowToast("✓ 已儲存群體內建 AUTO 配置（桌面／網頁共享，勾選「出發同步內建AUTO」即可於出發時一併套用）", 4.5);
             }
             else
             {
                 _savedGroupNativeAutoPatch = dlg.CurrentPatch;
+                if (_nativeAutoEditorReady && _savedGroupNativeAutoPatch != null)
+                    NativeAutoTabEditor?.HydrateFromPatch(_savedGroupNativeAutoPatch, "目前配置");
                 UpdateGhApplyNaUi();
+                RefreshNativeAutoKpis();
             }
         }
         catch (Exception ex)

@@ -105,7 +105,10 @@
                 <Border Background="#0A111F" BorderBrush="#1F2A40" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,9">
                     <DockPanel>
                         <TextBlock DockPanel.Dock="Left" Text="⭐ 此角常用點：" Foreground="#FCD34D" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                        <Button DockPanel.Dock="Right" Content="＋ 存入常用" Style="{StaticResource CsBtn}" Padding="7,3" FontSize="11" Click="AddFavBtn_Click"/>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="SaveGlobalFavBtn" Content="⭐ 存全域常用" Style="{StaticResource CsGoldBtn}" Padding="7,3" FontSize="11" Margin="6,0,5,0" Click="SaveGlobalFavBtn_Click" ToolTip="將目前主練功點存入全域常用地點，供所有角色與一鍵戰術列直接使用"/>
+                            <Button Content="＋ 存入常用" Style="{StaticResource CsBtn}" Padding="7,3" FontSize="11" Click="AddFavBtn_Click" ToolTip="存入此角色專屬常用點清單（最多 6 組）"/>
+                        </StackPanel>
                         <WrapPanel x:Name="FavsWrap" Orientation="Horizontal" VerticalAlignment="Center"/>
                     </DockPanel>
                 </Border>
@@ -114,8 +117,9 @@
                 <Border Background="#0B1322" BorderBrush="#256D65" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,9">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,8">
-                            <TextBlock DockPanel.Dock="Left" Text="🎯 主練功點（Primary Spot）" FontSize="12.5" FontWeight="Bold" Foreground="#6EE7B7" VerticalAlignment="Center"/>
+                            <TextBlock DockPanel.Dock="Left" Text="🎯 練功點 1（主練功點 / Primary Spot）" FontSize="12.5" FontWeight="Bold" Foreground="#6EE7B7" VerticalAlignment="Center"/>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <ComboBox x:Name="CopyFromCharCombo" Width="168" Margin="0,0,6,0" ToolTip="快速載入其他已設點角色的主/備用點與守衛設定" SelectionChanged="CopyFromCharCombo_SelectionChanged"/>
                                 <Button Content="📍 帶入角色目前位置" Style="{StaticResource CsGoldBtn}" Margin="0,0,6,0" Click="UseCurPrimary_Click"/>
                                 <Button Content="⇄ 主備互換" Style="{StaticResource CsBtn}" Click="SwapPB_Click"/>
                             </StackPanel>
@@ -130,12 +134,17 @@
                             <ComboBox x:Name="PrimaryPickerCombo" Grid.Column="2" SelectionChanged="PrimaryPickerCombo_SelectionChanged"/>
                         </Grid>
                         <WrapPanel Margin="0,0,0,7">
-                            <TextBlock Text="名稱" Style="{StaticResource CsLbl}"/><TextBox x:Name="PNameBox" Style="{StaticResource CsInp}" Width="165" Margin="0,0,8,0"/>
-                            <TextBlock Text="地圖ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="PMapBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
-                            <TextBlock Text="X" Style="{StaticResource CsLbl}"/><TextBox x:Name="PXBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
-                            <TextBlock Text="Y" Style="{StaticResource CsLbl}"/><TextBox x:Name="PYBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
-                            <TextBlock Text="傳送ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="PTpBox" Style="{StaticResource CsInp}" Width="68" Text="0" Margin="0,0,8,0"/>
-                            <TextBlock Text="傲慢樓" Style="{StaticResource CsLbl}"/><TextBox x:Name="PToiBox" Style="{StaticResource CsInp}" Width="52" Text="0"/>
+                            <TextBlock Text="名稱" Style="{StaticResource CsLbl}"/><TextBox x:Name="PNameBox" Style="{StaticResource CsInp}" Width="155" Margin="0,0,8,0"/>
+                            <TextBlock Text="地圖ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="PMapBox" Style="{StaticResource CsInp}" Width="62" Margin="0,0,8,0"/>
+                            <TextBlock Text="X" Style="{StaticResource CsLbl}"/><TextBox x:Name="PXBox" Style="{StaticResource CsInp}" Width="62" Margin="0,0,6,0"/>
+                            <TextBlock Text="Y" Style="{StaticResource CsLbl}"/><TextBox x:Name="PYBox" Style="{StaticResource CsInp}" Width="62" Margin="0,0,4,0"/>
+                            <Button Content="←2" Tag="-2,0" Style="{StaticResource CsBtn}" Padding="5,2" FontSize="10.5" Margin="0,0,2,0" Click="NudgePrimaryCoord_Click" ToolTip="主點 X -2"/>
+                            <Button Content="→2" Tag="2,0" Style="{StaticResource CsBtn}" Padding="5,2" FontSize="10.5" Margin="0,0,2,0" Click="NudgePrimaryCoord_Click" ToolTip="主點 X +2"/>
+                            <Button Content="↑2" Tag="0,-2" Style="{StaticResource CsBtn}" Padding="5,2" FontSize="10.5" Margin="0,0,2,0" Click="NudgePrimaryCoord_Click" ToolTip="主點 X/Y -2"/>
+                            <Button Content="↓2" Tag="0,2" Style="{StaticResource CsBtn}" Padding="5,2" FontSize="10.5" Margin="0,0,5,0" Click="NudgePrimaryCoord_Click" ToolTip="主點 Y +2"/>
+                            <Button Content="🎯 雷達編輯" Style="{StaticResource CsPriBtn}" Padding="7,2" FontSize="10.5" Margin="0,0,8,0" Click="OpenPrimaryCoordEditor_Click" ToolTip="開啟 2D 視覺化座標雷達編輯主點座標（點擊指定、九宮格微調、貼上解析）"/>
+                            <TextBlock Text="傳送ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="PTpBox" Style="{StaticResource CsInp}" Width="62" Text="0" Margin="0,0,6,0"/>
+                            <TextBlock Text="傲慢樓" Style="{StaticResource CsLbl}"/><TextBox x:Name="PToiBox" Style="{StaticResource CsInp}" Width="46" Text="0"/>
                         </WrapPanel>
                         <WrapPanel>
                             <TextBlock Text="抵達後AUTO" Style="{StaticResource CsLbl}"/>
@@ -150,16 +159,46 @@
                             <TextBlock Text="內建預設" Style="{StaticResource CsLbl}"/><ComboBox x:Name="PPresetCombo" Width="150" Margin="0,0,8,0"/>
                             <CheckBox x:Name="PTightChk" Content="緊密疊點" Foreground="#CBD5E1" VerticalAlignment="Center"/>
                         </WrapPanel>
+                        <!-- Primary Per-Spot Individual AUTO Config Panel -->
+                        <Border Background="#091726" BorderBrush="#1D4B55" BorderThickness="1" CornerRadius="7" Padding="8,6" Margin="0,7,0,0">
+                            <StackPanel>
+                                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,4">
+                                    <TextBlock Text="⚙ 主點專屬 AUTO：" Foreground="#5EEAD4" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <Button x:Name="EditPrimaryAutoBtn" Content="⚙ 詳細AUTO設置(6區)" Style="{StaticResource CsPriBtn}" Padding="8,2.5" FontSize="11" Margin="0,0,5,0" Click="EditPrimaryAuto_Click" ToolTip="開啟完整 6 大分區（狩獵/保命PVP/藥水/卷軸/魔法Buffs/召喚清單）專屬設定此主點"/>
+                                    <Button Content="🛡打幣" Tag="safe_farm" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,3,0" Click="QuickPrimaryAutoScenario_Click" ToolTip="一鍵套用「安全打幣」專屬AUTO至此主點"/>
+                                    <Button Content="🧗高壓" Tag="toi_high" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,3,0" Click="QuickPrimaryAutoScenario_Click" ToolTip="一鍵套用「傲慢高壓」專屬AUTO至此主點"/>
+                                    <Button Content="📍定點" Tag="stand_focus" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,3,0" Click="QuickPrimaryAutoScenario_Click" ToolTip="一鍵套用「原地定點」專屬AUTO至此主點"/>
+                                    <Button Content="⚔PVP" Tag="pvp_guard" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,5,0" Click="QuickPrimaryAutoScenario_Click" ToolTip="一鍵套用「防紅PVP」專屬AUTO至此主點"/>
+                                    <Button Content="📥抓現有AUTO" Style="{StaticResource CsGoldBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,4,0" Click="GrabLivePrimaryAuto_Click" ToolTip="直接擷取此角色目前遊戲內的完整 AUTO 設定綁定到此主點"/>
+                                    <Button x:Name="ClearPrimaryAutoBtn" Content="✕ 清除" Style="{StaticResource CsDangerBtn}" Padding="6,2" FontSize="10.5" Visibility="Collapsed" Click="ClearPrimaryAuto_Click"/>
+                                </WrapPanel>
+                                <WrapPanel x:Name="PrimaryAutoBadgesWrap" Orientation="Horizontal" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </Border>
 
                 <!-- Backup Spot Card -->
                 <Border Background="#0D1022" BorderBrush="#5B3FA6" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,9">
                     <StackPanel>
-                        <DockPanel Margin="0,0,0,8">
-                            <CheckBox x:Name="ChkBackupEn" DockPanel.Dock="Left" Content="🔀 啟用備用練功點（主點遭打飛／偏離達上限時自動切往備用點續掛）" Foreground="#D8B4FE" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Checked="BackupToggle_Changed" Unchecked="BackupToggle_Changed"/>
+                        <DockPanel Margin="0,0,0,6">
+                            <CheckBox x:Name="ChkBackupEn" DockPanel.Dock="Left" Content="🔀 啟用備用練功點（在練功點1遭玩家攻擊回村／偏離達上限時自動切往備用點續掛）" Foreground="#D8B4FE" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Checked="BackupToggle_Changed" Unchecked="BackupToggle_Changed"/>
                             <Button DockPanel.Dock="Right" Content="📍 帶入現位為備用點" Style="{StaticResource CsBtn}" Click="UseCurBackup_Click"/>
                         </DockPanel>
+                        <Border Background="#241936" BorderBrush="#7C4DFF" BorderThickness="1" CornerRadius="6" Padding="8,5" Margin="0,0,0,7">
+                            <WrapPanel VerticalAlignment="Center">
+                                <CheckBox x:Name="ChkPvpSwitchBackup" Content="⚔ 在練功點 1 被玩家攻擊回村後立即換備用點" IsChecked="True" Foreground="#FDE68A" FontWeight="SemiBold" FontSize="11.5" Margin="0,0,10,0" ToolTip="只要角色在練功點 1 遭敵對玩家攻擊，2 分鐘內回村後將自動切往備用練功點，正常回村補水仍回練功點 1！"/>
+                                <TextBlock Text="避險回點1(分)" Style="{StaticResource CsLbl}" Foreground="#C4B5FD"/>
+                                <TextBox x:Name="AutoReturnMinBox" Style="{StaticResource CsInp}" Width="44" Text="0" Margin="0,0,8,0" ToolTip="在備用點平穩掛滿幾分鐘後自動切回練功點 1（0 = 不自動切回）"/>
+                                <TextBlock Text="備用點被攻回村" Style="{StaticResource CsLbl}" Foreground="#FCA5A5"/>
+                                <ComboBox x:Name="BackupPvpCombo" Width="138" SelectedIndex="0" ToolTip="備用點也遭玩家攻擊並回村時的保護動作">
+                                    <ComboBoxItem Content="💤 安全休息(防送頭)" Tag="rest"/>
+                                    <ComboBoxItem Content="⭐ 接力常用點(3級)" Tag="next-favorite"/>
+                                    <ComboBoxItem Content="🔄 嘗試切回點1" Tag="swap-primary"/>
+                                    <ComboBoxItem Content="♾ 繼續返備用點" Tag="keep"/>
+                                </ComboBox>
+                            </WrapPanel>
+                        </Border>
                         <StackPanel x:Name="BackupFieldsPanel">
                             <Grid Margin="0,0,0,7">
                                 <Grid.ColumnDefinitions>
@@ -174,8 +213,13 @@
                                 <TextBlock Text="名稱" Style="{StaticResource CsLbl}"/><TextBox x:Name="BNameBox" Style="{StaticResource CsInp}" Width="165" Margin="0,0,8,0"/>
                                 <TextBlock Text="地圖ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="BMapBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
                                 <TextBlock Text="X" Style="{StaticResource CsLbl}"/><TextBox x:Name="BXBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
-                                <TextBlock Text="Y" Style="{StaticResource CsLbl}"/><TextBox x:Name="BYBox" Style="{StaticResource CsInp}" Width="66" Margin="0,0,8,0"/>
-                                <TextBlock Text="傳送ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="BTpBox" Style="{StaticResource CsInp}" Width="68" Text="0"/>
+                                <TextBlock Text="Y" Style="{StaticResource CsLbl}"/><TextBox x:Name="BYBox" Style="{StaticResource CsInp}" Width="62" Margin="0,0,4,0"/>
+                                <Button Content="←2" Tag="-2,0" Style="{StaticResource CsBtn}" Padding="5,2" FontSize="10.5" Margin="0,0,2,0" Click="NudgeBackupCoord_Click" ToolTip="備用點 X -2"/>
+                                <Button Content="→2" Tag="2,0" Style="{StaticResource CsBtn}" Padding="5,2" FontSize="10.5" Margin="0,0,2,0" Click="NudgeBackupCoord_Click" ToolTip="備用點 X +2"/>
+                                <Button Content="↑2" Tag="0,-2" Style="{StaticResource CsBtn}" Padding="5,2" FontSize="10.5" Margin="0,0,2,0" Click="NudgeBackupCoord_Click" ToolTip="備用點 Y -2"/>
+                                <Button Content="↓2" Tag="0,2" Style="{StaticResource CsBtn}" Padding="5,2" FontSize="10.5" Margin="0,0,5,0" Click="NudgeBackupCoord_Click" ToolTip="備用點 Y +2"/>
+                                <Button Content="🎯 雷達編輯" Style="{StaticResource CsPriBtn}" Padding="7,2" FontSize="10.5" Margin="0,0,8,0" Click="OpenBackupCoordEditor_Click" ToolTip="開啟 2D 視覺化座標雷達編輯備用點座標"/>
+                                <TextBlock Text="傳送ID" Style="{StaticResource CsLbl}"/><TextBox x:Name="BTpBox" Style="{StaticResource CsInp}" Width="62" Text="0"/>
                             </WrapPanel>
                             <WrapPanel>
                                 <TextBlock Text="備用AUTO" Style="{StaticResource CsLbl}"/>
@@ -188,6 +232,23 @@
                                 <TextBlock Text="巡邏半徑" Style="{StaticResource CsLbl}"/><TextBox x:Name="BPatrolBox" Style="{StaticResource CsInp}" Width="48" Text="16" Margin="0,0,8,0"/>
                                 <TextBlock Text="備用內建預設" Style="{StaticResource CsLbl}"/><ComboBox x:Name="BPresetCombo" Width="150"/>
                             </WrapPanel>
+                            <!-- Backup Per-Spot Individual AUTO Config Panel -->
+                            <Border Background="#110E29" BorderBrush="#4C3285" BorderThickness="1" CornerRadius="7" Padding="8,6" Margin="0,7,0,0">
+                                <StackPanel>
+                                    <WrapPanel VerticalAlignment="Center" Margin="0,0,0,4">
+                                        <TextBlock Text="⚙ 備用點專屬 AUTO：" Foreground="#D8B4FE" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <Button x:Name="EditBackupAutoBtn" Content="⚙ 詳細AUTO設置(6區)" Style="{StaticResource CsPriBtn}" Padding="8,2.5" FontSize="11" Margin="0,0,5,0" Click="EditBackupAuto_Click" ToolTip="獨立設定切往備用點時要自動套用的完整 6 大分區遊戲 AUTO 參數"/>
+                                        <Button Content="🛡打幣" Tag="safe_farm" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,3,0" Click="QuickBackupAutoScenario_Click"/>
+                                        <Button Content="🧗高壓" Tag="toi_high" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,3,0" Click="QuickBackupAutoScenario_Click"/>
+                                        <Button Content="📍定點" Tag="stand_focus" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,3,0" Click="QuickBackupAutoScenario_Click"/>
+                                        <Button Content="⚔PVP" Tag="pvp_guard" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,5,0" Click="QuickBackupAutoScenario_Click"/>
+                                        <Button Content="📋複製主點" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,4,0" Click="CopyPrimaryAutoToBackup_Click" ToolTip="把主點的專屬 AUTO 複製到備用點再微調"/>
+                                        <Button Content="📥抓現有" Style="{StaticResource CsGoldBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,4,0" Click="GrabLiveBackupAuto_Click"/>
+                                        <Button x:Name="ClearBackupAutoBtn" Content="✕ 清除" Style="{StaticResource CsDangerBtn}" Padding="6,2" FontSize="10.5" Visibility="Collapsed" Click="ClearBackupAuto_Click"/>
+                                    </WrapPanel>
+                                    <WrapPanel x:Name="BackupAutoBadgesWrap" Orientation="Horizontal" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </StackPanel>
                 </Border>
@@ -195,26 +256,65 @@
                 <!-- Guard & Schedule Overrides -->
                 <Border Background="#0B111E" BorderBrush="#1F2A40" BorderThickness="1" CornerRadius="8" Padding="12,10">
                     <StackPanel>
-                        <TextBlock Text="🛡 單角色守衛策略・排程・分組（數字留空沿用全域預設）" FontSize="12" FontWeight="Bold" Foreground="#93C5FD" Margin="0,0,0,8"/>
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock DockPanel.Dock="Left" Text="🛡 單角色守衛策略・排程・分組（數字留空沿用全域預設）" FontSize="12" FontWeight="Bold" Foreground="#93C5FD" VerticalAlignment="Center"/>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="🗺 全圖自由掛" Tag="freemap" Style="{StaticResource CsPriBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="GuardPreset_Click" ToolTip="同圖自由打（走遠不拉回，只管離圖／回村／死亡返場）"/>
+                                <Button Content="🧙 法妖回魔" Tag="caster" Style="{StaticResource CsBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="GuardPreset_Click" ToolTip="同圖自由打 · 返場血≥70% · 魔≥65% · 負重&lt;75% · 被攻切備用"/>
+                                <Button Content="🛡 保守防紅" Tag="safe" Style="{StaticResource CsBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="GuardPreset_Click" ToolTip="偏離24格 · 上限2次 · 達上限切備用點 · 返場血≥70%"/>
+                                <Button Content="⚔ 積極掛幣" Tag="aggro" Style="{StaticResource CsBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="GuardPreset_Click" ToolTip="偏離32格 · 上限5次 · 無限重返 · 返場血≥55%"/>
+                                <Button Content="💤 穩健休息" Tag="steady" Style="{StaticResource CsBtn}" Padding="7,2.5" FontSize="10.5" Click="GuardPreset_Click" ToolTip="偏離28格 · 上限3次 · 達上限回城休息 · 返場血≥65%"/>
+                            </StackPanel>
+                        </DockPanel>
                         <WrapPanel Margin="0,0,0,7">
+                            <TextBlock Text="🧭 尋路策略" Style="{StaticResource CsLbl}" Foreground="#7EF7D4"/>
+                            <ComboBox x:Name="RoutePolicyCombo" Width="305" Margin="0,0,10,0" SelectedIndex="1" ToolTip="依照前往此練功點的路線難度，決定途中死亡或回村時的重試／換路策略">
+                                <ComboBoxItem Content="1. 原路持續嘗試，最多三次死亡&amp;回村暫停" Tag="retry-3-pause"/>
+                                <ComboBoxItem Content="2. 原路持續嘗試2次，連續死亡或回村更換" Tag="retry-2-switch"/>
+                                <ComboBoxItem Content="3. 原路尋路，死亡或回村就換路線" Tag="switch-on-1"/>
+                            </ComboBox>
+                            <TextBlock Text="守點模式" Style="{StaticResource CsLbl}" Foreground="#7EF7D4"/>
+                            <ComboBox x:Name="DriftModeCombo" Width="178" Margin="0,0,8,0" SelectedIndex="0" ToolTip="控制角色開啟 AUTO 走遠後的行為">
+                                <ComboBoxItem Content="🌐 跟隨全域預設" Tag=""/>
+                                <ComboBoxItem Content="🗺 同圖自由打（走遠不拉回）" Tag="free-map"/>
+                                <ComboBoxItem Content="📏 限距拉回（超距回原點）" Tag="leash"/>
+                                <ComboBoxItem Content="📌 嚴格原地死守（不追怪）" Tag="anchor"/>
+                                <ComboBoxItem Content="🚀 抵達放手（送達不拉回）" Tag="once"/>
+                            </ComboBox>
+                            <TextBlock Text="偏離格數" Style="{StaticResource CsLbl}"/><TextBox x:Name="DriftBox" Style="{StaticResource CsInp}" Width="50" Margin="0,0,6,0" ToolTip="0 = 同圖不限距；6～300 = 超過格數拉回（留空跟隨全域）"/>
+                            <CheckBox x:Name="ChkCountLeashAsDrift" Content="超距拉回計入上限" Foreground="#CBD5E1" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="未勾選（預設）：追怪走遠自動回原點不會累加停掛次數；勾選後才會與被打飛／回村一起累計上限"/>
                             <TextBlock Text="達上限動作" Style="{StaticResource CsLbl}"/>
                             <ComboBox x:Name="OnLimitCombo" Width="154" Margin="0,0,8,0" SelectedIndex="0">
                                 <ComboBoxItem Content="💤 回城安全休息" Tag="rest"/>
                                 <ComboBoxItem Content="🔀 自動切換備用點續掛" Tag="fallback"/>
                                 <ComboBoxItem Content="♾ 無限重返不休息" Tag="keep"/>
                             </ComboBox>
-                            <TextBlock Text="偏離半徑" Style="{StaticResource CsLbl}"/><TextBox x:Name="DriftBox" Style="{StaticResource CsInp}" Width="54" Margin="0,0,8,0"/>
-                            <TextBlock Text="上限次數" Style="{StaticResource CsLbl}"/><TextBox x:Name="MaxRetBox" Style="{StaticResource CsInp}" Width="50" Margin="0,0,8,0"/>
-                            <TextBlock Text="回點等(秒)" Style="{StaticResource CsLbl}"/><TextBox x:Name="DelayBox" Style="{StaticResource CsInp}" Width="50" Margin="0,0,8,0"/>
-                            <TextBlock Text="回點血%" Style="{StaticResource CsLbl}"/><TextBox x:Name="MinHpBox" Style="{StaticResource CsInp}" Width="48" Text="60" Margin="0,0,8,0"/>
-                            <TextBlock Text="低金幣門檻" Style="{StaticResource CsLbl}"/><TextBox x:Name="MinGoldBox" Style="{StaticResource CsInp}" Width="78" Text="0"/>
+                            <TextBlock Text="上限次數" Style="{StaticResource CsLbl}"/><TextBox x:Name="MaxRetBox" Style="{StaticResource CsInp}" Width="46" Margin="0,0,6,0"/>
+                            <TextBlock Text="回點等(秒)" Style="{StaticResource CsLbl}"/><TextBox x:Name="DelayBox" Style="{StaticResource CsInp}" Width="46" Margin="0,0,6,0"/>
+                            <TextBlock Text="回點血%" Style="{StaticResource CsLbl}"/><TextBox x:Name="MinHpBox" Style="{StaticResource CsInp}" Width="44" Text="60" Margin="0,0,6,0"/>
+                            <TextBlock Text="回點魔%" Style="{StaticResource CsLbl}" Foreground="#7DD3FC"/><TextBox x:Name="MinMpBox" Style="{StaticResource CsInp}" Width="42" Text="0" Margin="0,0,6,0" ToolTip="城鎮安全區魔力低於此%時等待回魔再出門（0 = 不限；法師／妖精建議設 60～75）"/>
+                            <TextBlock Text="負重&lt;%" Style="{StaticResource CsLbl}" Foreground="#7EF7D4"/><TextBox x:Name="MaxWeightBox" Style="{StaticResource CsInp}" Width="40" Text="0" Margin="0,0,6,0" ToolTip="城鎮負重高於此%時等待整理完畢再出發（0 = 不限）"/>
+                            <TextBlock Text="低產換點(分)" Style="{StaticResource CsLbl}" Foreground="#FDE68A"/><TextBox x:Name="LowYieldMinBox" Style="{StaticResource CsInp}" Width="38" Text="0" Margin="0,0,6,0" ToolTip="主點連續低產幾分鐘後自動切備用點（0 = 關閉）"/>
+                            <TextBlock Text="低金幣" Style="{StaticResource CsLbl}"/><TextBox x:Name="MinGoldBox" Style="{StaticResource CsInp}" Width="66" Text="0"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,7">
+                            <TextBlock Text="👥 人潮換點≥" Style="{StaticResource CsLbl}" Foreground="#93C5FD"/><TextBox x:Name="MaxCrowdBox" Style="{StaticResource CsInp}" Width="36" Text="0" Margin="0,0,3,0" ToolTip="周邊非盟友玩家達此人數以上持續設定分鐘即切備用點（0 = 關閉）"/>
+                            <TextBlock Text="人/" Style="{StaticResource CsLbl}"/><TextBox x:Name="CrowdMinBox" Style="{StaticResource CsInp}" Width="34" Text="5" Margin="0,0,8,0"/>
+                            <TextBlock Text="🚨 紅名撤離≥" Style="{StaticResource CsLbl}" Foreground="#FDA4AF"/><TextBox x:Name="EvadeHostilesBox" Style="{StaticResource CsInp}" Width="36" Text="0" Margin="0,0,8,0" ToolTip="周邊敵對紅名達此人數立即回村切備用點（0 = 關閉）"/>
+                            <TextBlock Text="🔄 輪換(分)" Style="{StaticResource CsLbl}" Foreground="#C4B5FD"/><TextBox x:Name="RotateMinBox" Style="{StaticResource CsInp}" Width="40" Text="0" Margin="0,0,8,0" ToolTip="掛滿幾分鐘自動輪換至備用／常用點（0 = 關閉）"/>
+                            <TextBlock Text="🧪 紅水≥" Style="{StaticResource CsLbl}" Foreground="#7EF7D4"/><TextBox x:Name="MinHpPotsBox" Style="{StaticResource CsInp}" Width="40" Text="0" Margin="0,0,6,0"/>
+                            <TextBlock Text="📜 瞬卷≥" Style="{StaticResource CsLbl}" Foreground="#7EF7D4"/><TextBox x:Name="MinTpScrollsBox" Style="{StaticResource CsInp}" Width="40" Text="0"/>
                         </WrapPanel>
                         <WrapPanel>
                             <CheckBox x:Name="ChkSched" Content="⏰ 啟用時段排程" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                            <TextBox x:Name="HoursBox" Style="{StaticResource CsInp}" Width="108" Text="00:00-24:00" Margin="0,0,10,0"/>
-                            <TextBlock Text="優先級(1-9)" Style="{StaticResource CsLbl}"/><TextBox x:Name="PrioBox" Style="{StaticResource CsInp}" Width="42" Text="5" Margin="0,0,10,0"/>
-                            <TextBlock Text="分組" Style="{StaticResource CsLbl}"/><TextBox x:Name="GroupBox" Style="{StaticResource CsInp}" Width="110" Margin="0,0,10,0"/>
-                            <TextBlock Text="備註" Style="{StaticResource CsLbl}"/><TextBox x:Name="NoteBox" Style="{StaticResource CsInp}" Width="210"/>
+                            <TextBox x:Name="HoursBox" Style="{StaticResource CsInp}" Width="102" Text="00:00-24:00" Margin="0,0,4,0"/>
+                            <Button Content="全天" Tag="00:00-24:00" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,3,0" Click="SchedPreset_Click"/>
+                            <Button Content="日間" Tag="08:00-23:00" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,3,0" Click="SchedPreset_Click"/>
+                            <Button Content="夜間" Tag="23:00-08:00" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,3,0" Click="SchedPreset_Click"/>
+                            <Button Content="掛通宵" Tag="22:00-09:00" Style="{StaticResource CsBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,8,0" Click="SchedPreset_Click"/>
+                            <TextBlock Text="優先級(1-9)" Style="{StaticResource CsLbl}"/><TextBox x:Name="PrioBox" Style="{StaticResource CsInp}" Width="38" Text="5" Margin="0,0,8,0"/>
+                            <TextBlock Text="分組" Style="{StaticResource CsLbl}"/><TextBox x:Name="GroupBox" Style="{StaticResource CsInp}" Width="96" Margin="0,0,8,0"/>
+                            <TextBlock Text="備註" Style="{StaticResource CsLbl}"/><TextBox x:Name="NoteBox" Style="{StaticResource CsInp}" Width="155"/>
                         </WrapPanel>
                     </StackPanel>
                 </Border>

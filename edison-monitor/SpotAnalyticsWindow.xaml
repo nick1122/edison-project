@@ -1,0 +1,257 @@
+<Window x:Class="EdisonMonitor.SpotAnalyticsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="📊 練功點效率排行榜・健康體檢・聯防避險與排程中心"
+        Width="1120" Height="730" MinWidth="920" MinHeight="580"
+        WindowStartupLocation="CenterOwner"
+        Background="#080D17" Foreground="#F3F6FC"
+        FontFamily="Segoe UI, Microsoft JhengHei UI"
+        PreviewKeyDown="Window_PreviewKeyDown">
+    <Window.Resources>
+        <Style x:Key="SaBtn" TargetType="Button">
+            <Setter Property="Background" Value="#142034"/>
+            <Setter Property="Foreground" Value="#E2EBF8"/>
+            <Setter Property="BorderBrush" Value="#273B5E"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,4"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SaPriBtn" BasedOn="{StaticResource SaBtn}" TargetType="Button">
+            <Setter Property="Background" Value="#0F3C3D"/>
+            <Setter Property="Foreground" Value="#7EF7D4"/>
+            <Setter Property="BorderBrush" Value="#288B83"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+        </Style>
+        <Style x:Key="SaGoldBtn" BasedOn="{StaticResource SaBtn}" TargetType="Button">
+            <Setter Property="Background" Value="#36280E"/>
+            <Setter Property="Foreground" Value="#FDE68A"/>
+            <Setter Property="BorderBrush" Value="#B48324"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style x:Key="SaDangerBtn" BasedOn="{StaticResource SaBtn}" TargetType="Button">
+            <Setter Property="Background" Value="#3E1421"/>
+            <Setter Property="Foreground" Value="#FDA4AF"/>
+            <Setter Property="BorderBrush" Value="#9F2C45"/>
+        </Style>
+        <Style x:Key="SaInp" TargetType="TextBox">
+            <Setter Property="Background" Value="#0C1424"/>
+            <Setter Property="Foreground" Value="#F3F6FC"/>
+            <Setter Property="BorderBrush" Value="#263959"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="6,3"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="12,10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#0E2230" BorderBrush="#236578" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,8">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="📊 練功點效率分析・體檢・避險與排程中心" FontSize="15" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center"/>
+                    <Border x:Name="HealthBadgeBorder" Background="#0D352A" BorderBrush="#267963" BorderThickness="1" CornerRadius="9" Padding="9,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="HealthScoreText" Text="🩺 健康度：100 / 100" FontSize="11.5" FontWeight="Bold" Foreground="#6EE7B7"/>
+                    </Border>
+                    <Border Background="#132238" BorderBrush="#2C4A73" BorderThickness="1" CornerRadius="9" Padding="9,2" Margin="6,0,0,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="MedianGoldText" Text="艦隊中位時薪：—" FontSize="11" Foreground="#93C5FD"/>
+                    </Border>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="🔄 立即採樣刷新" Style="{StaticResource SaPriBtn}" Margin="0,0,5,0" Click="SampleRefreshBtn_Click"/>
+                    <Button Content="📈 低產自動遷移" Style="{StaticResource SaGoldBtn}" Margin="0,0,5,0" Click="MigrateLowYieldBtn_Click" ToolTip="將低於中位時薪 65% 的掛機角色自動遷移至有空位的 S/A 級練功點"/>
+                    <Button Content="✕ 關閉" Style="{StaticResource SaBtn}" Click="CloseBtn_Click"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Diagnostic Recommendations Strip -->
+        <Border x:Name="DiagBanner" Grid.Row="1" Background="#1E182E" BorderBrush="#6B46C1" BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,0,0,8">
+            <TextBlock x:Name="DiagRecommendationsText" Text="✅ 正在載入艦隊體檢分析…" Foreground="#E9D5FF" FontSize="11.5" TextWrapping="Wrap"/>
+        </Border>
+
+        <!-- Main 4-Tab Workspace -->
+        <TabControl Grid.Row="2" Background="#0A101C" BorderBrush="#1F2C44">
+            <!-- Tab 1: Efficiency Leaderboard & Sparkline -->
+            <TabItem Header="🏆 效率排行榜 &amp; 趨勢">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="138"/>
+                    </Grid.RowDefinitions>
+                    <DataGrid x:Name="LeaderboardGrid" Grid.Row="0" AutoGenerateColumns="False" IsReadOnly="True"
+                              SelectionChanged="LeaderboardGrid_SelectionChanged"
+                              Background="#0A101C" Foreground="#F3F6FC" RowBackground="#0C1322" AlternatingRowBackground="#10192C"
+                              BorderBrush="#1F2C44" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#192338"
+                              HeadersVisibility="Column" RowHeight="34">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="#" Binding="{Binding Rank}" Width="38"/>
+                            <DataGridTextColumn Header="評級" Binding="{Binding GradeBadge}" Width="76"/>
+                            <DataGridTextColumn Header="練功點" Binding="{Binding SpotName}" Width="1.4*" MinWidth="130"/>
+                            <DataGridTextColumn Header="在線/掛機" Binding="{Binding OnlineText}" Width="84"/>
+                            <DataGridTextColumn Header="均時薪" Binding="{Binding AvgGoldText}" SortMemberPath="AvgGoldPerHour" Width="96"/>
+                            <DataGridTextColumn Header="峰值時薪" Binding="{Binding PeakGoldText}" SortMemberPath="PeakGoldPerHour" Width="96"/>
+                            <DataGridTextColumn Header="擊殺/h" Binding="{Binding AvgKillsPerHour}" Width="70"/>
+                            <DataGridTextColumn Header="附近人潮" Binding="{Binding CrowdText}" Width="76"/>
+                            <DataGridTextColumn Header="累計掛機" Binding="{Binding HuntMinText}" Width="82"/>
+                            <DataGridTextColumn Header="最佳職業" Binding="{Binding BestClassLabel}" Width="80"/>
+                            <DataGridTextColumn Header="安全狀態" Binding="{Binding RiskLabel}" Width="96"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <!-- Sparkline Trend Card -->
+                    <Border Grid.Row="1" Background="#0C1524" BorderBrush="#21465C" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,8,0,0">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <DockPanel Grid.Row="0" Margin="0,0,0,4">
+                                <TextBlock x:Name="SparkTitleText" DockPanel.Dock="Left" Text="📈 點選上方任一練功點以檢視近 12 期時薪趨勢走勢圖" Foreground="#7EF7D4" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center"/>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button Content="🚨 標記高危避險" Style="{StaticResource SaDangerBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,5,0" Click="MarkSelectedDangerBtn_Click"/>
+                                    <Button Content="🧹 重置此點歷史" Style="{StaticResource SaBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,5,0" Click="ResetSelectedHistBtn_Click"/>
+                                    <Button Content="🗑 清空全部歷史" Style="{StaticResource SaDangerBtn}" Padding="7,2.5" FontSize="10.5" Click="ResetAllHistBtn_Click"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Canvas x:Name="SparkCanvas" Grid.Row="1" Background="#080E1A" ClipToBounds="True" SizeChanged="SparkCanvas_SizeChanged"/>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 2: Active Danger Zones -->
+            <TabItem Header="🚨 聯防避險冷卻區">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Background="#1E111A" BorderBrush="#7A2438" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,8">
+                        <WrapPanel VerticalAlignment="Center">
+                            <TextBlock Text="🚨 手動標記避險點：" Foreground="#FDA4AF" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock Text="名稱" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <TextBox x:Name="DzNameBox" Style="{StaticResource SaInp}" Width="150" Margin="0,0,8,0"/>
+                            <TextBlock Text="地圖ID" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <TextBox x:Name="DzMapBox" Style="{StaticResource SaInp}" Width="64" Margin="0,0,8,0"/>
+                            <TextBlock Text="冷卻(分)" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <TextBox x:Name="DzMinBox" Style="{StaticResource SaInp}" Width="48" Text="20" Margin="0,0,8,0"/>
+                            <Button Content="🚨 立即標記撤離" Style="{StaticResource SaDangerBtn}" Margin="0,0,6,0" Click="AddDangerZoneBtn_Click"/>
+                            <Button Content="🧹 全部解除避險" Style="{StaticResource SaBtn}" Click="ClearAllDangerBtn_Click"/>
+                        </WrapPanel>
+                    </Border>
+                    <DataGrid x:Name="DangerZonesGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
+                              Background="#0A101C" Foreground="#F3F6FC" RowBackground="#0C1322" AlternatingRowBackground="#10192C"
+                              BorderBrush="#1F2C44" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#192338"
+                              HeadersVisibility="Column" RowHeight="36">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="練功點" Binding="{Binding SpotName}" Width="1.2*"/>
+                            <DataGridTextColumn Header="地圖ID" Binding="{Binding MapId}" Width="76"/>
+                            <DataGridTextColumn Header="剩餘冷卻" Binding="{Binding RemainText}" Width="105"/>
+                            <DataGridTextColumn Header="避險原因" Binding="{Binding Reason}" Width="2.5*"/>
+                            <DataGridTemplateColumn Header="操作" Width="100">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Content="✅ 解除" Style="{StaticResource SaPriBtn}" Padding="6,2" FontSize="10.5" Click="ClearOneDangerBtn_Click"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 3: Day/Night Plan Schedules -->
+            <TabItem Header="⏰ 日夜方案自動排程">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Background="#0D182A" BorderBrush="#28466E" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,8">
+                        <WrapPanel VerticalAlignment="Center">
+                            <TextBlock Text="⏰ 新增每日自動換方案排程：" Foreground="#93C5FD" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBlock Text="時間(HH:MM)" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <TextBox x:Name="SchedTimeBox" Style="{StaticResource SaInp}" Width="72" Text="23:00" Margin="0,0,8,0"/>
+                            <TextBlock Text="艦隊方案" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <ComboBox x:Name="SchedPlanCombo" Width="190" Margin="0,0,8,0"/>
+                            <CheckBox x:Name="SchedDispatchChk" Content="切換後立即錯峰出發" IsChecked="True" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <Button Content="＋ 新增排程" Style="{StaticResource SaPriBtn}" Click="AddPlanSchedBtn_Click"/>
+                        </WrapPanel>
+                    </Border>
+                    <DataGrid x:Name="PlanSchedGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
+                              Background="#0A101C" Foreground="#F3F6FC" RowBackground="#0C1322" AlternatingRowBackground="#10192C"
+                              BorderBrush="#1F2C44" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#192338"
+                              HeadersVisibility="Column" RowHeight="36">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="狀態" Binding="{Binding EnabledBadge}" Width="80"/>
+                            <DataGridTextColumn Header="每日時間" Binding="{Binding TimeHHMM}" Width="90"/>
+                            <DataGridTextColumn Header="套用方案" Binding="{Binding PlanName}" Width="1.5*"/>
+                            <DataGridTextColumn Header="立即出發" Binding="{Binding DispatchLabel}" Width="90"/>
+                            <DataGridTextColumn Header="上次觸發日" Binding="{Binding LastTriggeredDate}" Width="110"/>
+                            <DataGridTemplateColumn Header="操作" Width="140">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Content="開/關" Style="{StaticResource SaGoldBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,4,0" Click="TogglePlanSchedBtn_Click"/>
+                                            <Button Content="🗑 刪除" Style="{StaticResource SaDangerBtn}" Padding="6,2" FontSize="10.5" Click="DeletePlanSchedBtn_Click"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 4: Spot Event Timeline -->
+            <TabItem Header="📜 練功點事件時間軸">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <WrapPanel Grid.Row="0" Margin="0,0,0,6" VerticalAlignment="Center">
+                        <TextBlock Text="篩選點位名稱：" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox x:Name="TlFilterBox" Style="{StaticResource SaInp}" Width="160" Margin="0,0,8,0"/>
+                        <Button Content="🔍 刷新時間軸" Style="{StaticResource SaPriBtn}" Click="RefreshTimelineBtn_Click"/>
+                    </WrapPanel>
+                    <DataGrid x:Name="TimelineGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
+                              Background="#0A101C" Foreground="#F3F6FC" RowBackground="#0C1322" AlternatingRowBackground="#10192C"
+                              BorderBrush="#1F2C44" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#192338"
+                              HeadersVisibility="Column" RowHeight="32">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="時間" Binding="{Binding TimeText}" Width="86"/>
+                            <DataGridTextColumn Header="事件" Binding="{Binding Code}" Width="118"/>
+                            <DataGridTextColumn Header="角色" Binding="{Binding CharName}" Width="115"/>
+                            <DataGridTextColumn Header="練功點" Binding="{Binding SpotName}" Width="130"/>
+                            <DataGridTextColumn Header="詳細訊息" Binding="{Binding Msg}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <!-- Footer -->
+        <Border Grid.Row="3" Background="#0D1422" BorderBrush="#1F2C44" BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,8,0,0">
+            <TextBlock x:Name="FooterText" Text="提示：系統每 60 秒自動採樣正在掛機的練功點產出並累積歷史評級。" Foreground="#94A3B8" FontSize="11"/>
+        </Border>
+    </Grid>
+</Window>

@@ -473,6 +473,17 @@ public partial class MainWindow
         catch (Exception ex) { ShowToast($"⚠ 無法開啟瀏覽器：{ex.Message}"); }
     }
 
+    private void Open3dDynamicsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (HeaderOptsPopup != null) HeaderOptsPopup.IsOpen = false;
+        try
+        {
+            Process.Start(new ProcessStartInfo($"http://127.0.0.1:{_port}/monitor/3d") { UseShellExecute = true });
+            AppendSysOpsLog($"🧊 已於預設瀏覽器開啟 3D 運行動態全景圖 (http://127.0.0.1:{_port}/monitor/3d)");
+        }
+        catch (Exception ex) { ShowToast($"⚠ 無法開啟瀏覽器：{ex.Message}"); }
+    }
+
     private void SysClearLogBtn_Click(object sender, RoutedEventArgs e)
     {
         _sysOpsLogs.Clear();

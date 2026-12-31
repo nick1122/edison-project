@@ -77,7 +77,7 @@ function fixture(ws = true, boot = {gen: 1}) {
     },
     monitorHandleControlCmd: cmd => commands.push(cmd.id), monitorSyncTabTitle: no, monitorProbeOutboundIp: no,
     monitorBuildHuntCatalog: () => [{id: 1}], monitorGetDeviceSpecInfo: empty, monitorOutboundIpState: {},
-    edHumanEnsurePersona: empty, __edHumanRt: {}, edIsCharDeadNow: () => false, liveStats: {}, squad: {},
+    edHumanEnsurePersona: empty, __edHumanRt: {}, __edSpotRt: {}, edIsCharDeadNow: () => false, liveStats: {}, squad: {},
     groupHunt: {}, groupHuntTerminalReason: () => '', edKnockoutRt: {}, autoMessage: '', autoStopReason: '',
     myAutoOn: false, loginState: empty, loginComputeStage: () => 'in-world', loginResolveTabAccount: empty,
     loginPassword: '', readLoginSecret: no, loginIsSharedProfile: () => true, loginFlow: {}, loginReloadState: empty,
@@ -266,4 +266,25 @@ test('bye, BFCache restoration and hot updates share a monotonic safe sequence a
   const seqs = [...f.requests, ...next.requests].map(r => r.body.reportSeq);
   assert.equal(seqs.length,4);
   assert.ok(seqs.every((n,i) => Number.isSafeInteger(n) && (i===0 ? n===f.now()*1000 : n>seqs[i-1])));
+});
+
+test('HTTP squad polling uses a short hold with a breathing gap and yields for monitor reports', () => {
+  const f = fixture(false);
+  f.ctx.__r0.L1_MOD.squadRole = 'member';
+  f.sync();
+  assert.equal(f.requests.length, 1);
+  const poll1 = f.requests[0];
+  assert.match(poll1.url, /\/api\/squad\/poll\?/);
+  const waitMatch = poll1.url.match(/[?&]wait=(\d+)/);
+  assert.ok(waitMatch && Number(waitMatch[1]) <= 2000, 'HTTP poll wait should stay well under report timeout');
+  poll1.reply({ok: true, seq: 1, bootId: 'b1', events: []});
+  f.flush();
+  assert.equal(f.requests.length, 1, 'empty poll leaves a breathing gap before reopening');
+  f.advance(140);
+  assert.equal(f.requests.length, 2);
+  const poll2 = f.requests[1];
+  assert.match(poll2.url, /\/api\/squad\/poll\?/);
+  f.force();
+  assert.equal(poll2.aborted, true, 'telemetry report yields the active HTTP long-poll');
+  assert.match(f.requests[2].url, /\/api\/monitor\/report\?/);
 });

@@ -220,4 +220,149 @@ test('autoSummon UI includes Elf summon skill selector and dynamic reagent label
   assert.match(SOURCE, /妖精・召喚強力屬性精靈/);
   assert.match(SOURCE, /妖精・召喚屬性精靈/);
   assert.match(SOURCE, /魔法寶石／精靈玉不足時自動購買/);
+  assert.match(SOURCE, /value="remote-or-market"/);
+  assert.match(SOURCE, /value="market-only"/);
+  assert.match(SOURCE, /id="s-auto-summon-buygem-maxprice"/);
+  assert.match(SOURCE, /autoSummonBuyGemMarketMaxUnit:40/);
+});
+
+test('autoSummon: Exchange spirit gem buyer buys 100 under <=40 gold cap (multi-stack + partial) and skips >40', () => {
+  const start = SOURCE.indexOf('function autoSummonGemBuyThreshold(');
+  const end = SOURCE.indexOf('function autoSummonTick(', start);
+  assert.ok(start > 0 && end > start, 'could not locate autoSummonGemBuy block');
+
+  const browseCalls = [];
+  const buyCalls = [];
+  let gold = 100000;
+  let npcWait = 'no-merchant';
+  let fastScheduled = 0;
+
+  const autoSummonState = {
+    gemBuy: {
+      busy: false, lastTryAt: 0, pauseUntil: 0, failStreak: 0,
+      totalBought: 0, totalSpent: 0, lastBoughtAt: 0, lastMsg: '',
+      waitingNpcsAt: 0, waitingNpcsMap: null, lastNoMerchantMap: null, lastNoMerchantAt: 0,
+      mkt: null
+    },
+    status: ''
+  };
+
+  const ctx = {
+    __r0: {
+      L1_MOD: {
+        autoSummonOn: true,
+        autoSummonScope: 'always',
+        autoSummonBuyGemOn: true,
+        autoSummonBuyGemMin: 10,
+        autoSummonBuyGemQty: 100,
+        autoSummonBuyGemMode: 'remote-or-market',
+        autoSummonBuyGemMarketMaxUnit: 40,
+      },
+      G: { inWorld: true, mapId: 101, autoOn: false },
+      __L1_gemBuyCtl: {
+        isBusy: () => false,
+        startBuy: () => ({ wait: npcWait }),
+      },
+      __L1_marketCtl: {
+        ready: () => true,
+        nativeOpen: () => false,
+        gold: () => gold,
+        parseEntry: (e) => e,
+        browse: (cat, sort, q, page) => { browseCalls.push({ cat, sort, q, page }); return true; },
+        buyListing: (id, qty) => { buyCalls.push({ id, qty }); return true; },
+      },
+    },
+    autoSummonState,
+    autoSummonScopeActive: () => true,
+    autoSummonEquipBusy: () => false,
+    autoSummonScheduleFast: () => { fastScheduled++; },
+    autoEscapeInFlight: () => false,
+    marketRunActive: () => false,
+    anomalyLogAdd: () => {},
+    pk: { enabled: false },
+    huntWarpPending: null,
+    tripRun: null,
+    tripNpcFn: {},
+    tripNpcFnFails: 0,
+    tripLoadNpcFn: () => {},
+    patchReady: true,
+    clamp: (n, a, b, f) => (Number.isFinite(+n) ? Math.max(a, Math.min(b, +n)) : f),
+    Date, Math, Number, String, Boolean, Array, Object, Set, Map
+  };
+
+  vm.runInNewContext(SOURCE.slice(start, end), ctx);
+
+  const info = { inWorld: true, dead: false, reconnecting: false, stunned: false, mapId: 101, itemId: 40319, itemName: '精靈玉', itemHave: 8, itemNeed: 1 };
+  const t0 = 5_000_000;
+
+  // 1) remote-or-market on dungeon map with no NPC -> auto-starts Exchange browse for 精靈玉 (qty 100, cap <=40)
+  assert.equal(ctx.autoSummonGemBuyTick(info, t0, false), true);
+  assert.equal(browseCalls.length, 1);
+  assert.deepEqual(browseCalls[0], { cat: 0, sort: 0, q: '精靈玉', page: 0 });
+  assert.equal(autoSummonState.gemBuy.mkt.targetQty, 100);
+  assert.equal(autoSummonState.gemBuy.mkt.maxUnit, 40);
+
+  // 2) Browse result contains: own listing (30), wrong item (20), valid stack1 (60 @ 35), valid stack2 (200 @ 40), overpriced (50 @ 41)
+  ctx.autoSummonGemMarketOnPacket({
+    list: {
+      cat: 0, sort: 0, page: 0, total: 5,
+      list: [
+        { id: 1, itemId: 40319, unit: 30, count: 100, mine: true, ench: 0, base: '精靈玉' },
+        { id: 2, itemId: 40318, unit: 20, count: 100, mine: false, ench: 0, base: '魔法寶石' },
+        { id: 3, itemId: 40319, unit: 41, count: 500, mine: false, ench: 0, base: '精靈玉' },
+        { id: 4, itemId: 40319, unit: 40, count: 200, mine: false, ench: 0, base: '精靈玉' },
+        { id: 5, itemId: 40319, unit: 35, count: 60, mine: false, ench: 0, base: '精靈玉' },
+      ]
+    }
+  });
+  // Must pick cheapest eligible id=5 (60 @ 35), full stack => buyArg=0
+  assert.equal(buyCalls.length, 1);
+  assert.deepEqual(buyCalls[0], { id: 5, qty: 0 });
+
+  // 3) Ack buy 1 (60 bought, 40 remaining) -> enters wait-retry, then re-browses
+  ctx.autoSummonGemMarketOnPacket({ result: { op: 4, code: 0 } });
+  assert.equal(autoSummonState.gemBuy.mkt.bought, 60);
+  assert.equal(autoSummonState.gemBuy.mkt.remQty, 40);
+  assert.equal(autoSummonState.gemBuy.mkt.phase, 'wait-retry');
+
+  // Drive retry tick after nextAt
+  ctx.autoSummonGemBuyTick(info, autoSummonState.gemBuy.mkt.nextAt + 50, false);
+  assert.equal(browseCalls.length, 2);
+
+  // 4) Second browse returns stack id=4 (200 @ 40) and overpriced id=3 (500 @ 41) -> must partial-buy EXACTLY 40 from id=4!
+  ctx.autoSummonGemMarketOnPacket({
+    list: {
+      cat: 0, sort: 0, page: 0, total: 2,
+      list: [
+        { id: 4, itemId: 40319, unit: 40, count: 200, mine: false, ench: 0, base: '精靈玉' },
+        { id: 3, itemId: 40319, unit: 41, count: 500, mine: false, ench: 0, base: '精靈玉' },
+      ]
+    }
+  });
+  assert.equal(buyCalls.length, 2);
+  assert.deepEqual(buyCalls[1], { id: 4, qty: 40 });
+
+  // 5) Ack buy 2 -> total 100 bought (60*35 + 40*40 = 3700 gold), completes cleanly and schedules fast summon!
+  ctx.autoSummonGemMarketOnPacket({ result: { op: 4, code: 0 } });
+  assert.equal(autoSummonState.gemBuy.mkt, null);
+  assert.equal(autoSummonState.gemBuy.totalBought, 100);
+  assert.equal(autoSummonState.gemBuy.totalSpent, 3700);
+  assert.ok(fastScheduled >= 1);
+  assert.match(autoSummonState.gemBuy.lastMsg, /交易所已購得精靈玉 ×100/);
+
+  // 6) market-only mode when all listings are > 40 (e.g. 41 gold): buys 0 and sets 60s cooldown!
+  ctx.__r0.L1_MOD.autoSummonBuyGemMode = 'market-only';
+  autoSummonState.gemBuy.pauseUntil = 0;
+  assert.equal(ctx.autoSummonGemBuyTick(info, t0 + 5000, false), true);
+  assert.equal(browseCalls.length, 3);
+  ctx.autoSummonGemMarketOnPacket({
+    list: {
+      cat: 0, sort: 0, page: 0, total: 1,
+      list: [{ id: 9, itemId: 40319, unit: 41, count: 500, mine: false, ench: 0, base: '精靈玉' }]
+    }
+  });
+  assert.equal(buyCalls.length, 2, 'must NEVER buy listings priced above 40 gold');
+  assert.equal(autoSummonState.gemBuy.mkt, null);
+  assert.ok(autoSummonState.gemBuy.pauseUntil > Date.now() + 50000);
+  assert.match(autoSummonState.gemBuy.lastMsg, /無 ≤40 金/);
 });

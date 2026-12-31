@@ -346,3 +346,211 @@ test('preview locks the exact payload then clears both display and snapshot afte
   $('#l1-core-preview').onclick();
   assert.equal(get('core').data.sample,2);
 });
+
+test('system tab version bar and EDISON_VERSION stay in sync with userscript @version',()=>{
+  const headerVer=/^\/\/\s*@version\s+(\S+)/m.exec(source)?.[1];
+  const constVer=/const EDISON_VERSION='([^']+)'/.exec(source)?.[1];
+  assert.ok(headerVer&&constVer);
+  assert.equal(constVer,headerVer);
+  assert.match(source,/id="l1-sys-ver-bar"/);
+  assert.match(source,/id="l1-sys-update-now"[^>]*>🔄 更新版本<\/button>/);
+  assert.match(source,/id="s-sys-auto-update-on"/);
+  assert.match(source,/@updateURL\s+https:\/\/raw\.githubusercontent\.com\/nick1122\/edison-project\/main\/Edison%E4%BF%AE%E6%94%B9%E5%99%A8-latest\.user\.js/);
+  assert.match(source,/@downloadURL\s+https:\/\/raw\.githubusercontent\.com\/nick1122\/edison-project\/main\/Edison%E4%BF%AE%E6%94%B9%E5%99%A8-latest\.user\.js/);
+  assert.match(source,/@connect\s+raw\.githubusercontent\.com/);
+});
+
+test('manual version update supports loader forceRedownload, GitHub fallback, and cache-before-reload',async()=>{
+  const crypto=require('node:crypto');
+  const hotCode=part("const EDISON_GITHUB_RAW_URL=",'function monitorSendControlAck(');
+  const makeRemoteScript=(ver)=>`// ==UserScript==\n// @version ${ver}\n// ==/UserScript==\nconst EDISON_VERSION='${ver}';const EDISON_CORE_ABI='core-abi-v1';\n`+'a'.repeat(52000);
+  const sha1=(s)=>crypto.createHash('sha1').update(s).digest('hex');
+
+  function makeHotCtx(opts={}){
+    const LOADER_SYM=Symbol.for('edison.loader.api.v1');
+    const CORE_SYM=Symbol.for('__w_rt_core_args_v1');
+    const HANDOFF_SYM=Symbol.for('__w_rt_hot_handoff_v1');
+    const saved=[];
+    const gmUrls=[];
+    const headUrls=[];
+    let disposed=0;
+    const win={};
+    if(opts.coreSlot!==null)win[CORE_SYM]=opts.coreSlot||{coreAbi:'core-abi-v1',args:[]};
+    if(opts.loaderApi)win[LOADER_SYM]=opts.loaderApi;
+    const ctx={
+      window:win,
+      __r0:{},
+      __ED_CORE_ARGS_SYM:CORE_SYM,
+      __ED_LOADER_API_SYM:LOADER_SYM,
+      __ED_HANDOFF_SYM:HANDOFF_SYM,
+      EDISON_VERSION:opts.curVer||'7.2.61-gemini',
+      EDISON_CORE_ABI:'core-abi-v1',
+      __bootState:{hotStats:{lastSha1:opts.curSha||'',lastErr:''},autoUpdate:opts.autoUpdate||null},
+      __edScope:{disposed:false},
+      pk:opts.pk||{enabled:false},
+      myAutoOn:false,
+      __edSha1Hex:async(t)=>sha1(t),
+      __edGmGetLocalText:async(url)=>{gmUrls.push(url);return opts.onGet(url);},
+      __edGmHeadMeta:opts.onHead?(async(url)=>{headUrls.push(url);return opts.onHead(url);}):undefined,
+      __edShowHotToast(){},
+      __edDispose(){disposed++;},
+      __natSetTo(){},
+      location:{reload(){}},
+      console
+    };
+    const fn=vm.runInNewContext(hotCode+'\n__edPerformHotUpdate',ctx);
+    return {fn,gmUrls,headUrls,saved,ctx,getDisposed:()=>disposed};
+  }
+
+  // 1) Already up-to-date: passes forceRedownload:true to loader and skips swap cleanly
+  const sameScript=makeRemoteScript('7.2.61-gemini');
+  const sameSha=sha1(sameScript);
+  let seenFetchOpts=null;
+  const upToDate=makeHotCtx({
+    curVer:'7.2.61-gemini',
+    curSha:sameSha,
+    loaderApi:{
+      loader:'github',
+      fetchLatest:async(o)=>{seenFetchOpts=o;return{ok:true,code:sameScript,meta:{version:'7.2.61-gemini',sha1:sameSha}};},
+    }
+  });
+  const r1=await upToDate.fn({force:false,forceRedownload:true,allowGithubFallback:true,cacheBeforeReload:true});
+  assert.equal(seenFetchOpts.forceRedownload,true);
+  assert.equal(r1.ok,true);
+  assert.equal(r1.skipped,true);
+  assert.match(r1.detail,/已是最新版本/);
+
+  // 2) Loader fails & no coreSlot: falls back to GitHub Raw, saves into loader cache, and returns needsReload+cachedNew
+  const newerScript=makeRemoteScript('7.2.62-gemini');
+  const cachedCalls=[];
+  const fallback=makeHotCtx({
+    curVer:'7.2.61-gemini',
+    curSha:sameSha,
+    coreSlot:null,
+    loaderApi:{
+      loader:'local',
+      fetchLatest:async()=>{throw new Error('local offline');},
+      saveCache:(code,meta)=>{cachedCalls.push({len:code.length,meta});}
+    },
+    onGet:(url)=>{
+      assert.match(url,/raw\.githubusercontent\.com\/nick1122\/edison-project\/main\//);
+      return newerScript;
+    }
+  });
+  const r2=await fallback.fn({force:false,forceRedownload:true,allowGithubFallback:true,cacheBeforeReload:true});
+  assert.equal(r2.ok,false);
+  assert.equal(r2.needsReload,true);
+  assert.equal(r2.cachedNew,true);
+  assert.equal(r2.toVersion,'7.2.62-gemini');
+  assert.equal(r2.via,'github-raw');
+  assert.equal(cachedCalls.length,1);
+  assert.equal(cachedCalls[0].meta.version,'7.2.62-gemini');
+
+  // 3) Semver downgrade protection: refuses to downgrade 7.2.61 -> 7.2.59 when force is false
+  const olderScript=makeRemoteScript('7.2.59-gemini');
+  const down=makeHotCtx({
+    curVer:'7.2.61-gemini',
+    curSha:sameSha,
+    loaderApi:{
+      loader:'github',
+      fetchLatest:async()=>({ok:true,code:olderScript,meta:{version:'7.2.59-gemini',sha1:sha1(olderScript)}})
+    }
+  });
+  const r3=await down.fn({force:false,allowGithubFallback:false});
+  assert.equal(r3.ok,true);
+  assert.equal(r3.skipped,true);
+  assert.equal(r3.skippedDowngrade,true);
+  assert.equal(down.getDisposed(),0);
+
+  // 4) Combat/PK busy deferral: caches update and marks pending without disrupting PK
+  const deferSaved=[];
+  const busyPk=makeHotCtx({
+    curVer:'7.2.61-gemini',
+    curSha:sameSha,
+    pk:{enabled:true},
+    loaderApi:{
+      loader:'github',
+      fetchLatest:async()=>({ok:true,code:newerScript,meta:{version:'7.2.62-gemini',sha1:sha1(newerScript)}}),
+      saveCache:(code,meta)=>{deferSaved.push(meta.version);}
+    }
+  });
+  const r4=await busyPk.fn({force:false,deferIfBusy:true,allowGithubFallback:false});
+  assert.equal(r4.ok,true);
+  assert.equal(r4.deferred,true);
+  assert.equal(busyPk.getDisposed(),0);
+  assert.deepEqual(deferSaved,['7.2.62-gemini']);
+  assert.equal(busyPk.ctx.__bootState.autoUpdate.pending.version,'7.2.62-gemini');
+
+  // 5) Lightweight HEAD ETag check: skips full download (0 GET calls) when GitHub ETag unchanged
+  const headSkip=makeHotCtx({
+    curVer:'7.2.61-gemini',
+    curSha:sameSha,
+    autoUpdate:{lastCheckAt:0,lastOkAt:0,lastSource:'github-raw',lastGhEtag:'"abc123"',lastGhLen:52100,pending:null,failSha:'',failCount:0,lastErr:''},
+    onHead:()=>({etag:'"abc123"',len:52100,status:200}),
+    onGet:(url)=>{
+      if(url.includes('/script/meta'))throw new Error('local offline');
+      throw new Error('must NOT download full body when ETag matches');
+    }
+  });
+  const r5=await headSkip.fn({force:false,lightweight:true,allowGithubFallback:true});
+  assert.equal(r5.ok,true);
+  assert.equal(r5.skipped,true);
+  assert.equal(r5.via,'github-head');
+  assert.equal(headSkip.headUrls.length,1);
+});
+
+test('native AUTO template clone preserves positive sell and negative delete IDs up to maxSell and sets flag 8192',()=>{
+  const naStart=source.indexOf('const __naClamp=');
+  const naEnd=source.indexOf('__r0.__L1_nativeAutoCtl=',naStart);
+  assert.ok(naStart>0&&naEnd>naStart,'could not locate nativeAuto snapshot/patch helpers');
+  const sent=[];
+  const makeList=[];
+  for(let i=1;i<=85;i++)makeList.push(40000+i);
+  makeList.push(-40901,-40902,-40903); // auto-delete items beyond index 80!
+  const ctx={
+    In:{
+      inWorld:true,
+      st:{type:2},
+      autoSettings:{
+        flags:8192,
+        maxSell:100,
+        sell:makeList,
+        buffs:[],boss:{},ignore:{},prio:{},pets:[],
+        roamRange:20,teleSec:10,hpPct:70,potion:40010,potKeep:40010
+      },
+      skillMasks:[]
+    },
+    __lv:{En:{autoSettings:(s)=>sent.push(s)}},
+    __soBySid:()=>null,
+    Math,Number,String,Array,Object,Set,Map,JSON,Boolean
+  };
+  const api=vm.runInNewContext(source.slice(naStart,naEnd)+'\n({snap:__naRead,apply:__naApplyPatch})',ctx);
+  const snap=api.snap();
+  assert.equal(snap.rawLists.sell.length,88,'must not truncate sell+delete list at 80');
+  assert.equal(snap.rawLists.sellOn,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(snap.rawLists.sell.slice(-3))),[-40901,-40902,-40903]);
+
+  // Apply to target character whose auto-sell/delete flag 8192 was previously OFF
+  ctx.In.autoSettings={
+    flags:0,
+    maxSell:100,
+    sell:[],
+    buffs:[],boss:{},ignore:{},prio:{},pets:[],
+    roamRange:20,teleSec:10,hpPct:70,potion:40010,potKeep:40010
+  };
+  const res=api.apply({
+    sections:['clone'],
+    cloneLists:true,
+    rawLists:{
+      sell:[...snap.rawLists.sell, 40901], // duplicate abs of -40901 must be deduplicated
+      sellOn:true,
+      boss:{},ignore:{},prio:{}
+    }
+  });
+  assert.equal(res.ok,true);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].sell.length,88);
+  assert.ok(sent[0].sell.includes(-40901)&&sent[0].sell.includes(-40903),'negative delete IDs preserved');
+  assert.ok(!sent[0].sell.includes(40901),'abs-duplicate positive ID skipped');
+  assert.equal(!!(sent[0].flags&8192),true,'master auto-sell/delete flag 8192 enabled');
+});

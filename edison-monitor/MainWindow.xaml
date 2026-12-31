@@ -1,6 +1,7 @@
 <Window x:Class="EdisonMonitor.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:EdisonMonitor"
         Title="Edison 全方位指揮控制台"
         Width="1440" Height="820"
         MinWidth="1160" MinHeight="640"
@@ -576,6 +577,8 @@
                             <StackPanel Orientation="Horizontal">
                                 <Button x:Name="CmdKHeaderBtn" Content="⌘ 指令" Style="{StaticResource DarkBtn}" Padding="7,3" FontSize="11" Margin="0,0,3,0"
                                         ToolTip="全域瞬移指令面板 (Ctrl+K)" Click="OpenCmdKBtn_Click"/>
+                                <Button x:Name="Open3dDynamicsHeaderBtn" Content="🧊 3D動態" Style="{StaticResource PrimaryBtn}" Padding="7,3" FontSize="11" Margin="0,0,3,0"
+                                        ToolTip="於瀏覽器開啟 3D 艦隊運行動態全景圖（每隻血魔柱、狀態光環、移動軌跡與即時操控）" Click="Open3dDynamicsBtn_Click"/>
                                 <Button x:Name="QuickLoginHeaderBtn" Content="⚡ 補登" Style="{StaticResource GoldBtn}" Padding="7,3" FontSize="11" Margin="0,0,3,0"
                                         ToolTip="有離線或卡登入帳號 — 點擊直達登入中心 (Alt+L)" Visibility="Collapsed" Click="QuickLoginHeaderBtn_Click"/>
                                 <Button x:Name="AiHeaderStatusBtn" Content="🤖 AI" Style="{StaticResource PurpleBtn}" Padding="7,3" FontSize="11" Margin="0,0,3,0"
@@ -619,6 +622,7 @@
                                             <Border Height="1" Background="#1D2434" Margin="0,2,0,6"/>
                                             <TextBlock Text="快捷工具" FontSize="10.5" FontWeight="Bold" Foreground="#7E8DA6" Margin="2,0,0,5"/>
                                             <Button x:Name="AnalyticsHeaderBtn" Content="📈 圖表戰情中心 (Alt+C)" Style="{StaticResource DarkBtn}" HorizontalContentAlignment="Left" Padding="8,4.5" Margin="0,0,0,4" Click="OpenAnalyticsTabBtn_Click"/>
+                                            <Button x:Name="Open3dDynamicsMenuBtn" Content="🧊 3D 運行動態全景圖" Style="{StaticResource PrimaryBtn}" HorizontalContentAlignment="Left" Padding="8,4.5" Margin="0,0,0,4" Click="Open3dDynamicsBtn_Click"/>
                                             <Button x:Name="RadialHeaderBtn" Content="🎯 360° 環形快操轉盤 (Ctrl+Q)" Style="{StaticResource DarkBtn}" HorizontalContentAlignment="Left" Padding="8,4.5" Margin="0,0,0,4" Click="OpenFleetWheelBtn_Click"/>
                                             <Button x:Name="ForceUiaReloadBtn" Content="🖥 強刷 Chromium 遊戲分頁" Style="{StaticResource DarkBtn}" HorizontalContentAlignment="Left" Padding="8,4.5" Click="ForceUiaReloadBtn_Click"/>
                                         </StackPanel>
@@ -661,6 +665,8 @@
                                     ToolTip="對目前作用範圍內所有角色先關閉遊戲內建 AUTO，再啟動修改器 AUTO" Click="BulkEdisonAutoOn_Click"/>
                             <Button x:Name="QuickGameAutoOnHeaderBtn" Content="🤖 內建" Style="{StaticResource SuccessBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,3,0"
                                     ToolTip="對目前作用範圍內所有角色開啟遊戲內建 AUTO（同時關閉修改器 AUTO）" Click="BulkGameAutoOn_Click"/>
+                            <Button x:Name="QuickNativeAutoSettingsHeaderBtn" Content="⚙ 內建AUTO設置" Style="{StaticResource PurpleBtn}" Padding="8,2.5" FontSize="10.5" Margin="0,0,3,0"
+                                    ToolTip="切換至獨立的「⚙ 內建AUTO」設置中心，檢視全艦隊即時參數並批次同步 (Alt+N)" Click="OpenGroupAutoSettingsBtn_Click"/>
                             <Button x:Name="QuickStopAllAutoHeaderBtn" Content="⏸ 全停" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,3,0"
                                     ToolTip="同時停止作用範圍內所有角色的遊戲 AUTO 與修改器 AUTO" Click="QuickStopAllAutoBtn_Click"/>
                             <Button x:Name="QuickReviveHeaderBtn" Content="💫 復活" Style="{StaticResource PurpleBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,6,0"
@@ -1042,33 +1048,46 @@
                     <Border x:Name="OverviewWorkbenchCard" Grid.Row="2" Background="{StaticResource PanelSurfaceBrush}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="8,5" Margin="0,0,0,6">
                         <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                         <StackPanel>
-                            <!-- Row A: Account Selection Scope -->
+                            <!-- Unified Top Strip: Spot-First Tactical Tabs (Left) + Selection Scope & Controls (Right) -->
                             <Grid Margin="0,0,0,4">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Border x:Name="SelectionScopeBadge" Background="#121826" BorderBrush="#243047" BorderThickness="1" CornerRadius="11" Padding="8,2" Margin="0,1,6,1" VerticalAlignment="Center">
-                                        <TextBlock x:Name="SelectionScopeText" Text="🌐 作用範圍：全部 (0 隻)" FontSize="11" FontWeight="Bold" Foreground="#C8D6EA"/>
+                                    <Border Background="#080B12" BorderBrush="#192030" BorderThickness="1" CornerRadius="7" Padding="3,2" Margin="0,1,6,1">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="TacSpotBtn" Content="🎯 練功點設置" Tag="spot" Style="{StaticResource TacNavBtn}" Margin="0,0,2,0" Click="TacTabBtn_Click" ToolTip="核心主力：一鍵為選定／全部角色設置練功點、守點模式、備用點與專屬 AUTO (Alt+6 · 再點收合)"/>
+                                            <Button x:Name="TacMoveBtn" Content="📍 全體前往" Tag="move" Style="{StaticResource TacNavBtn}" Margin="0,0,2,0" Click="TacTabBtn_Click" ToolTip="臨時集結：全體前往指定地點／角色身邊與未到診斷 (Alt+1)"/>
+                                            <Button x:Name="TacFollowBtn" Content="🧲 跟隨" Tag="follow" Style="{StaticResource TacNavBtn}" Margin="0,0,2,0" Click="TacTabBtn_Click" ToolTip="全體持續跟隨指定線上角色 (Alt+3)"/>
+                                            <Button x:Name="TacPartyBtn" Content="🤝 組隊" Tag="party" Style="{StaticResource TacNavBtn}" Margin="0,0,2,0" Click="TacTabBtn_Click" ToolTip="自動尋找隊長跨圖招募或近距組隊 (Alt+5)"/>
+                                            <Button x:Name="TacFindBtn" Content="🔎 尋人" Tag="find" Style="{StaticResource TacNavBtn}" Margin="0,0,2,0" Click="TacTabBtn_Click" ToolTip="全隊扇形展開尋人與目擊自動通報 (Alt+4)"/>
+                                            <Button x:Name="TacHuntBtn" Content="🗺 群體掛機" Tag="hunt" Style="{StaticResource TacNavBtn}" Click="TacTabBtn_Click" ToolTip="舊版群體出發掛機與完整內建 AUTO 同步設置 (Alt+2)"/>
+                                        </StackPanel>
                                     </Border>
-                                    <Button Content="☑ 全選" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="11" Margin="0,1,4,1" Click="SelAllBtn_Click" ToolTip="勾選目前列表中顯示的所有帳號 (Ctrl+A)"/>
-                                    <Button Content="⚡ 在線" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="11" Margin="0,1,4,1" Click="SelOnlineBtn_Click" ToolTip="僅勾選目前在線且健康存活的帳號"/>
-                                    <Button Content="🗺 同圖" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="11" Margin="0,1,4,1" Click="SelSameMapBtn_Click" ToolTip="勾選與目前選取（或首位勾選）角色位於同一地圖的所有顯示帳號"/>
-                                    <Button Content="⏸ 未掛" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="11" Margin="0,1,4,1" Click="SelIdleBtn_Click" ToolTip="僅勾選在線健康且目前未開啟 AUTO／未 PK 的待命帳號"/>
-                                    <Button Content="🔄 反選" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="11" Margin="0,1,4,1" Click="SelInvertBtn_Click" ToolTip="反轉目前列表帳號的勾選狀態 (Ctrl+Shift+A)"/>
-                                    <Button Content="☐ 清空" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="11" Margin="0,1,4,1" Click="SelClearBtn_Click" ToolTip="取消所有帳號勾選"/>
-                                    <Button x:Name="CohortSelectBtn" Content="🏷 分群/選組 ▾" Style="{StaticResource SkyBtn}" Padding="8,2.5" FontSize="11" Margin="0,1,6,1" Click="CohortSelectBtn_Click" ToolTip="依職業／練功分組／主機／練功狀態一鍵圈選，或儲存與載入常用選取組合（按住 Shift 點擊為加選）"/>
-                                    <ToggleButton x:Name="OnlyCheckedToggle" Content="🔒 僅勾選" Style="{StaticResource DarkToggle}" Padding="7,2.5" FontSize="11" Margin="0,1,0,1"
-                                                  ToolTip="開啟後，若未勾選任何帳號將禁止派發群控／群體掛機，防止誤操作全體帳號"
-                                                  Checked="OnlyCheckedToggle_Changed" Unchecked="OnlyCheckedToggle_Changed"/>
-                                    <Button x:Name="SelRallyFirstBtn" Content="📍 集結首選" Visibility="Collapsed" Style="{StaticResource SkyBtn}" Padding="8,2.5" FontSize="11" Margin="5,1,0,1"
-                                            Click="SelRallyFirstBtn_Click" ToolTip="讓所有已勾選角色立即前往第 1 位勾選角色身邊"/>
                                 </WrapPanel>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button x:Name="TacExpandAllBtn" Content="⊞ 全展開" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="TacExpandAllBtn_Click" ToolTip="同時展開全部 6 個戰術模組 (Alt+0)"/>
-                                    <Button x:Name="TacCollapseBtn" Content="▴ 收合" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="10.5" Click="TacCollapseBtn_Click" ToolTip="收合下方戰術模組面板，最大化角色表格監控高度"/>
-                                </StackPanel>
+                                <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                    <Border x:Name="SelectionScopeBadge" Background="#121826" BorderBrush="#243047" BorderThickness="1" CornerRadius="11" Padding="7,2" Margin="0,1,5,1" VerticalAlignment="Center">
+                                        <TextBlock x:Name="SelectionScopeText" Text="🌐 作用範圍：全部 (0 隻)" FontSize="10.5" FontWeight="Bold" Foreground="#C8D6EA"/>
+                                    </Border>
+                                    <Border Style="{StaticResource ClusterTray}" Margin="0,1,4,1" Padding="2,1.5">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button Content="☑ 全選" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10.5" Margin="0,0,2.5,0" Click="SelAllBtn_Click" ToolTip="勾選目前列表中顯示的所有帳號 (Ctrl+A)"/>
+                                            <Button Content="☐ 清空" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10.5" Click="SelClearBtn_Click" ToolTip="取消所有帳號勾選 (Esc)"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Button x:Name="CohortSelectBtn" Content="🎯 快選/分群 ▾" Style="{StaticResource SkyBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,1,4,1" Click="CohortSelectBtn_Click" ToolTip="快選（在線／同圖／未掛／反選）及依職業／分組／主機／練功狀態一鍵圈選，或管理常用選取組合（Shift 加選）"/>
+                                    <ToggleButton x:Name="OnlyCheckedToggle" Content="🔒 僅勾選" Style="{StaticResource DarkToggle}" Padding="6.5,2.5" FontSize="10.5" Margin="0,1,4,1"
+                                                  ToolTip="開啟後，若未勾選任何帳號將禁止派發群控／練功點變更，防止誤操作全體"
+                                                  Checked="OnlyCheckedToggle_Changed" Unchecked="OnlyCheckedToggle_Changed"/>
+                                    <Button x:Name="SelRallyFirstBtn" Content="📍 集結首選" Visibility="Collapsed" Style="{StaticResource SkyBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,1,4,1"
+                                            Click="SelRallyFirstBtn_Click" ToolTip="讓所有已勾選角色立即前往第 1 位勾選角色身邊"/>
+                                    <ToggleButton x:Name="SusToggleBtn" Content="🔄 持續" Style="{StaticResource DarkToggle}" Padding="6.5,2.5" FontSize="10.5" Margin="0,1,4,1"
+                                                  Checked="SusToggleBtn_Changed" Unchecked="SusToggleBtn_Changed"
+                                                  ToolTip="展開／收合舊版「模式持續（前往座標／原地掛機／全體跟隨）」控制列（一般練功建議直接使用練功點系統）"/>
+                                    <Button x:Name="TacExpandAllBtn" Content="⊞" Style="{StaticResource DarkBtn}" Padding="6,2.5" FontSize="10.5" Margin="0,1,3,1" Click="TacExpandAllBtn_Click" ToolTip="同時展開全部戰術模組 (Alt+0)"/>
+                                    <Button x:Name="TacCollapseBtn" Content="▴ 收合" Style="{StaticResource DarkBtn}" Padding="6.5,2.5" FontSize="10.5" Margin="0,1,0,1" Click="TacCollapseBtn_Click" ToolTip="收合下方戰術面板，最大化角色表格監控視野"/>
+                                </WrapPanel>
                             </Grid>
 
                             <!-- Saved Selection Group 1-Click Chips Bar (Auto-visible when >=1 group saved; Ctrl+1..9) -->
@@ -1076,42 +1095,29 @@
                                 <WrapPanel x:Name="SavedGroupsChipPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
                             </Border>
 
-                            <!-- Segmented Tactical Module Switcher Strip + Sustained Mode (Wraps cleanly at 1160px) -->
-                            <Border Background="#080B12" BorderBrush="#192030" BorderThickness="1" CornerRadius="7" Padding="4,2.5" Margin="0,0,0,4">
+                            <!-- Legacy Sustained Mode Drawer (Collapsed by default; auto-shows when active or toggled) -->
+                            <Border x:Name="SustainedModeBar" Visibility="Collapsed" Background="#0D121D" BorderBrush="#232D42" BorderThickness="1" CornerRadius="6" Padding="7,3" Margin="0,0,0,4">
                                 <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,8,1">
-                                        <TextBlock Text="戰術" FontSize="10.5" FontWeight="Bold" Foreground="#677791" VerticalAlignment="Center" Margin="5,0,6,0"/>
-                                        <Button x:Name="TacMoveBtn" Content="📍 全體前往" Tag="move" Style="{StaticResource TacNavBtn}" Margin="0,0,2.5,0" Click="TacTabBtn_Click" ToolTip="全體前往指定地點／角色身邊與未到成員診斷 (Alt+1 · 再點一次收合)"/>
-                                        <Button x:Name="TacHuntBtn" Content="🗺 群體掛機" Tag="hunt" Style="{StaticResource TacNavBtn}" Margin="0,0,2.5,0" Click="TacTabBtn_Click" ToolTip="群體出發掛機與完整內建 AUTO 同步設置 (Alt+2)"/>
-                                        <Button x:Name="TacFollowBtn" Content="🧲 全體跟隨" Tag="follow" Style="{StaticResource TacNavBtn}" Margin="0,0,2.5,0" Click="TacTabBtn_Click" ToolTip="全體持續跟隨指定線上角色 (Alt+3)"/>
-                                        <Button x:Name="TacFindBtn" Content="🔎 全隊尋人" Tag="find" Style="{StaticResource TacNavBtn}" Margin="0,0,2.5,0" Click="TacTabBtn_Click" ToolTip="全隊扇形展開尋人與目擊自動通報 (Alt+4)"/>
-                                        <Button x:Name="TacPartyBtn" Content="🤝 自動組隊" Tag="party" Style="{StaticResource TacNavBtn}" Margin="0,0,2.5,0" Click="TacTabBtn_Click" ToolTip="自動尋找隊長跨圖招募或近距組隊 (Alt+5)"/>
-                                        <Button x:Name="TacSpotBtn" Content="🎯 練功點設置" Tag="spot" Style="{StaticResource TacNavBtn}" Click="TacTabBtn_Click" ToolTip="一鍵為選定／全部角色設置專屬練功點、備用點與自動散點出發 (Alt+6)"/>
-                                    </StackPanel>
-                                    <Border x:Name="SustainedModeBar" Background="#0D121D" BorderBrush="#232D42" BorderThickness="1" CornerRadius="6" Padding="6,1.5" Margin="0,1,0,1" VerticalAlignment="Center">
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <TextBlock Text="🔄 模式持續" FontSize="10.5" FontWeight="Bold" Foreground="#2DD4BF" VerticalAlignment="Center" Margin="0,0,5,0"
-                                                       ToolTip="三選一持續運作：角色偏離目標座標（飛走、回城等）時自動回座標點，超過設定次數（預設 3 次）該角色即自動停止掛機並休息"/>
-                                            <Button x:Name="SusModeOffBtn" Content="⏹ 關" Tag="off" Style="{StaticResource MaSubTabBtn}" Margin="0,0,2,0" Click="SusModeBtn_Click" ToolTip="關閉模式持續"/>
-                                            <Button x:Name="SusModeMoveBtn" Content="📍 前往座標" Tag="move-all" Style="{StaticResource MaSubTabBtn}" Margin="0,0,2,0" Click="SusModeBtn_Click" ToolTip="持續運作【全體前往(座標點)】：維持全體在目標座標，偏離自動回點，超過 3 次休息"/>
-                                            <Button x:Name="SusModeHuntBtn" Content="⚔ 原地掛機" Tag="group-hunt" Style="{StaticResource MaSubTabBtn}" Margin="0,0,2,0" Click="SusModeBtn_Click" ToolTip="持續運作【群體掛機(原地)】：鎖定各角色目前座標與 AUTO，偏離自動回原點，超過 3 次休息"/>
-                                            <Button x:Name="SusModeFollowBtn" Content="🧲 全體跟隨" Tag="follow-char" Style="{StaticResource MaSubTabBtn}" Margin="0,0,5,0" Click="SusModeBtn_Click" ToolTip="持續運作【全體跟隨】：持續跟隨目標角色，偏離／飛走自動回跟隨，超過 3 次休息"/>
-                                            <TextBlock Text="上限" FontSize="10" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,2,0"/>
-                                            <TextBox x:Name="SusMaxReturnsBox" Text="3" Style="{StaticResource DarkInput}" Width="26" Padding="2,1" FontSize="10.5" TextAlignment="Center" VerticalAlignment="Center" Margin="0,0,2,0"
-                                                     LostFocus="SusMaxReturnsBox_LostFocus" ToolTip="角色偏離時最多自動回座標點次數（預設 3 次，超過即休息）"/>
-                                            <TextBlock Text="次" FontSize="10" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                            <Border x:Name="SusStatusBadge" Background="#111724" BorderBrush="#232D42" BorderThickness="1" CornerRadius="8" Padding="6,1" VerticalAlignment="Center">
-                                                <TextBlock x:Name="SusStatusText" Text="⏸ 未啟用" FontSize="10" FontWeight="SemiBold" Foreground="#8B99B2" MaxWidth="195" TextTrimming="CharacterEllipsis"/>
-                                            </Border>
-                                            <Button x:Name="SusWakeBtn" Content="↺ 喚醒" Visibility="Collapsed" Style="{StaticResource GoldBtn}" Padding="6,1.5" FontSize="10" Margin="4,0,0,0"
-                                                    Click="SusWakeBtn_Click" ToolTip="重置偏離次數並喚醒休息中角色重新返回座標點工作"/>
-                                        </StackPanel>
+                                    <TextBlock Text="🔄 舊版模式持續" FontSize="10.5" FontWeight="Bold" Foreground="#2DD4BF" VerticalAlignment="Center" Margin="0,0,6,0"
+                                               ToolTip="三選一持續運作：角色偏離目標座標（飛走、回城等）時自動回座標點，超過設定次數該角色即自動休息（與練功點系統互斥）"/>
+                                    <Button x:Name="SusModeOffBtn" Content="⏹ 關" Tag="off" Style="{StaticResource MaSubTabBtn}" Margin="0,0,2,0" Click="SusModeBtn_Click" ToolTip="關閉模式持續"/>
+                                    <Button x:Name="SusModeMoveBtn" Content="📍 前往座標" Tag="move-all" Style="{StaticResource MaSubTabBtn}" Margin="0,0,2,0" Click="SusModeBtn_Click" ToolTip="持續運作【全體前往(座標點)】"/>
+                                    <Button x:Name="SusModeHuntBtn" Content="⚔ 原地掛機" Tag="group-hunt" Style="{StaticResource MaSubTabBtn}" Margin="0,0,2,0" Click="SusModeBtn_Click" ToolTip="持續運作【群體掛機(原地)】"/>
+                                    <Button x:Name="SusModeFollowBtn" Content="🧲 全體跟隨" Tag="follow-char" Style="{StaticResource MaSubTabBtn}" Margin="0,0,6,0" Click="SusModeBtn_Click" ToolTip="持續運作【全體跟隨】"/>
+                                    <TextBlock Text="上限" FontSize="10.5" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                                    <TextBox x:Name="SusMaxReturnsBox" Text="3" Style="{StaticResource DarkInput}" Width="28" Padding="2,1" FontSize="10.5" TextAlignment="Center" VerticalAlignment="Center" Margin="0,0,3,0"
+                                             LostFocus="SusMaxReturnsBox_LostFocus" ToolTip="角色偏離時最多自動回座標點次數"/>
+                                    <TextBlock Text="次" FontSize="10.5" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <Border x:Name="SusStatusBadge" Background="#111724" BorderBrush="#232D42" BorderThickness="1" CornerRadius="8" Padding="7,1.5" VerticalAlignment="Center">
+                                        <TextBlock x:Name="SusStatusText" Text="⏸ 未啟用" FontSize="10.5" FontWeight="SemiBold" Foreground="#8B99B2" MaxWidth="220" TextTrimming="CharacterEllipsis"/>
                                     </Border>
+                                    <Button x:Name="SusWakeBtn" Content="↺ 喚醒" Visibility="Collapsed" Style="{StaticResource GoldBtn}" Padding="6,1.5" FontSize="10" Margin="5,0,0,0"
+                                            Click="SusWakeBtn_Click" ToolTip="重置偏離次數並喚醒休息中角色重新返回座標點工作"/>
                                 </WrapPanel>
                             </Border>
 
-                            <!-- Row M: Ultra-Compact Flagship Move-All Command Bar (All Controls 100% Visible!) -->
-                            <Border x:Name="TacPaneMove" Background="#0A0E17" BorderBrush="#1E2A3D" BorderThickness="1" CornerRadius="8" Padding="8,5" Margin="0,0,0,2">
+                            <!-- Row M: Ultra-Compact Flagship Move-All Command Bar (Collapsed by default; Spot-First) -->
+                            <Border x:Name="TacPaneMove" Visibility="Collapsed" Background="#0A0E17" BorderBrush="#1E2A3D" BorderThickness="1" CornerRadius="8" Padding="8,5" Margin="0,0,0,2">
                                 <StackPanel Orientation="Vertical">
                                     <!-- Line 1: Responsive Move-All Dispatch Control (Wraps cleanly at 1160px) -->
                                     <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -1284,8 +1290,10 @@
                                 <Button x:Name="GhStartBtn" Content="⚔ 群體出發掛機" Style="{StaticResource PrimaryBtn}" Padding="11,4" Margin="0,0,6,0" Click="GhStartBtn_Click"/>
                                 <Button x:Name="GhToLeaderBtn" Content="👑 隊員至隊長開AUTO" Style="{StaticResource GoldBtn}" Padding="10,4" Margin="0,0,6,0" Click="GhToLeaderBtn_Click" ToolTip="讓所有隊員自動傳送／爬樓／步行移動到所屬隊長身邊並開啟 AUTO（預設遊戲內建 AUTO；若手動切換掛機模式下拉選單則依所選模式）"/>
                                 <Button Content="⏹ 停止移動" Style="{StaticResource DangerBtn}" Padding="9,4" Margin="0,0,8,0" Click="GhStopBtn_Click" ToolTip="停止目標帳號正在執行的群體移動／爬樓"/>
-                                <Button Content="⚙ 完整內建 AUTO 設置" Style="{StaticResource PurpleBtn}" Padding="10,4" Margin="0,0,6,0" Click="OpenGroupAutoSettingsBtn_Click" ToolTip="一次設定並同步所有 WebL1 遊戲內建 AUTO 參數至已勾選帳號"/>
-                                <CheckBox x:Name="GhApplyNativeAutoCheck" Content="出發同步內建AUTO" Foreground="#C8E6FF" FontSize="11.5" VerticalAlignment="Center" Cursor="Hand" ToolTip="勾選後，按「群體出發掛機」或「全體前往」時一併套用「完整內建 AUTO 設置」"/>
+                                <Button Content="⚙ 內建AUTO設置 ↗" Style="{StaticResource PurpleBtn}" Padding="9,4" Margin="0,0,6,0" Click="OpenGroupAutoSettingsBtn_Click" ToolTip="已獨立至主分頁「⚙ 內建AUTO」(Alt+N)，點擊直達完整設置中心"/>
+                                <CheckBox x:Name="GhApplyNativeAutoCheck" Content="出發同步內建AUTO" Foreground="#C8E6FF" FontSize="11.5" VerticalAlignment="Center" Cursor="Hand"
+                                          Checked="GhApplyNativeAutoCheck_Changed" Unchecked="GhApplyNativeAutoCheck_Changed"
+                                          ToolTip="勾選後，按「群體出發掛機」或「全體前往」時一併套用「⚙ 內建AUTO」已儲存配置"/>
                             </WrapPanel>
                             </Border>
 
@@ -1390,56 +1398,213 @@
                             </WrapPanel>
                             </Border>
 
-                            <!-- Row S: 1-Click Per-Character Hunting Spot Quick Setup (戰術一鍵設置練功地點) -->
-                            <Border x:Name="TacPaneSpot" Visibility="Collapsed" Background="#0A1A20" BorderBrush="#246B6E" BorderThickness="1" CornerRadius="8" Padding="8,6" Margin="0,0,0,2">
+                            <!-- Row S: 1-Click Per-Character Hunting Spot Quick Setup (3-Zone Flagship Card · Default Active) -->
+                            <Border x:Name="TacPaneSpot" Visibility="Visible" Background="#091820" BorderBrush="#267376" BorderThickness="1" CornerRadius="8" Padding="8,5.5" Margin="0,0,0,2">
                                 <StackPanel Orientation="Vertical">
-                                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock Text="🎯 一鍵設練功點：" FontSize="11.5" FontWeight="Bold" Foreground="#5EEAD4" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                        <TextBox x:Name="SpotTacSearchBox" Style="{StaticResource DarkInput}" Width="104" Margin="0,0,5,0"
-                                                 TextChanged="SpotTacSearchBox_TextChanged" ToolTip="輸入關鍵字即時篩選常用點／傳送點／傲慢樓層"/>
-                                        <ComboBox x:Name="SpotTacDestCombo" Style="{StaticResource DarkCombo}" Width="210" Margin="0,0,6,0"
-                                                  SelectionChanged="SpotTacDestCombo_SelectionChanged" ToolTip="快選常用點、記憶點、傳送點或傲慢之塔樓層"/>
-                                        <TextBlock Text="圖" FontSize="11" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,3,0"/>
-                                        <TextBox x:Name="SpotTacMapBox" Style="{StaticResource DarkInput}" Width="46" Margin="0,0,4,0" ToolTip="目標地圖 ID"/>
-                                        <TextBlock Text="X" FontSize="11" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,2.5,0"/>
-                                        <TextBox x:Name="SpotTacXBox" Style="{StaticResource DarkInput}" Width="54" Margin="0,0,4,0" ToolTip="X 座標（可留空）"/>
-                                        <TextBlock Text="Y" FontSize="11" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,2.5,0"/>
-                                        <TextBox x:Name="SpotTacYBox" Style="{StaticResource DarkInput}" Width="54" Margin="0,0,5,0" ToolTip="Y 座標（可留空）"/>
-                                        <Button Content="📍 帶入" Style="{StaticResource DarkBtn}" Padding="6.5,3" FontSize="10.5" Margin="0,0,5,0" Click="SpotTacPickChar_Click" ToolTip="帶入目前選中（或首位勾選）角色的所在座標"/>
-                                        <ComboBox x:Name="SpotTacSlotCombo" Style="{StaticResource DarkCombo}" Width="88" SelectedIndex="0" Margin="0,0,4,0" ToolTip="設為主練功點或備用點">
-                                            <ComboBoxItem Content="🎯 主點" Tag="primary"/>
-                                            <ComboBoxItem Content="🔀 備用點" Tag="backup"/>
-                                        </ComboBox>
-                                        <ComboBox x:Name="SpotTacAutoCombo" Style="{StaticResource DarkCombo}" Width="110" SelectedIndex="0" Margin="0,0,4,0" ToolTip="抵達後的掛機模式">
-                                            <ComboBoxItem Content="🤖 內建AUTO" Tag="game"/>
-                                            <ComboBoxItem Content="⚙ 修改AUTO" Tag="edison"/>
-                                            <ComboBoxItem Content="🗺 路徑掛機" Tag="path"/>
-                                            <ComboBoxItem Content="⏹ 僅待命" Tag="none"/>
-                                        </ComboBox>
-                                        <ComboBox x:Name="SpotTacSpreadCombo" Style="{StaticResource DarkCombo}" Width="68" SelectedIndex="1" Margin="0,0,6,0" ToolTip="多角色批次指派時的防疊點座標散開半徑">
-                                            <ComboBoxItem Content="散0格" Tag="0"/>
-                                            <ComboBoxItem Content="散2格" Tag="2"/>
-                                            <ComboBoxItem Content="散3格" Tag="3"/>
-                                            <ComboBoxItem Content="散4格" Tag="4"/>
-                                        </ComboBox>
-                                    </WrapPanel>
-                                    <WrapPanel Margin="0,6,0,0">
-                                        <TextBlock Text="{Binding Text, ElementName=SelectionScopeText}" Foreground="#B2C4DD" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                        <Button Content="🎯 一鍵設點" Style="{StaticResource SuccessBtn}" Padding="9,3.5" FontSize="11" Margin="0,0,4,0" Click="SpotTacAssignBtn_Click" ToolTip="一鍵將此地點設為目前作用範圍內各角色的專屬練功點（自動防疊點散開）"/>
-                                        <Button Content="🚀 設點並出發" Style="{StaticResource PrimaryBtn}" Padding="9,3.5" FontSize="11" Margin="0,0,4,0" Click="SpotTacAssignGoBtn_Click" ToolTip="一鍵設為專屬練功點並立即擬人錯峰出發"/>
-                                        <Button Content="📌 鎖現位" Style="{StaticResource DarkBtn}" Padding="8,3.5" FontSize="11" Margin="0,0,8,0" Click="CharSpotCaptureAll_Click" ToolTip="將範圍內每隻角色目前的座標直接鎖定為其各自專屬練功點"/>
-                                        <Border Width="1" Height="18" Background="#28505E" Margin="0,0,8,0"/>
-                                        <Button Content="▶ 啟動／繼續" Style="{StaticResource SuccessBtn}" Padding="10,3" Margin="0,0,5,0" Click="CharSpotStartBatch_Click" ToolTip="依各角色已儲存的練功點、排程與整備條件啟動"/>
-                                        <Button Content="⏸ 暫停" Style="{StaticResource GoldBtn}" Padding="10,3" Margin="0,0,5,0" Click="CharSpotPauseBatch_Click" ToolTip="暫停練功，保留進度供下次繼續"/>
-                                        <Button Content="■ 停止" Style="{StaticResource DangerBtn}" Padding="10,3" Margin="0,0,8,0" Click="CharSpotStopBatch_Click" ToolTip="結束本次任務並保留練功點，需重新啟動"/>
-                                        <Button Content="練功日誌  ↗" Style="{StaticResource DarkBtn}" Padding="10,3" Margin="0,0,10,0" Click="OpenSpotLogs_Click"/>
-                                        <TextBlock x:Name="SpotTacProgress" Foreground="#93C5FD" FontSize="11.5" VerticalAlignment="Center"/>
-                                    </WrapPanel>
-                                    <Border Background="#0B141C" BorderBrush="#1C3A45" BorderThickness="1" CornerRadius="6" Padding="7,3.5" Margin="0,5,0,0">
+                                    <!-- Zone 1: Destination & Coordinates -->
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border Background="#10363C" BorderBrush="#2DD4BF" BorderThickness="1" CornerRadius="5" Padding="5.5,1.5" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                <TextBlock Text="1 地點" FontSize="10" FontWeight="Bold" Foreground="#5EEAD4"/>
+                                            </Border>
+                                            <TextBox x:Name="SpotTacSearchBox" Style="{StaticResource DarkInput}" Width="96" Margin="0,0,4,0"
+                                                     TextChanged="SpotTacSearchBox_TextChanged" ToolTip="輸入關鍵字即時篩選常用點／傳送點／傲慢樓層"/>
+                                            <ComboBox x:Name="SpotTacDestCombo" Style="{StaticResource DarkCombo}" Width="210" Margin="0,0,6,0"
+                                                      SelectionChanged="SpotTacDestCombo_SelectionChanged" ToolTip="快選常用點、記憶點、傳送點或傲慢之塔樓層"/>
+                                            <TextBlock Text="圖" FontSize="11" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,2.5,0"/>
+                                            <TextBox x:Name="SpotTacMapBox" Style="{StaticResource DarkInput}" Width="44" Margin="0,0,4,0" ToolTip="目標地圖 ID"/>
+                                            <TextBlock Text="X" FontSize="11" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                                            <TextBox x:Name="SpotTacXBox" Style="{StaticResource DarkInput}" Width="52" Margin="0,0,4,0" ToolTip="X 座標（可留空）"/>
+                                            <TextBlock Text="Y" FontSize="11" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                                            <TextBox x:Name="SpotTacYBox" Style="{StaticResource DarkInput}" Width="52" Margin="0,0,5,0" ToolTip="Y 座標（可留空）"/>
+                                            <Button Content="🎯 雷達" Style="{StaticResource PrimaryBtn}" Padding="6.5,2.5" FontSize="10.5" Margin="0,0,4,0" Click="SpotTacOpenCoordEditor_Click" ToolTip="開啟 2D 視覺化座標雷達編輯器"/>
+                                            <Button Content="📍 帶入" Style="{StaticResource DarkBtn}" Padding="6.5,2.5" FontSize="10.5" Margin="0,0,4,0" Click="SpotTacPickChar_Click" ToolTip="帶入目前選中（或首位勾選）角色的所在座標"/>
+                                            <Button Content="⭐ 存常用" Style="{StaticResource GoldBtn}" Padding="6.5,2.5" FontSize="10.5" Click="SpotTacSaveCustom_Click" ToolTip="將目前地點與座標儲存為全域常用點"/>
+                                        </WrapPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                                            <Button Content="📚 練功點清單" Style="{StaticResource PrimaryBtn}" Padding="7.5,2.5" FontSize="10.5" Click="OpenSpotLibrary_Click" ToolTip="開啟練功點清單與圖內全員行動中心"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <!-- Zone 2: Hunting & Guard Behavior Rules (Dedicated Visually Distinct Strip) -->
+                                    <Border Background="#0B1E28" BorderBrush="#1C4654" BorderThickness="1" CornerRadius="6" Padding="7,4" Margin="0,5,0,0">
+                                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border Background="#13344A" BorderBrush="#38BDF8" BorderThickness="1" CornerRadius="5" Padding="5.5,1.5" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                <TextBlock Text="2 規則" FontSize="10" FontWeight="Bold" Foreground="#7DD3FC"/>
+                                            </Border>
+                                            <ComboBox x:Name="SpotTacSlotCombo" Style="{StaticResource DarkCombo}" Width="82" SelectedIndex="0" Margin="0,0,4,0" ToolTip="設為主練功點或備用點">
+                                                <ComboBoxItem Content="🎯 主點" Tag="primary"/>
+                                                <ComboBoxItem Content="🔀 備用點" Tag="backup"/>
+                                            </ComboBox>
+                                            <ComboBox x:Name="SpotTacAutoCombo" Style="{StaticResource DarkCombo}" Width="104" SelectedIndex="0" Margin="0,0,4,0" ToolTip="抵達後的掛機模式">
+                                                <ComboBoxItem Content="🤖 內建AUTO" Tag="game"/>
+                                                <ComboBoxItem Content="⚙ 修改AUTO" Tag="edison"/>
+                                                <ComboBoxItem Content="🗺 路徑掛機" Tag="path"/>
+                                                <ComboBoxItem Content="⏹ 僅待命" Tag="none"/>
+                                            </ComboBox>
+                                            <ComboBox x:Name="SpotTacPresetCombo" Style="{StaticResource DarkCombo}" Width="126" Margin="0,0,4,0" ToolTip="指派練功點時順便綁定的遊戲內建 AUTO 預設（預設「按照內建AUTO」會動態套用「⚙ 內建AUTO」分頁目前配置）"/>
+                                            <Button x:Name="SpotTacAutoCfgBtn" Content="⚙ 詳設此點AUTO" Style="{StaticResource DarkBtn}" Padding="6.5,2.5" FontSize="10.5" Margin="0,0,2,0" Click="SpotTacAutoCfg_Click" ToolTip="為目前這個練功點單獨設定完整 6 大分區遊戲內建 AUTO 參數"/>
+                                            <Button x:Name="SpotTacAutoClearBtn" Content="✕" Style="{StaticResource DangerBtn}" Padding="5,2.5" FontSize="10" Margin="0,0,4,0" Visibility="Collapsed" Click="SpotTacAutoClear_Click" ToolTip="清除目前戰術列暫存的專屬 AUTO 設定"/>
+                                            <ComboBox x:Name="SpotTacSpreadCombo" Style="{StaticResource DarkCombo}" Width="62" SelectedIndex="1" Margin="0,0,6,0" ToolTip="多角色批次指派時的防疊點座標散開半徑">
+                                                <ComboBoxItem Content="散0格" Tag="0"/>
+                                                <ComboBoxItem Content="散2格" Tag="2"/>
+                                                <ComboBoxItem Content="散3格" Tag="3"/>
+                                                <ComboBoxItem Content="散4格" Tag="4"/>
+                                            </ComboBox>
+                                            <Border Width="1" Height="16" Background="#255466" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="守點" FontSize="10.5" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                            <ComboBox x:Name="SpotTacDriftModeCombo" Style="{StaticResource DarkCombo}" Width="136" SelectedIndex="0" Margin="0,0,3,0"
+                                                      SelectionChanged="SpotTacDriftModeCombo_SelectionChanged"
+                                                      ToolTip="決定開啟 AUTO 走遠時的守點行為：&#x0a;• 同圖自由打：到點開 AUTO 後走遠不拉回，只在離開地圖／回村／死亡時返場&#x0a;• 限距拉回：超過右側格數才拉回原點（預設不扣停掛上限）&#x0a;• 嚴格原地：鎖定原地打 0 格，不追怪跑遠&#x0a;• 送到放手：送到點開 AUTO 後即完全放手">
+                                                <ComboBoxItem Content="🗺 同圖自由打" Tag="free-map"/>
+                                                <ComboBoxItem Content="📏 限距拉回" Tag="leash"/>
+                                                <ComboBoxItem Content="📌 嚴格原地" Tag="anchor"/>
+                                                <ComboBoxItem Content="🚀 送到放手" Tag="once"/>
+                                            </ComboBox>
+                                            <TextBox x:Name="SpotTacDriftRadBox" Style="{StaticResource DarkInput}" Width="38" Text="0" IsEnabled="False" Margin="0,0,3,0"
+                                                     ToolTip="限距拉回／嚴格原地的最大偏離格數（0 = 不限距，6～300 格）"/>
+                                            <Button Content="✓ 僅套用守點" Style="{StaticResource SkyBtn}" Padding="6.5,2.5" FontSize="10.5" Margin="0,0,5,0" Click="SpotTacApplyDriftBtn_Click"
+                                                    ToolTip="立即將目前所選的「守點行為＋偏離格數」套用到範圍內所有已設點角色（不變更原本座標）"/>
+                                            <ToggleButton x:Name="SpotTacAdvToggle" Content="⚙ 進階詳設 ▾" Style="{StaticResource DarkToggle}" Padding="7,2.5" FontSize="10.5"
+                                                          Checked="SpotTacAdvToggle_Changed" Unchecked="SpotTacAdvToggle_Changed"
+                                                          ToolTip="展開完整練功點詳細規則（巡邏/抵達半徑、PVP切換備用、回血/回魔/負重/紅水/瞬卷整備門檻、人潮/紅名/低產/輪換與排程）"/>
+                                        </WrapPanel>
+                                    </Border>
+
+                                    <!-- Zone 2B: Collapsible Detailed Grinding Spot Studio (4 Groups + 5 Scenario Presets) -->
+                                    <Border x:Name="SpotTacAdvDrawer" Visibility="Collapsed" Background="#07131C" BorderBrush="#1F5468" BorderThickness="1" CornerRadius="7" Padding="8,6" Margin="0,4.5,0,0">
+                                        <StackPanel Orientation="Vertical">
+                                            <!-- Scenario Presets + Batch Apply Header -->
+                                            <DockPanel LastChildFill="False" Margin="0,0,0,5">
+                                                <WrapPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                                                    <TextBlock Text="⚡ 一鍵場景範本：" Foreground="#FCD34D" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                                    <Button Content="🗺 自由全圖掛" Tag="freemap" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Margin="0,0,3,0" Click="SpotTacScenario_Click" ToolTip="同圖自由打、不拉回、被攻回村切備用、血≥60%、負重&lt;80%"/>
+                                                    <Button Content="📌 定點死守" Tag="anchor" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Margin="0,0,3,0" Click="SpotTacScenario_Click" ToolTip="嚴格原地 0 格、偏離 10 格拉回、紅名≥1 撤離、血≥65%"/>
+                                                    <Button Content="🛡 高危避險" Tag="highrisk" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Margin="0,0,3,0" Click="SpotTacScenario_Click" ToolTip="同圖自由打、被攻切備用、15分回點1、備點被攻休息、人潮≥5人/5分換點、紅名≥1撤離、血≥75%、紅水≥30、瞬卷≥10"/>
+                                                    <Button Content="🧙 法妖回魔" Tag="caster" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Margin="0,0,3,0" Click="SpotTacScenario_Click" ToolTip="同圖自由打、血≥70%、魔≥65%、負重&lt;75%、紅水≥20、瞬卷≥10、低產15分換點"/>
+                                                    <Button Content="⚡ 衝等不停" Tag="rush" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Click="SpotTacScenario_Click" ToolTip="同圖自由打、達上限無限重返、血≥50%、不限負重"/>
+                                                </WrapPanel>
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <CheckBox x:Name="SpotTacIncludeAdvChk" Content="設點時一併套用" IsChecked="True" Foreground="#7EF7D4" FontSize="10.5" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="勾選後，按「🚀 設點並出發」或「🎯 僅設點」時會自動套用下方所有進階規則"/>
+                                                    <Button Content="✓ 批量套用全部規則" Style="{StaticResource SuccessBtn}" Padding="8,2.5" FontSize="10.5" Click="SpotTacApplyAdvBtn_Click" ToolTip="將下方 4 區進階規則批次寫入目前範圍內所有已設點角色（不變更各自地圖與座標）"/>
+                                                </StackPanel>
+                                            </DockPanel>
+
+                                            <!-- Row 1: Movement, Guard & PVP Backup -->
+                                            <WrapPanel VerticalAlignment="Center" Margin="0,0,0,4">
+                                                <Border Background="#102C3D" BorderBrush="#2A6582" BorderThickness="1" CornerRadius="4" Padding="4.5,1" Margin="0,0,5,0">
+                                                    <TextBlock Text="守衛/PVP" FontSize="9.5" FontWeight="Bold" Foreground="#7DD3FC"/>
+                                                </Border>
+                                                <TextBlock Text="巡邏" FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacPatrolBox" Style="{StaticResource DarkInput}" Width="34" Text="16" Margin="0,0,5,0" ToolTip="巡邏半徑 (0~60 格；嚴格原地自動設 0)"/>
+                                                <TextBlock Text="抵達" FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacArriveBox" Style="{StaticResource DarkInput}" Width="32" Text="2" Margin="0,0,5,0" ToolTip="到達起點判定半徑 (1~20 格)"/>
+                                                <CheckBox x:Name="SpotTacTightChk" Content="緊密疊點" Foreground="#CBD5E1" FontSize="10.5" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                <TextBlock Text="達上限" FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                                                <ComboBox x:Name="SpotTacOnLimitCombo" Style="{StaticResource DarkCombo}" Width="116" SelectedIndex="1" Margin="0,0,5,0">
+                                                    <ComboBoxItem Content="💤 回城休息" Tag="rest"/>
+                                                    <ComboBoxItem Content="🔀 切備用點" Tag="fallback"/>
+                                                    <ComboBoxItem Content="♾ 無限重返" Tag="keep"/>
+                                                </ComboBox>
+                                                <TextBlock Text="上限次" FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacMaxRetBox" Style="{StaticResource DarkInput}" Width="32" Text="3" Margin="0,0,5,0" ToolTip="偏離／回村上限次數 (0 = 不限)"/>
+                                                <TextBlock Text="回點秒" FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacDelayBox" Style="{StaticResource DarkInput}" Width="32" Text="8" Margin="0,0,5,0" ToolTip="返場前緩衝秒數 (2~120)"/>
+                                                <CheckBox x:Name="SpotTacCountLeashChk" Content="超距計上限" Foreground="#CBD5E1" FontSize="10.5" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="未勾選(預設)：限距拉回不扣停掛上限"/>
+                                                <ComboBox x:Name="SpotTacEnsureAutoCombo" Style="{StaticResource DarkCombo}" Width="96" SelectedIndex="0" Margin="0,0,6,0" ToolTip="到點後是否自動補開 AUTO">
+                                                    <ComboBoxItem Content="補AUTO:預設" Tag=""/>
+                                                    <ComboBoxItem Content="✓ 強制補AUTO" Tag="on"/>
+                                                    <ComboBoxItem Content="✕ 不補AUTO" Tag="off"/>
+                                                </ComboBox>
+                                                <CheckBox x:Name="SpotTacPvpSwitchChk" Content="⚔ 被攻回村切備用" IsChecked="True" Foreground="#FDE68A" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                                <TextBlock Text="回點1(分)" FontSize="10.5" Foreground="#C4B5FD" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacAutoReturnBox" Style="{StaticResource DarkInput}" Width="34" Text="0" Margin="0,0,5,0" ToolTip="切備用點平穩掛滿幾分鐘後自動回點1 (0 = 不自動回)"/>
+                                                <TextBlock Text="備點被攻" FontSize="10.5" Foreground="#FCA5A5" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                                                <ComboBox x:Name="SpotTacBackupPvpCombo" Style="{StaticResource DarkCombo}" Width="110" SelectedIndex="0">
+                                                    <ComboBoxItem Content="💤 安全休息" Tag="rest"/>
+                                                    <ComboBoxItem Content="⭐ 接力常用點" Tag="next-favorite"/>
+                                                    <ComboBoxItem Content="🔄 切回點1" Tag="swap-primary"/>
+                                                    <ComboBoxItem Content="♾ 繼續返備點" Tag="keep"/>
+                                                </ComboBox>
+                                            </WrapPanel>
+
+                                            <!-- Row 2: Pre-Departure Supply Gate (Town Recovery) -->
+                                            <WrapPanel VerticalAlignment="Center" Margin="0,0,0,4">
+                                                <Border Background="#113328" BorderBrush="#267D5E" BorderThickness="1" CornerRadius="4" Padding="4.5,1" Margin="0,0,5,0">
+                                                    <TextBlock Text="出發整備" FontSize="9.5" FontWeight="Bold" Foreground="#6EE7B7"/>
+                                                </Border>
+                                                <TextBlock Text="血≥%" FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacMinHpBox" Style="{StaticResource DarkInput}" Width="34" Text="60" Margin="0,0,6,0" ToolTip="城鎮返場最低生命百分比 (0~95)"/>
+                                                <TextBlock Text="💧魔≥%" FontSize="10.5" Foreground="#7DD3FC" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacMinMpBox" Style="{StaticResource DarkInput}" Width="34" Text="0" Margin="0,0,6,0" ToolTip="城鎮返場最低魔力百分比 (0 = 不限；法師／妖精建議 60~75)"/>
+                                                <TextBlock Text="負重&lt;%" FontSize="10.5" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacMaxWeightBox" Style="{StaticResource DarkInput}" Width="34" Text="0" Margin="0,0,6,0" ToolTip="出發前負重需低於此 % (0 = 不限)"/>
+                                                <TextBlock Text="金幣≥" FontSize="10.5" Foreground="#FDE68A" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacMinGoldBox" Style="{StaticResource DarkInput}" Width="58" Text="0" Margin="0,0,6,0" ToolTip="出發最低金幣門檻 (0 = 不限)"/>
+                                                <TextBlock Text="🧪紅水≥" FontSize="10.5" Foreground="#FDA4AF" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacMinPotsBox" Style="{StaticResource DarkInput}" Width="38" Text="0" Margin="0,0,6,0" ToolTip="城鎮整備紅水至少達此數量才出門 (0 = 不限)"/>
+                                                <TextBlock Text="📜瞬卷≥" FontSize="10.5" Foreground="#93C5FD" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacMinTpBox" Style="{StaticResource DarkInput}" Width="38" Text="0" Margin="0,0,8,0" ToolTip="城鎮整備瞬卷至少達此數量才出門 (0 = 不限)"/>
+                                                <Border Width="1" Height="15" Background="#244B5A" Margin="0,0,8,0"/>
+                                                <Border Background="#23193E" BorderBrush="#6D4CC9" BorderThickness="1" CornerRadius="4" Padding="4.5,1" Margin="0,0,5,0">
+                                                    <TextBlock Text="智慧換點/排程" FontSize="9.5" FontWeight="Bold" Foreground="#D8B4FE"/>
+                                                </Border>
+                                                <TextBlock Text="低產(分)" FontSize="10.5" Foreground="#FDE68A" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacLowYieldBox" Style="{StaticResource DarkInput}" Width="32" Text="0" Margin="0,0,4,0" ToolTip="連續幾分鐘低擊殺自動切備用點 (0 = 關閉)"/>
+                                                <TextBlock Text="殺≥" FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacMinKillsBox" Style="{StaticResource DarkInput}" Width="30" Text="2" Margin="0,0,6,0" ToolTip="低產門檻：10 分鐘至少擊殺隻數"/>
+                                                <TextBlock Text="👥人潮≥" FontSize="10.5" Foreground="#93C5FD" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacMaxCrowdBox" Style="{StaticResource DarkInput}" Width="30" Text="0" Margin="0,0,2,0"/><TextBlock Text="人/" FontSize="10" Foreground="#94A3B8" VerticalAlignment="Center"/><TextBox x:Name="SpotTacCrowdMinBox" Style="{StaticResource DarkInput}" Width="28" Text="5" Margin="2,0,6,0" ToolTip="周邊非盟友玩家過多持續幾分鐘切備用"/>
+                                                <TextBlock Text="🚨紅名≥" FontSize="10.5" Foreground="#FDA4AF" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacEvadeHostilesBox" Style="{StaticResource DarkInput}" Width="28" Text="0" Margin="0,0,6,0" ToolTip="周邊敵對紅名達此人數立即撤離 (0 = 關閉)"/>
+                                                <TextBlock Text="🔄輪換(分)" FontSize="10.5" Foreground="#C4B5FD" VerticalAlignment="Center" Margin="0,0,2,0"/><TextBox x:Name="SpotTacRotateMinBox" Style="{StaticResource DarkInput}" Width="34" Text="0" Margin="0,0,6,0" ToolTip="掛滿幾分鐘自動輪換至備用／常用點 (0 = 關閉)"/>
+                                                <CheckBox x:Name="SpotTacSchedChk" Content="⏰排程" Foreground="#CBD5E1" FontSize="10.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                <TextBox x:Name="SpotTacHoursBox" Style="{StaticResource DarkInput}" Width="84" Text="00:00-24:00" Margin="0,0,3,0"/>
+                                                <Button Content="全天" Tag="00:00-24:00" Style="{StaticResource DarkBtn}" Padding="4.5,1.5" FontSize="9.5" Margin="0,0,2,0" Click="SpotTacSchedPreset_Click"/>
+                                                <Button Content="日間" Tag="08:00-23:00" Style="{StaticResource DarkBtn}" Padding="4.5,1.5" FontSize="9.5" Margin="0,0,2,0" Click="SpotTacSchedPreset_Click"/>
+                                                <Button Content="夜間" Tag="23:00-08:00" Style="{StaticResource DarkBtn}" Padding="4.5,1.5" FontSize="9.5" Click="SpotTacSchedPreset_Click"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Zone 3: Primary Execution + Quick Custom Chips -->
+                                    <Grid Margin="0,5,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                            <Border Background="#123828" BorderBrush="#34D399" BorderThickness="1" CornerRadius="5" Padding="5.5,1.5" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                <TextBlock Text="3 執行" FontSize="10" FontWeight="Bold" Foreground="#6EE7B7"/>
+                                            </Border>
+                                            <Button Content="🚀 設點並出發" Style="{StaticResource PrimaryBtn}" Padding="9,3" FontSize="11" Margin="0,0,4,0" Click="SpotTacAssignGoBtn_Click" ToolTip="一鍵設為專屬練功點並立即擬人錯峰出發"/>
+                                            <Button Content="🎯 僅設點" Style="{StaticResource SuccessBtn}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="SpotTacAssignBtn_Click" ToolTip="一鍵將此地點設為目前作用範圍內各角色的專屬練功點（自動防疊點散開）"/>
+                                            <Button Content="🔀 切備用" Style="{StaticResource GoldBtn}" Padding="7.5,3" FontSize="11" Margin="0,0,4,0" Click="SpotTacSwitchBackupGo_Click" ToolTip="立即將範圍內有備用點的角色切往備用點並出發"/>
+                                            <Button Content="🔧 點位工具 ▾" Style="{StaticResource DarkBtn}" Padding="7.5,3" FontSize="11" Click="OpenButtonContextMenu_Click" ToolTip="鎖定現位為主點／備用點、主備互換、清除設點與查看練功日誌">
+                                                <Button.ContextMenu>
+                                                    <ContextMenu Style="{StaticResource DarkMenu}">
+                                                        <MenuItem Header="📌 鎖定目前位置為主練功點" Style="{StaticResource DarkMenuItem}" Click="CharSpotCaptureAll_Click"/>
+                                                        <MenuItem Header="📌 鎖定目前位置為備用練功點" Style="{StaticResource DarkMenuItem}" Click="SpotTacCaptureBackup_Click"/>
+                                                        <MenuItem Header="⇄ 主練功點與備用點互換" Style="{StaticResource DarkMenuItem}" Click="SpotTacSwapBackup_Click"/>
+                                                        <Separator Style="{StaticResource DarkMenuSep}"/>
+                                                        <MenuItem Header="📋 查看練功日誌 ↗" Style="{StaticResource DarkMenuItem}" Click="OpenSpotLogs_Click"/>
+                                                        <Separator Style="{StaticResource DarkMenuSep}"/>
+                                                        <MenuItem Header="🗑 清除範圍內角色設點" Style="{StaticResource DarkMenuItem}" Click="SpotTacClear_Click"/>
+                                                    </ContextMenu>
+                                                </Button.ContextMenu>
+                                            </Button>
+                                            <TextBlock x:Name="SpotTacProgress" Foreground="#93C5FD" FontSize="10.5" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                        </StackPanel>
+                                        <Border Grid.Column="1" Background="#0B141C" BorderBrush="#1C3A45" BorderThickness="1" CornerRadius="6" Padding="6,2.5" VerticalAlignment="Center">
+                                            <DockPanel LastChildFill="True">
+                                                <TextBlock DockPanel.Dock="Left" Text="⚡ 常用點：" FontSize="10.5" FontWeight="SemiBold" Foreground="#FCD34D" VerticalAlignment="Center" Margin="0,0,5,0"
+                                                           ToolTip="左鍵設點 · Shift+點設點並出發 · 右鍵選單"/>
+                                                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                                                    <WrapPanel x:Name="SpotTacQuickChipsPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
+                                                </ScrollViewer>
+                                            </DockPanel>
+                                        </Border>
+                                    </Grid>
+
+                                    <Border x:Name="SpotTacLiveStatsBorder" Background="#091622" BorderBrush="#1E4B5E" BorderThickness="1" CornerRadius="6" Padding="7,3.5" Margin="0,4.5,0,0" Visibility="Collapsed">
                                         <DockPanel LastChildFill="True">
-                                            <TextBlock DockPanel.Dock="Left" Text="⚡ 一鍵套用常用點（點擊即設為目標角色專屬點）：" FontSize="10.5" FontWeight="SemiBold" Foreground="#FCD34D" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                                                <Button Content="📊 體檢排行" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Margin="0,0,4,0" Click="SpotTacDiagnostics_Click" ToolTip="查看全隊練功點健康體檢、效率評級排行榜與系統建議"/>
+                                                <Button Content="🩺 修復異常" Style="{StaticResource GoldBtn}" Padding="6,2" FontSize="10" Margin="0,0,4,0" Click="SpotTacHealIssues_Click" ToolTip="一鍵重置所有異常／受阻／休息中角色的守點狀態並重新出發（受阻主點自動切備用）"/>
+                                                <Button Content="⚡ 智慧重配" Style="{StaticResource PrimaryBtn}" Padding="6,2" FontSize="10" Click="SpotTacRebalance_Click" ToolTip="依據練功點清單的職業偏好、人數上限與風險狀態，一鍵智慧均衡重配目標角色"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="SpotTacFleetKpiText" DockPanel.Dock="Left" Text="📊 戰況：" FontSize="10.5" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                                                <WrapPanel x:Name="SpotTacQuickChipsPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
+                                                <WrapPanel x:Name="SpotTacLivePillsPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
                                             </ScrollViewer>
                                         </DockPanel>
                                     </Border>
@@ -1453,34 +1618,55 @@
                     <Border Grid.Row="3" Background="{StaticResource BgPanel}" BorderBrush="{StaticResource BorderSubtle}"
                             BorderThickness="1" CornerRadius="10" ClipToBounds="True">
                         <DockPanel>
-                            <Border x:Name="CharSpotCommandBar" DockPanel.Dock="Top" Background="#0C1F28" BorderBrush="#225B63" BorderThickness="0,0,0,1" Padding="10,5.5">
-                                <WrapPanel VerticalAlignment="Center">
-                                        <Button Content="☑ 全選" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,3,0" Click="SelAllBtn_Click" ToolTip="勾選目前角色列表中顯示的所有帳號 (Ctrl+A)"/>
-                                        <Button Content="☐ 清空" Style="{StaticResource DarkBtn}" Padding="6,2.5" FontSize="10.5" Margin="0,0,7,0" Click="SelClearBtn_Click" ToolTip="取消所有帳號勾選"/>
-                                        <Border Width="1" Height="16" Background="#244B5A" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                            <Border x:Name="CharSpotCommandBar" DockPanel.Dock="Top" Background="#0C1F28" BorderBrush="#225B63" BorderThickness="0,0,0,1" Padding="10,4.5">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <WrapPanel Grid.Column="0" VerticalAlignment="Center">
                                         <TextBlock Text="🎯 自動練功" FontSize="11.5" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                         <ToggleButton x:Name="CharSpotGuardToggle" Content="🤖 自動練功：開" Style="{StaticResource DarkToggle}" Padding="8,2.5" FontSize="10.5" Margin="0,0,4,0"
                                                       Checked="CharSpotGuardToggle_Changed" Unchecked="CharSpotGuardToggle_Changed"
-                                                      ToolTip="傳統自動練功系統總開關：開啟後角色啟動／進圖會自動前往專屬練功點、死亡自動復活返場、城鎮回血整備後返場、偏離自動回點並補開 AUTO"/>
+                                                      ToolTip="自動練功系統總開關：開啟後角色啟動／進圖會自動前往專屬練功點、死亡自動復活返場、偏離自動回點並補開 AUTO"/>
                                         <ToggleButton x:Name="CharSpotAutoBootToggle" Content="🚀 進圖自走" Style="{StaticResource DarkToggle}" Padding="7,2.5" FontSize="10.5" Margin="0,0,6,0"
                                                       Checked="CharSpotAutoBootToggle_Changed" Unchecked="CharSpotAutoBootToggle_Changed"
-                                                      ToolTip="角色剛啟動、登入進圖、斷線重連或 F5 重載後，緩衝幾秒即主動出發前往專屬練功點（不需手動點出發，且不計偏離次數）"/>
-                                        <Border x:Name="CharSpotKpiBadge" Background="#102233" BorderBrush="#264860" BorderThickness="1" CornerRadius="8" Padding="7,1.5" VerticalAlignment="Center">
+                                                      ToolTip="角色啟動、登入進圖、重連或 F5 重載後自動出發前往專屬練功點"/>
+                                        <Border x:Name="CharSpotKpiBadge" Background="#102233" BorderBrush="#264860" BorderThickness="1" CornerRadius="8" Padding="7,1.5" Margin="0,0,6,0" VerticalAlignment="Center">
                                             <TextBlock x:Name="CharSpotKpiText" Text="已設 0/0 · 掛機 0 · 偏離 0" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD"/>
                                         </Border>
-                                    <StackPanel x:Name="SpotBatchInline" Orientation="Horizontal">
-                                        <Button Content="▶ 啟動／繼續" Style="{StaticResource SuccessBtn}" Padding="8,2.5" FontSize="10.5" Margin="6,0,4,0" Click="CharSpotStartBatch_Click" ToolTip="依角色各自的練功點、排程及整備條件啟動"/>
-                                        <Button Content="⏸ 暫停" Style="{StaticResource GoldBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="CharSpotPauseBatch_Click" ToolTip="暫停練功並保留進度"/>
-                                        <Button Content="■ 停止" Style="{StaticResource DangerBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="CharSpotStopBatch_Click" ToolTip="停止目前範圍內角色的練功任務，保留設定"/>
-                                    </StackPanel>
-                                        <Button Content="🚀 各自出發" Style="{StaticResource PrimaryBtn}" Padding="8,2.5" FontSize="10.5" Margin="4,0,4,0" Click="CharSpotGoAll_Click" ToolTip="讓作用範圍內所有已設點角色依各自專屬練功點＋AUTO＋內建預設，擬人錯峰出發"/>
-                                        <Button Content="🧭 未到位" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="CharSpotGoMissing_Click" ToolTip="僅對目前不在點或未掛機的角色補派出發"/>
-                                        <Button Content="📌 鎖現位" Style="{StaticResource GoldBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,5,0" Click="CharSpotCaptureAll_Click" ToolTip="將作用範圍內每隻角色目前位置鎖定為其專屬練功點"/>
-                                        <ComboBox x:Name="CharSpotPlanCombo" Style="{StaticResource DarkCombo}" Width="118" Margin="0,0,3,0" ToolTip="選擇已存的艦隊練功點方案"/>
+                                        <Border Style="{StaticResource ClusterTray}" Margin="0,0,5,0" Padding="2,1.5">
+                                            <StackPanel x:Name="SpotBatchInline" Orientation="Horizontal">
+                                                <Button Content="▶ 啟動" Style="{StaticResource SuccessBtn}" Padding="7,2" FontSize="10.5" Margin="0,0,3,0" Click="CharSpotStartBatch_Click" ToolTip="依角色各自的練功點、排程及整備條件啟動／繼續"/>
+                                                <Button Content="⏸ 暫停" Style="{StaticResource GoldBtn}" Padding="7,2" FontSize="10.5" Margin="0,0,3,0" Click="CharSpotPauseBatch_Click" ToolTip="暫停練功並保留進度"/>
+                                                <Button Content="■ 停止" Style="{StaticResource DangerBtn}" Padding="7,2" FontSize="10.5" Click="CharSpotStopBatch_Click" ToolTip="停止目前範圍內角色的練功任務，保留設定"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Button Content="🚀 各自出發" Style="{StaticResource PrimaryBtn}" Padding="8,2.5" FontSize="10.5" Margin="0,0,4,0" Click="CharSpotGoAll_Click" ToolTip="讓作用範圍內所有已設點角色依各自專屬練功點＋AUTO＋內建預設，擬人錯峰出發"/>
+                                        <Button Content="🧰 工具 ▾" Style="{StaticResource DarkBtn}" Padding="7.5,2.5" FontSize="10.5" Margin="0,0,4,0" Click="OpenButtonContextMenu_Click" ToolTip="補派未到位、鎖定現位、切備用、體檢排行、修復異常與智慧重配">
+                                            <Button.ContextMenu>
+                                                <ContextMenu Style="{StaticResource DarkMenu}">
+                                                    <MenuItem Header="🧭 僅補派未到位／未掛機角色" Style="{StaticResource DarkMenuItem}" Click="CharSpotGoMissing_Click"/>
+                                                    <MenuItem Header="📌 鎖定目前位置為專屬練功點" Style="{StaticResource DarkMenuItem}" Click="CharSpotCaptureAll_Click"/>
+                                                    <MenuItem Header="🔀 切換備用點並立即出發" Style="{StaticResource DarkMenuItem}" Click="SpotTacSwitchBackupGo_Click"/>
+                                                    <Separator Style="{StaticResource DarkMenuSep}"/>
+                                                    <MenuItem Header="📊 全隊練功點體檢與效率排行" Style="{StaticResource DarkMenuItem}" Click="SpotTacDiagnostics_Click"/>
+                                                    <MenuItem Header="🩺 一鍵修復異常／受阻／休息角色" Style="{StaticResource DarkMenuItem}" Click="SpotTacHealIssues_Click"/>
+                                                    <MenuItem Header="⚡ 智慧均衡重配練功點" Style="{StaticResource DarkMenuItem}" Click="SpotTacRebalance_Click"/>
+                                                    <Separator Style="{StaticResource DarkMenuSep}"/>
+                                                    <MenuItem Header="📚 開啟練功點清單與圖內策略" Style="{StaticResource DarkMenuItem}" Click="OpenSpotLibrary_Click"/>
+                                                    <MenuItem Header="📋 查看練功日誌 ↗" Style="{StaticResource DarkMenuItem}" Click="OpenSpotLogs_Click"/>
+                                                </ContextMenu>
+                                            </Button.ContextMenu>
+                                        </Button>
+                                    </WrapPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ComboBox x:Name="CharSpotPlanCombo" Style="{StaticResource DarkCombo}" Width="116" Margin="4,0,3,0" ToolTip="選擇已存的艦隊練功點方案"/>
                                         <Button Content="▶" Style="{StaticResource DarkBtn}" Padding="6,2.5" FontSize="10.5" Margin="0,0,3,0" Click="CharSpotApplyPlan_Click" ToolTip="套用選中的艦隊練功點方案"/>
-                                        <Button Content="⭐" Style="{StaticResource DarkBtn}" Padding="6,2.5" FontSize="10.5" Margin="0,0,4,0" Click="CharSpotSavePlan_Click" ToolTip="將目前全體專屬練功點存為方案"/>
-                                        <Button Content="⚙ 總控" Style="{StaticResource PurpleBtn}" Padding="8,2.5" FontSize="10.5" Click="CharSpotOpenManager_Click" ToolTip="開啟全艦隊各角色自動練功總控中心（進圖自走緩衝、批次指派、備用點、方案與 JSON 匯出入）"/>
-                                </WrapPanel>
+                                        <Button Content="⭐" Style="{StaticResource DarkBtn}" Padding="6,2.5" FontSize="10.5" Margin="0,0,5,0" Click="CharSpotSavePlan_Click" ToolTip="將目前全體專屬練功點存為方案"/>
+                                        <Button Content="⚙ 總控" Style="{StaticResource PurpleBtn}" Padding="8,2.5" FontSize="10.5" Click="CharSpotOpenManager_Click" ToolTip="開啟全艦隊各角色自動練功總控中心 (Alt+G)"/>
+                                    </StackPanel>
+                                </Grid>
                             </Border>
                             <Border x:Name="ManualTakeoverBanner" DockPanel.Dock="Top" Visibility="Collapsed"
                                     Background="#251A09" BorderBrush="#7A5218" BorderThickness="0,0,0,1" Padding="10,4.5">
@@ -1806,36 +1992,59 @@
                         </DockPanel>
                     </Border>
 
-                    <!-- Floating Multi-Select Quick Action Dock (Auto-shows when >=1 char checked) -->
+                    <!-- Floating Multi-Select Quick Action Dock (Consolidated Guaranteed Single-Row) -->
                     <Border x:Name="FloatingMultiSelBar" Grid.Row="4" Visibility="Collapsed"
                             Background="#0D2836" BorderBrush="#3EE0CF" BorderThickness="1.2" CornerRadius="10"
-                            Padding="10,6" Margin="0,8,0,0">
-                        <WrapPanel VerticalAlignment="Center">
-                            <Border Background="#114648" BorderBrush="#3EE0CF" BorderThickness="1" CornerRadius="99" Padding="9,3" Margin="0,1,5,1">
-                                <TextBlock x:Name="FloatSelCountText" Text="🎯 已勾選 0 隻" FontSize="11.5" FontWeight="Bold" Foreground="#7FF7EA"/>
-                            </Border>
-                            <Button Content="✕ 取消勾選" Style="{StaticResource DarkBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,8,1" Click="FloatSelClear_Click" ToolTip="取消目前所有勾選"/>
-                            <Button Content="🚀 各自去專屬點" Style="{StaticResource GoldBtn}" Padding="9,4" FontSize="11.5" Margin="0,1,5,1" Click="CharSpotGoAll_Click" ToolTip="讓所有已勾選角色各自出發前往其專屬練功點"/>
-                            <Button x:Name="FloatSelRallyBtn" Content="📍 集結首選角" Style="{StaticResource PrimaryBtn}" Padding="9,4" FontSize="11.5" Margin="0,1,5,1" Click="MultiSelRallyFirst_Click"/>
-                            <Button Content="⚙ 內建AUTO設置" Style="{StaticResource PurpleBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,5,1" Click="OpenGroupAutoSettingsBtn_Click" ToolTip="對已勾選角色批次設定完整內建 AUTO（含職業篩選）(Alt+N)"/>
-                            <Button Content="🎯 練功點總控" Style="{StaticResource SkyBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,5,1" Click="CharSpotOpenManager_Click" ToolTip="開啟專屬練功點批量總控並帶入已勾選角色 (Alt+G)"/>
-                            <Button Content="🎒 背包設定" Style="{StaticResource DarkBtn}" Padding="7,4" FontSize="11.5" Margin="0,1,5,1" Click="OpenBagForChecked_Click" ToolTip="切換至背包自動賣出／刪除設定（自動鎖定已勾選範圍）"/>
-                            <Button Content="🐾 寵物設定" Style="{StaticResource DarkBtn}" Padding="7,4" FontSize="11.5" Margin="0,1,5,1" Click="OpenPetForChecked_Click" ToolTip="切換至寵物一鍵設定（自動鎖定已勾選範圍）"/>
-                            <Button Content="🤖 遊戲AUTO" Style="{StaticResource DarkBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,5,1" Click="BulkGameAutoOn_Click"/>
-                            <Button Content="⚙ 修改AUTO" Style="{StaticResource DarkBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,5,1" Click="BulkEdisonAutoOn_Click"/>
-                            <Button Content="⏸ 停掛" Style="{StaticResource DarkBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,5,1" Click="FloatSelStopAuto_Click"/>
-                            <Button Content="🖐 解除接管" Style="{StaticResource GoldBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,5,1" Click="FloatSelReleaseTakeover_Click" ToolTip="解除已勾選角色的手動接管狀態並恢復原本的 AUTO 模式"/>
-                            <Button Content="🔧 解卡" Style="{StaticResource DarkBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,5,1" Click="FloatSelUnstuck_Click" ToolTip="清除已勾選角色卡住的跟隨／傳送暫存狀態"/>
-                            <Button Content="💫 復活" Style="{StaticResource PurpleBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,5,1" Click="ReviveDeadBtn_Click"/>
-                            <Button Content="⚡ 熱更" Style="{StaticResource SkyBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,5,1" Click="HotUpdateAllBtn_Click"/>
-                            <Button Content="🎯 轉盤" Style="{StaticResource SkyBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,8,1" Click="OpenFleetWheelBtn_Click"/>
-                            <Border Width="1" Height="18" Background="#5A2A34" Margin="2,1,8,1"/>
-                            <Button Content="🏠 回城" Style="{StaticResource DangerBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,5,1" Click="BulkTownRecall_Click" ToolTip="對已勾選角色下達緊急回城（多角將二次確認）"/>
-                            <Button Content="🔄 F5" Style="{StaticResource DangerBtn}" Padding="8,4" FontSize="11.5" Margin="0,1,0,1" Click="ReloadAllBtn_Click" ToolTip="錯峰重整已勾選分頁"/>
-                        </WrapPanel>
+                            Padding="10,5.5" Margin="0,7,0,0">
+                        <DockPanel LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                                <Border Width="1" Height="18" Background="#5A2A34" Margin="0,0,7,0"/>
+                                <Button Content="🏠 回城" Style="{StaticResource DangerBtn}" Padding="8,3.5" FontSize="11.5" Click="BulkTownRecall_Click" ToolTip="對已勾選角色下達緊急回城（多角將二次確認）"/>
+                            </StackPanel>
+                            <WrapPanel VerticalAlignment="Center">
+                                <Border Background="#114648" BorderBrush="#3EE0CF" BorderThickness="1" CornerRadius="99" Padding="9,2.5" Margin="0,1,5,1">
+                                    <TextBlock x:Name="FloatSelCountText" Text="🎯 已勾選 0 隻" FontSize="11.5" FontWeight="Bold" Foreground="#7FF7EA"/>
+                                </Border>
+                                <Button Content="✕" Style="{StaticResource DarkBtn}" Padding="6.5,3.5" FontSize="11" Margin="0,1,7,1" Click="FloatSelClear_Click" ToolTip="取消目前所有勾選 (Esc)"/>
+                                <Button Content="🚀 專屬點出發" Style="{StaticResource GoldBtn}" Padding="9,3.5" FontSize="11.5" Margin="0,1,5,1" Click="CharSpotGoAll_Click" ToolTip="讓所有已勾選角色各自出發前往其專屬練功點"/>
+                                <Button x:Name="FloatSelRallyBtn" Content="📍 集結首選角" Style="{StaticResource PrimaryBtn}" Padding="9,3.5" FontSize="11.5" Margin="0,1,6,1" Click="MultiSelRallyFirst_Click"/>
+                                <Border Style="{StaticResource ClusterTray}" Margin="0,1,6,1" Padding="2,1.5">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="🤖 內建AUTO" Style="{StaticResource SuccessBtn}" Padding="7.5,2.5" FontSize="11" Margin="0,0,3,0" Click="BulkGameAutoOn_Click" ToolTip="對已勾選角色開啟遊戲內建 AUTO（關閉修改器 AUTO）"/>
+                                        <Button Content="⚙ 修改AUTO" Style="{StaticResource PrimaryBtn}" Padding="7.5,2.5" FontSize="11" Margin="0,0,3,0" Click="BulkEdisonAutoOn_Click" ToolTip="對已勾選角色開啟修改器 AUTO（關閉遊戲內建 AUTO）"/>
+                                        <Button Content="⏸ 停掛" Style="{StaticResource DarkBtn}" Padding="7.5,2.5" FontSize="11" Click="FloatSelStopAuto_Click" ToolTip="停止已勾選角色所有 AUTO"/>
+                                    </StackPanel>
+                                </Border>
+                                <Button Content="⚙ 批量設定 ▾" Style="{StaticResource PurpleBtn}" Padding="8.5,3.5" FontSize="11.5" Margin="0,1,5,1" Click="OpenButtonContextMenuTop_Click" ToolTip="對已勾選角色進行內建 AUTO、練功點、背包與寵物批量設置">
+                                    <Button.ContextMenu>
+                                        <ContextMenu Style="{StaticResource DarkMenu}">
+                                            <MenuItem Header="⚙ 完整內建 AUTO 批量設置 (Alt+N)" Style="{StaticResource DarkMenuItem}" Click="OpenGroupAutoSettingsBtn_Click"/>
+                                            <MenuItem Header="🎯 專屬練功點批量總控 (Alt+G)" Style="{StaticResource DarkMenuItem}" Click="CharSpotOpenManager_Click"/>
+                                            <Separator Style="{StaticResource DarkMenuSep}"/>
+                                            <MenuItem Header="🎒 背包自動賣出／刪除設定" Style="{StaticResource DarkMenuItem}" Click="OpenBagForChecked_Click"/>
+                                            <MenuItem Header="🐾 寵物一鍵批量設定" Style="{StaticResource DarkMenuItem}" Click="OpenPetForChecked_Click"/>
+                                        </ContextMenu>
+                                    </Button.ContextMenu>
+                                </Button>
+                                <Button Content="⋯ 更多 ▾" Style="{StaticResource SkyBtn}" Padding="8.5,3.5" FontSize="11.5" Margin="0,1,0,1" Click="OpenButtonContextMenuTop_Click" ToolTip="解除接管、解卡重置、復活、熱更、轉盤與 F5 重整">
+                                    <Button.ContextMenu>
+                                        <ContextMenu Style="{StaticResource DarkMenu}">
+                                            <MenuItem Header="🖐 解除手動接管並恢復 AUTO" Style="{StaticResource DarkMenuItem}" Click="FloatSelReleaseTakeover_Click"/>
+                                            <MenuItem Header="🔧 解卡重置（清除卡住跟隨／傳送）" Style="{StaticResource DarkMenuItem}" Click="FloatSelUnstuck_Click"/>
+                                            <MenuItem Header="💫 立即復活已勾選死亡角色" Style="{StaticResource DarkMenuItem}" Click="ReviveDeadBtn_Click"/>
+                                            <Separator Style="{StaticResource DarkMenuSep}"/>
+                                            <MenuItem Header="⚡ 免重整熱更新腳本（不斷線）" Style="{StaticResource DarkMenuItem}" Click="HotUpdateAllBtn_Click"/>
+                                            <MenuItem Header="🎯 開啟 360° 環形快操轉盤 (Ctrl+Q)" Style="{StaticResource DarkMenuItem}" Click="OpenFleetWheelBtn_Click"/>
+                                            <Separator Style="{StaticResource DarkMenuSep}"/>
+                                            <MenuItem Header="🔄 錯峰 F5 重整分頁（短暫重載）" Style="{StaticResource DarkMenuItem}" Click="ReloadAllBtn_Click"/>
+                                        </ContextMenu>
+                                    </Button.ContextMenu>
+                                </Button>
+                            </WrapPanel>
+                        </DockPanel>
                     </Border>
 
-                    <!-- Selected Character Quick Controls (Slim Carbon Footer) -->
+                    <!-- Selected Character Quick Controls (Slim Consolidated Carbon Footer) -->
                     <Border Grid.Row="5" Background="{StaticResource PanelSurfaceBrush}" BorderBrush="{StaticResource BorderSubtle}"
                             BorderThickness="1" CornerRadius="9" Padding="11,6" Margin="0,6,0,0">
                         <Grid>
@@ -1850,15 +2059,31 @@
                                 <TextBlock x:Name="DetailLine3Text" Text="" FontSize="10.5" Foreground="#5EEAD4" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
                             <StackPanel x:Name="SelActionPanel" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" IsEnabled="False" Opacity="0.45" Margin="10,0,0,0">
-                                <Button Content="👁 切頁" Style="{StaticResource DarkBtn}" Padding="7.5,4" FontSize="11" Margin="0,0,4,0" Click="RowFocusTab_Click"/>
-                                <Button Content="⚡ 熱更" Style="{StaticResource SkyBtn}" Padding="7.5,4" FontSize="11" Margin="0,0,4,0" Click="RowHotUpdate_Click"/>
-                                <Button Content="🔄 F5" Style="{StaticResource PrimaryBtn}" Padding="7.5,4" FontSize="11" Margin="0,0,4,0" Click="RowReload_Click"/>
-                                <Button Content="🤖 內建" Style="{StaticResource DarkBtn}" Padding="7.5,4" FontSize="11" Margin="0,0,4,0" Click="RowToggleGameAuto_Click"/>
-                                <Button Content="⚙ 修改" Style="{StaticResource DarkBtn}" Padding="7.5,4" FontSize="11" Margin="0,0,4,0" Click="RowToggleEdisonAuto_Click"/>
-                                <Button Content="🗺 路徑" Style="{StaticResource PurpleBtn}" Padding="7.5,4" FontSize="11" Margin="0,0,4,0" Click="RowPathHuntToggle_Click"/>
-                                <Button Content="🔧 解卡" Style="{StaticResource DarkBtn}" Padding="7.5,4" FontSize="11" Margin="0,0,4,0" Click="RowSquadHeal_Click"/>
-                                <Button x:Name="RowReviveBtn" Content="💫 復活" Visibility="Collapsed" Style="{StaticResource PurpleBtn}" Padding="7.5,4" FontSize="11" Margin="0,0,4,0" Click="RowRevive_Click" ToolTip="單獨復活目前選中的死亡角色"/>
-                                <Button Content="🏠 回城" Style="{StaticResource DangerBtn}" Padding="7.5,4" FontSize="11" Click="RowTownRecall_Click"/>
+                                <Button Content="👁 切頁" Style="{StaticResource DarkBtn}" Padding="7.5,3.5" FontSize="11" Margin="0,0,4,0" Click="RowFocusTab_Click"/>
+                                <Button Content="⚡ 熱更" Style="{StaticResource SkyBtn}" Padding="7.5,3.5" FontSize="11" Margin="0,0,4,0" Click="RowHotUpdate_Click"/>
+                                <Border Style="{StaticResource ClusterTray}" Margin="0,0,4,0" Padding="2,1.5">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="🤖 內建" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="11" Margin="0,0,3,0" Click="RowToggleGameAuto_Click" ToolTip="切換遊戲內建 AUTO（開／關）"/>
+                                        <Button Content="⚙ 修改" Style="{StaticResource DarkBtn}" Padding="7,2.5" FontSize="11" Click="RowToggleEdisonAuto_Click" ToolTip="切換修改器 AUTO（開／關）"/>
+                                    </StackPanel>
+                                </Border>
+                                <Button x:Name="RowReviveBtn" Content="💫 復活" Visibility="Collapsed" Style="{StaticResource PurpleBtn}" Padding="7.5,3.5" FontSize="11" Margin="0,0,4,0" Click="RowRevive_Click" ToolTip="單獨復活目前選中的死亡角色"/>
+                                <Button Content="⋯ 更多 ▾" Style="{StaticResource DarkBtn}" Padding="7.5,3.5" FontSize="11" Margin="0,0,5,0" Click="OpenButtonContextMenuTop_Click" ToolTip="單人進階操作（編輯練功點 / 路徑掛機 / 解卡 / 接管 / F5）">
+                                    <Button.ContextMenu>
+                                        <ContextMenu Style="{StaticResource DarkMenu}">
+                                            <MenuItem Header="🎯 編輯此角色專屬練功點" Style="{StaticResource DarkMenuItem}" Click="RowEditCharSpot_Click"/>
+                                            <MenuItem Header="🚀 出發前往此角色專屬練功點" Style="{StaticResource DarkMenuItem}" Click="RowGoCharSpot_Click"/>
+                                            <Separator Style="{StaticResource DarkMenuSep}"/>
+                                            <MenuItem Header="🗺 切換路徑掛機（啟／停）" Style="{StaticResource DarkMenuItem}" Click="RowPathHuntToggle_Click"/>
+                                            <MenuItem Header="🔧 解卡重置跟隨／傳送狀態" Style="{StaticResource DarkMenuItem}" Click="RowSquadHeal_Click"/>
+                                            <MenuItem Header="🖐 手動接管（暫停自動化）" Style="{StaticResource DarkMenuItem}" Click="RowManualTakeoverOn_Click"/>
+                                            <MenuItem Header="▶ 解除手動接管並恢復 AUTO" Style="{StaticResource DarkMenuItem}" Click="RowManualTakeoverOff_Click"/>
+                                            <Separator Style="{StaticResource DarkMenuSep}"/>
+                                            <MenuItem Header="🔄 單獨 F5 重整此分頁" Style="{StaticResource DarkMenuItem}" Click="RowReload_Click"/>
+                                        </ContextMenu>
+                                    </Button.ContextMenu>
+                                </Button>
+                                <Button Content="🏠 回城" Style="{StaticResource DangerBtn}" Padding="7.5,3.5" FontSize="11" Click="RowTownRecall_Click"/>
                             </StackPanel>
                         </Grid>
                     </Border>
@@ -3097,6 +3322,227 @@
                             </Border>
                         </Grid>
                     </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- ========================================================= -->
+            <!-- TAB 3.4: ⚙ 內建 AUTO 獨立設置中心                          -->
+            <!-- ========================================================= -->
+            <TabItem x:Name="NativeAutoTabItem" Header="⚙ 內建AUTO" ToolTip="獨立完整的 WebL1 遊戲內建 AUTO 全艦隊現況、風險健檢與批次同步中心 (Alt+N)" Style="{StaticResource ConsoleTabItem}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- 4-Card KPI Strip -->
+                    <UniformGrid Grid.Row="0" Columns="4" Margin="0,0,-10,8">
+                        <Border Style="{StaticResource KpiCard}" Padding="0" ClipToBounds="True">
+                            <StackPanel>
+                                <Border Height="2.5" Background="#3EE0CF"/>
+                                <StackPanel Margin="14,7,14,8">
+                                    <TextBlock Text="🤖 遊戲內建 AUTO 啟用 / 回報" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="NaKpiAutoVal" Text="0 / 0" FontSize="19" FontWeight="Bold" Foreground="#3EE0CF" Margin="0,2,0,2"/>
+                                    <TextBlock x:Name="NaKpiAutoSub" Text="內建開 0 · 修改器 0 · 未回報 0" FontSize="10.5" Foreground="#94A9C7" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="NaKpiRiskCard" Style="{StaticResource KpiCard}" BorderBrush="#6B5620" Background="#1C1B18" Padding="0" ClipToBounds="True" Cursor="Hand"
+                                MouseLeftButtonUp="NaKpiRiskCard_Click" ToolTip="點擊立即篩選設定異常／風險角色（低血回村關閉、回村≥喝水、未回報等）">
+                            <StackPanel>
+                                <Border Height="2.5" Background="#F7C948"/>
+                                <StackPanel Margin="14,7,14,8">
+                                    <TextBlock Text="🛡 參數健康／風險健檢（點擊篩選）" FontSize="11" FontWeight="SemiBold" Foreground="#F7C948"/>
+                                    <TextBlock x:Name="NaKpiRiskVal" Text="✓ 0 隻正常" FontSize="19" FontWeight="Bold" Foreground="#34D399" Margin="0,2,0,2"/>
+                                    <TextBlock x:Name="NaKpiRiskSub" Text="即時檢查藥水與低血回村安全門檻" FontSize="10.5" Foreground="#CBB06A" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="NaKpiSyncCard" Style="{StaticResource KpiCard}" BorderBrush="#265B5E" Background="#0D1E22" Padding="0" ClipToBounds="True" Cursor="Hand"
+                                MouseLeftButtonUp="NaKpiSyncCard_Click" ToolTip="點擊一鍵切換「出發同步內建AUTO」（開啟後，全體前往／群體掛機出發時自動同步此處配置）">
+                            <StackPanel>
+                                <Border Height="2.5" Background="#A78BFA"/>
+                                <StackPanel Margin="14,7,14,8">
+                                    <TextBlock Text="🔄 出發同步內建AUTO（點擊切換）" FontSize="11" FontWeight="SemiBold" Foreground="#C4B5FD"/>
+                                    <TextBlock x:Name="NaKpiSyncVal" Text="○ 未啟用同步" FontSize="19" FontWeight="Bold" Foreground="#94A3B8" Margin="0,2,0,2"/>
+                                    <TextBlock x:Name="NaKpiSyncSub" Text="尚未儲存出發同步配置" FontSize="10.5" Foreground="#9AB4D6" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource KpiCard}" Padding="0" ClipToBounds="True">
+                            <StackPanel>
+                                <Border Height="2.5" Background="#38BDF8"/>
+                                <StackPanel Margin="14,7,14,8">
+                                    <TextBlock Text="🎯 本次套用目標範圍" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="NaKpiScopeVal" Text="0 / 0 隻" FontSize="19" FontWeight="Bold" Foreground="#7DD3FC" Margin="0,2,0,2"/>
+                                    <TextBlock x:Name="NaKpiScopeSub" Text="🌐 全部在線 0 隻" FontSize="10.5" Foreground="#94A9C7" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+
+                    <!-- Resizable Split: Top Live Fleet Native AUTO Table + Bottom Full 6-Section Editor -->
+                    <Grid Grid.Row="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition x:Name="NaFleetPanelRow" Height="210" MinHeight="120"/>
+                            <RowDefinition x:Name="NaFleetSplitterRow" Height="6"/>
+                            <RowDefinition Height="*" MinHeight="300"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- Top: Live Fleet AUTO Status & Quick Picker -->
+                        <Grid Grid.Row="0">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- Filter, Scope & Quick Actions Strip -->
+                            <Border Grid.Row="0" Background="{StaticResource BgPanel}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="8,5" Margin="0,0,0,5">
+                                <DockPanel LastChildFill="False">
+                                    <WrapPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Background="#0E131D" BorderBrush="#212B3E" BorderThickness="1" CornerRadius="6" Padding="7,3" Width="170" Margin="0,0,6,0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox x:Name="NaSearchBox" Grid.Column="0" Background="Transparent" Foreground="#EEF5FF" CaretBrush="#3EE0CF"
+                                                         BorderThickness="0" FontSize="11.5" VerticalContentAlignment="Center" TextChanged="NaFilter_Changed"/>
+                                                <TextBlock x:Name="NaSearchPlaceholder" Grid.Column="0" Text="🔍 搜尋角色 / 職業 / 風險"
+                                                           Foreground="#5E7699" FontSize="11" IsHitTestVisible="False" VerticalAlignment="Center" Margin="2,0,0,0"/>
+                                                <Button x:Name="NaSearchClearBtn" Grid.Column="1" Content="✕" Visibility="Collapsed"
+                                                        Style="{StaticResource DarkBtn}" Background="Transparent" BorderBrush="Transparent"
+                                                        Foreground="#8DA2C0" Padding="3,0" FontSize="10.5" Click="NaSearchClearBtn_Click"/>
+                                            </Grid>
+                                        </Border>
+                                        <RadioButton x:Name="NaFilterAll" Content="全部" GroupName="NaFilterGrp" Style="{StaticResource FilterPill}" IsChecked="True" Margin="0,0,4,0" Checked="NaFilter_Changed"/>
+                                        <RadioButton x:Name="NaFilterGameAuto" Content="🤖 內建中" GroupName="NaFilterGrp" Style="{StaticResource FilterPill}" Margin="0,0,4,0" Checked="NaFilter_Changed"/>
+                                        <RadioButton x:Name="NaFilterDiff" Content="Δ 有差異" GroupName="NaFilterGrp" Style="{StaticResource FilterPill}" Margin="0,0,4,0" Checked="NaFilter_Changed" ToolTip="只顯示目前內建 AUTO 參數與下方編輯器不同的角色"/>
+                                        <RadioButton x:Name="NaFilterRisk" Content="⚠ 設定風險" GroupName="NaFilterGrp" Style="{StaticResource FilterPill}" Margin="0,0,4,0" Checked="NaFilter_Changed"/>
+                                        <RadioButton x:Name="NaFilterUnreported" Content="未回報" GroupName="NaFilterGrp" Style="{StaticResource FilterPill}" Margin="0,0,8,0" Checked="NaFilter_Changed"/>
+
+                                        <TextBlock Text="套用目標：" Foreground="{StaticResource TextMuted}" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <ComboBox x:Name="NaScopeCombo" Style="{StaticResource DarkCombo}" Width="134" SelectedIndex="0" Margin="0,0,5,0" SelectionChanged="NaScopeCombo_SelectionChanged">
+                                            <ComboBoxItem Content="🌐 全部在線角色" Tag="all"/>
+                                            <ComboBoxItem Content="☑ 總覽已勾選角色" Tag="checked"/>
+                                            <ComboBoxItem Content="🎯 僅下方表格勾選" Tag="tabchecked"/>
+                                        </ComboBox>
+                                        <Button Content="☑ 全選" Style="{StaticResource DarkBtn}" Padding="6,3" FontSize="10.5" Margin="0,0,3,0" Click="NaSelectAllRowsBtn_Click" ToolTip="勾選目前表格內顯示的所有角色並切換為「僅下方表格勾選」"/>
+                                        <Button Content="🎯 勾差異" Style="{StaticResource SkyBtn}" Padding="6,3" FontSize="10.5" Margin="0,0,3,0" Click="NaSelectDiffRowsBtn_Click" ToolTip="一鍵勾選所有與下方編輯器參數不同的角色"/>
+                                        <Button Content="☐ 清空" Style="{StaticResource DarkBtn}" Padding="6,3" FontSize="10.5" Margin="0,0,6,0" Click="NaClearRowsBtn_Click" ToolTip="清空本分頁表格勾選"/>
+                                        <TextBlock x:Name="NaTableCountText" Text="顯示 0 / 0 隻" Foreground="#8EA6C7" FontSize="11" VerticalAlignment="Center"/>
+                                    </WrapPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="NaQuickStartGameAutoBtn" Content="🤖 開內建" Style="{StaticResource SuccessBtn}" Padding="7,3" FontSize="10.5" Margin="0,0,4,0" Click="NaQuickGameAutoOnBtn_Click" ToolTip="直接對目前套用目標開啟遊戲內建 AUTO（同時關閉修改器 AUTO）"/>
+                                        <Button x:Name="NaQuickStopGameAutoBtn" Content="⏸ 停內建" Style="{StaticResource DarkBtn}" Padding="7,3" FontSize="10.5" Margin="0,0,6,0" Click="NaQuickGameAutoOffBtn_Click" ToolTip="直接對目前套用目標關閉遊戲內建 AUTO"/>
+                                        <Button x:Name="NaQuickFixRiskBtn" Content="🩺 修正風險" Style="{StaticResource GoldBtn}" Padding="7,3" FontSize="10.5" Margin="0,0,4,0" Visibility="Collapsed" Click="NaQuickFixRiskBtn_Click" ToolTip="一鍵對所有有保命／喝水風險的角色補寫安全回村與主藥水保護（不覆蓋其他分區）"/>
+                                        <Button x:Name="NaRollbackBtn" Content="↶ 還原上次" Style="{StaticResource DangerBtn}" Padding="7,3" FontSize="10.5" Margin="0,0,6,0" Visibility="Collapsed" Click="NaRollbackBtn_Click" ToolTip="將上次批次套用過的角色各自還原回派發前的原本設定"/>
+                                        <Button Content="🪟 獨立視窗" Style="{StaticResource DarkBtn}" Padding="7,3" FontSize="10.5" Margin="0,0,4,0" Click="NaOpenPopoutBtn_Click" ToolTip="另開彈出視窗檢視完整內建 AUTO 設置"/>
+                                        <ToggleButton x:Name="NaFleetCollapseToggle" Content="▴ 收合角色表" Style="{StaticResource DarkToggle}" Padding="7,3" FontSize="10.5"
+                                                      Checked="NaFleetCollapseToggle_Changed" Unchecked="NaFleetCollapseToggle_Changed" ToolTip="收合上方角色即時現況表，最大化 6 大分區編輯器視野"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- Live Fleet Native AUTO DataGrid -->
+                            <Border x:Name="NativeAutoGridBorder" Grid.Row="1" Background="#0A0E16" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+                                <DataGrid x:Name="NativeAutoGrid"
+                                          AutoGenerateColumns="False"
+                                          IsReadOnly="True"
+                                          HeadersVisibility="Column"
+                                          SelectionMode="Single"
+                                          CanUserAddRows="False"
+                                          CanUserDeleteRows="False"
+                                          CanUserResizeRows="False"
+                                          GridLinesVisibility="Horizontal"
+                                          HorizontalGridLinesBrush="#192842"
+                                          Background="#0A0E16"
+                                          RowBackground="#0A0E16"
+                                          AlternatingRowBackground="#0E131D"
+                                          Foreground="#E6F0FF"
+                                          BorderThickness="0"
+                                          RowHeight="30"
+                                          MouseDoubleClick="NativeAutoGrid_MouseDoubleClick">
+                                    <DataGrid.Columns>
+                                        <DataGridTemplateColumn Header="☑" Width="34">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" HorizontalAlignment="Center" VerticalAlignment="Center" Click="NaRowCheck_Click" Cursor="Hand"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTemplateColumn Header="角色 / 職業" Width="175">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Border Background="{Binding HostBg}" BorderBrush="{Binding HostBorder}" BorderThickness="1" CornerRadius="4" Padding="4,0.5" Margin="0,0,5,0">
+                                                            <TextBlock Text="{Binding HostShort}" Foreground="{Binding HostFg}" FontSize="9.5" FontWeight="Bold"/>
+                                                        </Border>
+                                                        <TextBlock Text="{Binding CleanCharName}" Foreground="#EEF5FF" FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                                        <TextBlock Text="{Binding ClassName}" Foreground="#8EA6C7" FontSize="10.5" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTemplateColumn Header="狀態" Width="82">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <Border Background="{Binding StateBg}" BorderBrush="{Binding StateBorder}" BorderThickness="1" CornerRadius="8" Padding="6,1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding StateBadge}" Foreground="{Binding StateFg}" FontSize="10.5" FontWeight="Bold"/>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTextColumn Header="⚔ 狩獵打法" Binding="{Binding HuntSummary}" Width="135" Foreground="#93C5FD"/>
+                                        <DataGridTextColumn Header="🧪 藥水補給" Binding="{Binding SupplySummary}" Width="165" Foreground="#6EE7B7"/>
+                                        <DataGridTextColumn Header="🛡 保命設定" Binding="{Binding EscapeSummary}" Width="145" Foreground="#FDA4AF"/>
+                                        <DataGridTextColumn Header="✨ 輔助/召喚" Binding="{Binding MagicSummonSummary}" Width="135" Foreground="#DDD6FE"/>
+                                        <DataGridTemplateColumn Header="比對差異" Width="82">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <Border Background="{Binding DiffBg}" BorderBrush="{Binding DiffBorder}" BorderThickness="1" CornerRadius="8" Padding="6,1" HorizontalAlignment="Left" VerticalAlignment="Center" ToolTip="{Binding DiffTooltip}">
+                                                        <TextBlock Text="{Binding DiffBadge}" Foreground="{Binding DiffFg}" FontSize="10.5" FontWeight="Bold"/>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTemplateColumn Header="健檢狀態" Width="*">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding RiskText}" Foreground="{Binding RiskFg}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTemplateColumn Header="快捷操作" Width="122">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Button Content="📥 讀取" Style="{StaticResource DarkBtn}" Padding="6,1.5" FontSize="10.5" Margin="0,0,4,0" Click="NaRowLoadBtn_Click" ToolTip="將此角色目前的遊戲內建 AUTO 參數載入下方編輯器"/>
+                                                        <Button Content="⚡ 單套" Style="{StaticResource PrimaryBtn}" Padding="6,1.5" FontSize="10.5" Click="NaRowApplySingleBtn_Click" ToolTip="立即將下方編輯器設定單獨套用至此角色"/>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </Border>
+                        </Grid>
+
+                        <!-- Drag Splitter -->
+                        <GridSplitter x:Name="NaFleetSplitter" Grid.Row="1" Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                      Background="Transparent" ShowsPreview="True" Cursor="SizeNS">
+                            <GridSplitter.Template>
+                                <ControlTemplate TargetType="GridSplitter">
+                                    <Grid Background="Transparent">
+                                        <Border Height="2" Background="#25344E" CornerRadius="1" VerticalAlignment="Center" Margin="40,0"/>
+                                    </Grid>
+                                </ControlTemplate>
+                            </GridSplitter.Template>
+                        </GridSplitter>
+
+                        <!-- Bottom: Full Reusable 6-Section Native AUTO Editor -->
+                        <local:NativeAutoEditorControl x:Name="NativeAutoTabEditor" Grid.Row="2"/>
+                    </Grid>
                 </Grid>
             </TabItem>
 

@@ -96,6 +96,7 @@
                     </Border>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="📚 練功點清單" Style="{StaticResource CmGoldBtn}" Margin="0,0,6,0" Click="OpenSpotLibraryBtn_Click" ToolTip="開啟練功點清單與圖內全員行動中心（一鍵把某張圖的陣型、遇敵策略、連動備用點與6區AUTO派駐給已勾選角色）"/>
                     <Button Content="📤 匯出 JSON" Style="{StaticResource CmBtn}" Margin="0,0,6,0" Click="ExportJson_Click"/>
                     <Button Content="📥 匯入 JSON" Style="{StaticResource CmBtn}" Margin="0,0,6,0" Click="ImportJson_Click"/>
                     <Button Content="✕ 關閉" Style="{StaticResource CmBtn}" Click="CloseBtn_Click"/>
@@ -111,7 +112,14 @@
                 <CheckBox x:Name="CfgAutoBootChk" Content="🚀 進圖自動前往" IsChecked="True" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="角色剛登入進圖、重連或重載後自動前往各自練功點"/>
                 <TextBlock Text="進圖緩" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgBootDelayBox" Style="{StaticResource CmInp}" Width="38" Text="4" Margin="0,0,7,0" ToolTip="進圖後等待幾秒再出發"/>
                 <TextBlock Text="返場緩" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgTownDelayBox" Style="{StaticResource CmInp}" Width="38" Text="6" Margin="0,0,7,0" ToolTip="城鎮安全區整備幾秒後返場"/>
-                <TextBlock Text="偏離" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgDriftBox" Style="{StaticResource CmInp}" Width="42" Text="28" Margin="0,0,7,0"/>
+                <TextBlock Text="守點" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                <ComboBox x:Name="CfgDriftModeCombo" Width="126" SelectedIndex="0" Margin="0,0,6,0" ToolTip="全域預設守點模式（未單獨指定守點模式的角色皆套用此設定）">
+                    <ComboBoxItem Content="🗺 同圖自由打" Tag="free-map"/>
+                    <ComboBoxItem Content="📏 限距拉回" Tag="leash"/>
+                    <ComboBoxItem Content="📌 嚴格原地" Tag="anchor"/>
+                    <ComboBoxItem Content="🚀 送到放手" Tag="once"/>
+                </ComboBox>
+                <TextBlock Text="偏離" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgDriftBox" Style="{StaticResource CmInp}" Width="42" Text="28" Margin="0,0,7,0" ToolTip="0 = 同圖不限距；6～300 格"/>
                 <TextBlock Text="上限次" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgMaxRetBox" Style="{StaticResource CmInp}" Width="38" Text="3" Margin="0,0,7,0"/>
                 <TextBlock Text="視窗分" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgWinBox" Style="{StaticResource CmInp}" Width="42" Text="60" Margin="0,0,7,0"/>
                 <TextBlock Text="回點秒" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/><TextBox x:Name="CfgDelayBox" Style="{StaticResource CmInp}" Width="38" Text="8" Margin="0,0,7,0"/>
@@ -123,25 +131,25 @@
             </WrapPanel>
         </Border>
 
-        <!-- Batch Assign, Batch Field Update & Copy From Char -->
+        <!-- Batch Assign, Multi-Spot Distribute, Batch Field Update & Copy From Char -->
         <Border Grid.Row="2" Background="#0C1428" BorderBrush="#393A78" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,7">
             <StackPanel>
-                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,6">
+                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,5">
                     <TextBlock Text="🧩 批次指派：" Foreground="#C4B5FD" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBox x:Name="BatchSpotSearchBox" Style="{StaticResource CmInp}" Width="115" Margin="0,0,4,0" TextChanged="BatchSpotSearchBox_TextChanged" ToolTip="輸入關鍵字快速過濾練功地點"/>
-                    <ComboBox x:Name="BatchSpotCombo" Width="210" Margin="0,0,6,0"/>
-                    <ComboBox x:Name="BatchSlotCombo" Width="88" SelectedIndex="0" Margin="0,0,6,0">
+                    <TextBox x:Name="BatchSpotSearchBox" Style="{StaticResource CmInp}" Width="104" Margin="0,0,4,0" TextChanged="BatchSpotSearchBox_TextChanged" ToolTip="輸入關鍵字快速過濾練功地點"/>
+                    <ComboBox x:Name="BatchSpotCombo" Width="198" Margin="0,0,5,0"/>
+                    <ComboBox x:Name="BatchSlotCombo" Width="84" SelectedIndex="0" Margin="0,0,5,0">
                         <ComboBoxItem Content="設為主點" Tag="primary"/>
                         <ComboBoxItem Content="設為備用點" Tag="backup"/>
                     </ComboBox>
-                    <ComboBox x:Name="BatchAutoCombo" Width="108" SelectedIndex="0" Margin="0,0,6,0">
+                    <ComboBox x:Name="BatchAutoCombo" Width="102" SelectedIndex="0" Margin="0,0,5,0">
                         <ComboBoxItem Content="🤖 內建AUTO" Tag="game"/>
                         <ComboBoxItem Content="⚙ 修改AUTO" Tag="edison"/>
                         <ComboBoxItem Content="🗺 路徑掛機" Tag="path"/>
                         <ComboBoxItem Content="⏹ 僅待命" Tag="none"/>
                     </ComboBox>
                     <TextBlock Text="散點" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,3,0"/>
-                    <ComboBox x:Name="BatchSpreadCombo" Width="58" SelectedIndex="1" Margin="0,0,6,0">
+                    <ComboBox x:Name="BatchSpreadCombo" Width="56" SelectedIndex="1" Margin="0,0,5,0">
                         <ComboBoxItem Content="0格" Tag="0"/>
                         <ComboBoxItem Content="2格" Tag="2"/>
                         <ComboBoxItem Content="3格" Tag="3"/>
@@ -149,33 +157,65 @@
                     </ComboBox>
                     <Button Content="🧩 套用指派" Style="{StaticResource CmPurBtn}" Margin="0,0,4,0" Click="BatchAssign_Click"/>
                     <Button Content="🚀 指派並出發" Style="{StaticResource CmPriBtn}" Margin="0,0,4,0" Click="BatchAssignGo_Click"/>
-                    <Button Content="▶ 啟動" Tag="start-auto-hunt" Style="{StaticResource CmPriBtn}" Margin="0,0,4,0" Click="ControlSelected_Click" ToolTip="依各角色的排程與條件啟動練功。未勾選時沿用主畫面範圍"/>
-                    <Button Content="⏸ 暫停" Tag="pause-auto-hunt" Style="{StaticResource CmGoldBtn}" Margin="0,0,4,0" Click="ControlSelected_Click" ToolTip="暫停練功並保留進度。未勾選時沿用主畫面範圍"/>
-                    <Button Content="■ 停止" Tag="stop-auto-hunt" Style="{StaticResource CmBtn}" Background="#3A1520" BorderBrush="#9B2C43" Foreground="#FDA4AF" Margin="0,0,4,0" Click="ControlSelected_Click" ToolTip="停止練功並保留設定。未勾選時沿用主畫面範圍"/>
-                    <Button Content="↺ 重置" Style="{StaticResource CmBtn}" Click="ResetAll_Click"/>
+                    <Button Content="＋ 加分流" Style="{StaticResource CmGoldBtn}" Padding="7,4" Margin="0,0,6,0" Click="DistAddSpot_Click" ToolTip="將左側選中地點加入下方「多點自動分流」佇列"/>
+                    <Button Content="▶ 啟動" Tag="start-auto-hunt" Style="{StaticResource CmPriBtn}" Padding="7,4" Margin="0,0,3,0" Click="ControlSelected_Click" ToolTip="依各角色的排程與條件啟動練功。未勾選時沿用主畫面範圍"/>
+                    <Button Content="⏸ 暫停" Tag="pause-auto-hunt" Style="{StaticResource CmGoldBtn}" Padding="7,4" Margin="0,0,3,0" Click="ControlSelected_Click" ToolTip="暫停練功並保留進度。未勾選時沿用主畫面範圍"/>
+                    <Button Content="■ 停止" Tag="stop-auto-hunt" Style="{StaticResource CmBtn}" Padding="7,4" Background="#3A1520" BorderBrush="#9B2C43" Foreground="#FDA4AF" Margin="0,0,3,0" Click="ControlSelected_Click" ToolTip="停止練功並保留設定。未勾選時沿用主畫面範圍"/>
+                    <Button Content="↺ 重置" Style="{StaticResource CmBtn}" Padding="7,4" Click="ResetAll_Click"/>
+                </WrapPanel>
+                <!-- Multi-spot round-robin distributor strip -->
+                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,5">
+                    <TextBlock Text="🎲 多點自動分流：" Foreground="#FCD34D" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                    <WrapPanel x:Name="DistSpotsWrap" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <Button Content="⭐ 帶入常用點" Style="{StaticResource CmBtn}" Padding="6,2.5" FontSize="10.5" Margin="0,0,4,0" Click="DistLoadCustom_Click" ToolTip="快速將所有已收藏的常用練功點帶入分流佇列"/>
+                    <Button Content="🎲 平均分流" Style="{StaticResource CmGoldBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="DistApply_Click" ToolTip="將勾選角色依序平均分配至分流佇列中的各個地點（同點自動防疊散開）"/>
+                    <Button Content="🚀 分流並出發" Style="{StaticResource CmPriBtn}" Padding="7,2.5" FontSize="10.5" Margin="0,0,4,0" Click="DistApplyGo_Click" ToolTip="平均分流設點後立即錯峰出發"/>
+                    <Button Content="清空佇列" Style="{StaticResource CmBtn}" Padding="6,2.5" FontSize="10.5" Click="DistClear_Click"/>
                 </WrapPanel>
                 <WrapPanel VerticalAlignment="Center">
-                    <TextBlock Text="🛠 批量改欄位(保留座標)：" Foreground="#7EF7D4" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                    <TextBlock Text="分組" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" Margin="0,0,3,0"/>
-                    <TextBox x:Name="BatchGroupBox" Style="{StaticResource CmInp}" Width="76" Margin="0,0,6,0" ToolTip="留空不變更；輸入 - 可清空分組"/>
-                    <TextBlock Text="AUTO預設" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" Margin="0,0,3,0"/>
-                    <ComboBox x:Name="BatchPresetCombo" Width="116" Margin="0,0,6,0" ToolTip="套用至各角主點的內建 AUTO 預設名稱"/>
-                    <ComboBox x:Name="BatchOnLimitCombo" Width="96" SelectedIndex="0" Margin="0,0,6,0" ToolTip="達返場上限後動作">
+                    <TextBlock Text="🛠 批量改欄位：" Foreground="#7EF7D4" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                    <ComboBox x:Name="BatchAutoFieldCombo" Width="88" SelectedIndex="0" Margin="0,0,5,0" ToolTip="僅批次修改抵達後的 AUTO 模式（保留原座標）">
+                        <ComboBoxItem Content="AUTO:不變" Tag=""/>
+                        <ComboBoxItem Content="🤖 內建AUTO" Tag="game"/>
+                        <ComboBoxItem Content="⚙ 修改AUTO" Tag="edison"/>
+                        <ComboBoxItem Content="🗺 路徑掛機" Tag="path"/>
+                        <ComboBoxItem Content="⏹ 僅待命" Tag="none"/>
+                    </ComboBox>
+                    <TextBlock Text="分組" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                    <TextBox x:Name="BatchGroupBox" Style="{StaticResource CmInp}" Width="62" Margin="0,0,5,0" ToolTip="留空不變更；輸入 - 可清空分組"/>
+                    <ComboBox x:Name="BatchPresetCombo" Width="100" Margin="0,0,5,0" ToolTip="套用至各角主點的內建 AUTO 預設名稱"/>
+                    <ComboBox x:Name="BatchOnLimitCombo" Width="88" SelectedIndex="0" Margin="0,0,5,0" ToolTip="達返場上限後動作">
                         <ComboBoxItem Content="上限:不變" Tag=""/>
                         <ComboBoxItem Content="💤 回城休息" Tag="rest"/>
                         <ComboBoxItem Content="🔀 切備用點" Tag="fallback"/>
                         <ComboBoxItem Content="♾ 無限重返" Tag="keep"/>
                     </ComboBox>
-                    <ComboBox x:Name="BatchSchedCombo" Width="88" SelectedIndex="0" Margin="0,0,4,0" ToolTip="批量開啟／關閉時段排程">
-                        <ComboBoxItem Content="排程:不變" Tag=""/>
-                        <ComboBoxItem Content="⏰ 開啟排程" Tag="on"/>
-                        <ComboBoxItem Content="⏸ 關閉排程" Tag="off"/>
+                    <ComboBox x:Name="BatchPvpSwitchCombo" Width="106" SelectedIndex="0" Margin="0,0,5,0" ToolTip="批量設定：在練功點1遭玩家攻擊並回村後是否自動切換備用練功點">
+                        <ComboBoxItem Content="被攻換點:不變" Tag=""/>
+                        <ComboBoxItem Content="⚔ 被攻回村換備用" Tag="on"/>
+                        <ComboBoxItem Content="⏸ 關閉被攻換備用" Tag="off"/>
                     </ComboBox>
-                    <TextBox x:Name="BatchSchedHoursBox" Style="{StaticResource CmInp}" Width="82" Margin="0,0,6,0" ToolTip="排程時段（例 08:00-23:00，留空不改）"/>
-                    <Button Content="🛠 套用欄位" Style="{StaticResource CmPriBtn}" Padding="8,3.5" Margin="0,0,10,0" Click="BatchUpdateFields_Click" ToolTip="僅批量更新上述已填欄位，絕不覆蓋各角色原本的地圖與座標！"/>
-                    <TextBlock Text="📋 複製範本：" Foreground="#FCD34D" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                    <ComboBox x:Name="CopySrcCharCombo" Width="138" Margin="0,0,5,0" ToolTip="選擇一位已設點角色作為複製來源"/>
-                    <Button Content="📋 複製至勾選" Style="{StaticResource CmGoldBtn}" Padding="8,3.5" Click="BatchCopyFrom_Click" ToolTip="將選定來源角色的主/備用點、守衛、排程、分組複製至所有已勾選角色（套用上方散點半徑）"/>
+                    <ComboBox x:Name="BatchDriftModeCombo" Width="118" SelectedIndex="0" Margin="0,0,5,0" ToolTip="批量修改守點行為模式（保留各自座標）">
+                        <ComboBoxItem Content="守點:不變" Tag=""/>
+                        <ComboBoxItem Content="🗺 同圖自由打" Tag="free-map"/>
+                        <ComboBoxItem Content="📏 限距拉回" Tag="leash"/>
+                        <ComboBoxItem Content="📌 嚴格原地" Tag="anchor"/>
+                        <ComboBoxItem Content="🚀 送到放手" Tag="once"/>
+                    </ComboBox>
+                    <TextBlock Text="偏離" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                    <TextBox x:Name="BatchDriftBox" Style="{StaticResource CmInp}" Width="38" Margin="0,0,4,0" ToolTip="單角偏離半徑（0=不限距，6～300，留空不改）"/>
+                    <TextBlock Text="上限次" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                    <TextBox x:Name="BatchMaxRetBox" Style="{StaticResource CmInp}" Width="34" Margin="0,0,5,0" ToolTip="單角返場上限次數（留空不改）"/>
+                    <ComboBox x:Name="BatchSchedCombo" Width="82" SelectedIndex="0" Margin="0,0,3,0" ToolTip="批量開啟／關閉時段排程">
+                        <ComboBoxItem Content="排程:不變" Tag=""/>
+                        <ComboBoxItem Content="⏰ 開啟" Tag="on"/>
+                        <ComboBoxItem Content="⏸ 關閉" Tag="off"/>
+                    </ComboBox>
+                    <TextBox x:Name="BatchSchedHoursBox" Style="{StaticResource CmInp}" Width="78" Margin="0,0,5,0" ToolTip="排程時段（例 08:00-23:00，留空不改）"/>
+                    <Button Content="🛠 套用欄位" Style="{StaticResource CmPriBtn}" Padding="7,3.5" Margin="0,0,5,0" Click="BatchUpdateFields_Click" ToolTip="僅批量更新上述已填欄位，絕不覆蓋各角色原本的地圖與座標！"/>
+                    <Button Content="⚙ 批量設專屬AUTO" Style="{StaticResource CmGoldBtn}" Padding="7,3.5" Margin="0,0,7,0" Click="BatchEditSpotAuto_Click" ToolTip="開啟完整 6 區 AUTO 編輯器，將專屬 AUTO 設定批次寫入已勾選角色的練功點（依上方「設為主點／設為備用點」，保留各自座標！）"/>
+                    <ComboBox x:Name="CopySrcCharCombo" Width="126" Margin="0,0,4,0" ToolTip="選擇一位已設點角色作為複製範本來源"/>
+                    <Button Content="📋 複製→勾選" Style="{StaticResource CmGoldBtn}" Padding="7,3.5" Click="BatchCopyFrom_Click" ToolTip="將選定來源角色的主/備用點、守衛、排程、分組複製至所有已勾選角色"/>
                 </WrapPanel>
             </StackPanel>
         </Border>
@@ -192,35 +232,65 @@
             </DockPanel>
         </Border>
 
-        <!-- Search, Filter & Quick Select Row -->
+        <!-- Search, Filter, Spot Density & Quick Select Row -->
         <Border Grid.Row="4" Background="#0B1322" BorderBrush="#1F2A40" BorderThickness="1" CornerRadius="8" Padding="8,5" Margin="0,0,0,7">
-            <WrapPanel VerticalAlignment="Center">
-                <TextBlock Text="🔍" Foreground="#8DA2C0" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                <TextBox x:Name="FleetSearchBox" Style="{StaticResource CmInp}" Width="160" Margin="0,0,6,0" TextChanged="FleetFilter_Changed" ToolTip="搜尋角色名、地圖、練功點、分組或主機 (Ctrl+F)"/>
-                <ComboBox x:Name="FleetHostFilterCombo" Width="110" Margin="0,0,6,0" SelectionChanged="FleetFilter_Changed"/>
-                <ComboBox x:Name="FleetGroupFilterCombo" Width="110" Margin="0,0,6,0" SelectionChanged="FleetFilter_Changed"/>
-                <ComboBox x:Name="FleetStatusFilterCombo" Width="110" SelectedIndex="0" Margin="0,0,8,0" SelectionChanged="FleetFilter_Changed">
-                    <ComboBoxItem Content="狀態:全部" Tag="all"/>
-                    <ComboBoxItem Content="🎯 已設點" Tag="assigned"/>
-                    <ComboBoxItem Content="❓ 未設點" Tag="unassigned"/>
-                    <ComboBoxItem Content="⚠ 異常/受阻" Tag="issue"/>
-                </ComboBox>
-                <Button Content="☑ 全選顯示" Style="{StaticResource CmBtn}" Padding="7,3" FontSize="11" Margin="0,0,4,0" Click="SelectAllRows_Click" ToolTip="勾選目前篩選顯示的所有角色 (Ctrl+A)"/>
-                <Button Content="🔄 反選" Style="{StaticResource CmBtn}" Padding="7,3" FontSize="11" Margin="0,0,4,0" Click="InvertRows_Click"/>
-                <Button Content="☐ 清空" Style="{StaticResource CmBtn}" Padding="7,3" FontSize="11" Margin="0,0,4,0" Click="ClearRows_Click"/>
-                <Button x:Name="ImportMainSelBtn" Content="📌 帶入主頁勾選" Style="{StaticResource CmPriBtn}" Padding="7,3" FontSize="11" Margin="0,0,8,0" Click="ImportMainSel_Click" ToolTip="套用主控台總覽分頁目前的勾選名單"/>
-                <TextBlock x:Name="FleetSelCountText" Text="已勾選 0 隻" Foreground="#7EF7D4" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center"/>
-            </WrapPanel>
+            <StackPanel>
+                <WrapPanel VerticalAlignment="Center">
+                    <TextBlock Text="🔍" Foreground="#8DA2C0" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                    <TextBox x:Name="FleetSearchBox" Style="{StaticResource CmInp}" Width="140" Margin="0,0,5,0" TextChanged="FleetFilter_Changed" ToolTip="搜尋角色名、地圖、練功點、分組或主機 (Ctrl+F)"/>
+                    <ComboBox x:Name="FleetClassFilterCombo" Width="92" Margin="0,0,5,0" SelectionChanged="FleetFilter_Changed"/>
+                    <ComboBox x:Name="FleetHostFilterCombo" Width="96" Margin="0,0,5,0" SelectionChanged="FleetFilter_Changed"/>
+                    <ComboBox x:Name="FleetGroupFilterCombo" Width="96" Margin="0,0,5,0" SelectionChanged="FleetFilter_Changed"/>
+                    <ComboBox x:Name="FleetStatusFilterCombo" Width="106" SelectedIndex="0" Margin="0,0,6,0" SelectionChanged="FleetFilter_Changed">
+                        <ComboBoxItem Content="狀態:全部" Tag="all"/>
+                        <ComboBoxItem Content="✅ 掛機中" Tag="hunting"/>
+                        <ComboBoxItem Content="🧭 移動中" Tag="moving"/>
+                        <ComboBoxItem Content="🔀 備用中" Tag="backup"/>
+                        <ComboBoxItem Content="⚔ 1h被攻" Tag="pvp"/>
+                        <ComboBoxItem Content="🎯 已設點" Tag="assigned"/>
+                        <ComboBoxItem Content="❓ 未設點" Tag="unassigned"/>
+                        <ComboBoxItem Content="⚠ 異常/受阻" Tag="issue"/>
+                    </ComboBox>
+                    <Button Content="☑ 全選" Style="{StaticResource CmBtn}" Padding="6,3" FontSize="11" Margin="0,0,3,0" Click="SelectAllRows_Click" ToolTip="勾選目前篩選顯示的所有角色 (Ctrl+A)"/>
+                    <Button Content="❓ 選未設點" Style="{StaticResource CmBtn}" Padding="6,3" FontSize="11" Margin="0,0,3,0" Click="SelectUnassigned_Click" ToolTip="一鍵勾選所有尚未設點的角色"/>
+                    <Button Content="⚠ 選異常" Style="{StaticResource CmBtn}" Padding="6,3" FontSize="11" Margin="0,0,3,0" Click="SelectIssues_Click" ToolTip="一鍵勾選所有受阻／偏離／暫停／死亡的角色"/>
+                    <Button Content="🔄 反選" Style="{StaticResource CmBtn}" Padding="6,3" FontSize="11" Margin="0,0,3,0" Click="InvertRows_Click"/>
+                    <Button Content="☐ 清空" Style="{StaticResource CmBtn}" Padding="6,3" FontSize="11" Margin="0,0,3,0" Click="ClearRows_Click"/>
+                    <Button x:Name="ImportMainSelBtn" Content="📌 帶入主頁勾選" Style="{StaticResource CmPriBtn}" Padding="6,3" FontSize="11" Margin="0,0,6,0" Click="ImportMainSel_Click" ToolTip="套用主控台總覽分頁目前的勾選名單"/>
+                    <TextBlock x:Name="FleetSelCountText" Text="已勾選 0 隻" Foreground="#7EF7D4" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center"/>
+                </WrapPanel>
+                <WrapPanel x:Name="SpotDistWrap" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,5,0,0"/>
+            </StackPanel>
         </Border>
 
         <!-- All Characters Matrix -->
         <DataGrid x:Name="FleetGrid" Grid.Row="5" AutoGenerateColumns="False" IsReadOnly="False" CanUserAddRows="False"
                   FrozenColumnCount="1"
                   PreviewMouseLeftButtonDown="FleetGrid_PreviewMouseLeftButtonDown"
+                  MouseDoubleClick="FleetGrid_MouseDoubleClick"
                   PreviewKeyDown="FleetGrid_PreviewKeyDown"
                   Background="#0A101C" Foreground="#F3F6FC" RowBackground="#0C1322" AlternatingRowBackground="#10192C"
                   BorderBrush="#1F2A40" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#192338"
                   HeadersVisibility="Column" RowHeight="43">
+            <DataGrid.ContextMenu>
+                <ContextMenu>
+                    <MenuItem Header="🎯 編輯此角專屬練功點" Click="CtxEdit_Click"/>
+                    <MenuItem Header="🗺 視覺雷達微調此角座標" Click="CtxEditCoords_Click"/>
+                    <MenuItem Header="⚙ 編輯此角【主點】專屬 AUTO (6區)" Click="CtxEditPrimaryAuto_Click"/>
+                    <MenuItem Header="⚙ 編輯此角【備用點】專屬 AUTO (6區)" Click="CtxEditBackupAuto_Click"/>
+                    <Separator/>
+                    <MenuItem Header="🚀 立即前往專屬練功點" Click="CtxGo_Click"/>
+                    <MenuItem Header="🔀 切換至備用點並出發" Click="CtxSwitchBackupGo_Click"/>
+                    <MenuItem Header="⇄ 主備練功點互換" Click="CtxSwapBackup_Click"/>
+                    <MenuItem Header="🤝 與同點角色立即自動組隊" Click="CtxPartySameSpot_Click"/>
+                    <Separator/>
+                    <MenuItem Header="📌 鎖定目前位置為主點" Click="CtxLockPrimary_Click"/>
+                    <MenuItem Header="📌 鎖定目前位置為備用點" Click="CtxLockBackup_Click"/>
+                    <MenuItem Header="📋 複製此角設定至所有已勾選角色" Click="CtxCopyToChecked_Click"/>
+                    <Separator/>
+                    <MenuItem Header="🗑 清除此角練功點設定" Click="CtxClear_Click"/>
+                </ContextMenu>
+            </DataGrid.ContextMenu>
             <DataGrid.Columns>
                 <DataGridTemplateColumn Width="42" CanUserResize="False" CanUserReorder="False">
                     <DataGridTemplateColumn.Header>
@@ -248,7 +318,8 @@
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTextColumn Header="優先/分組" Binding="{Binding MetaTag}" Width="0.7*" MinWidth="84" IsReadOnly="True"/>
+                <DataGridTextColumn Header="即時效率 / 風險" Binding="{Binding LivePerfText}" SortMemberPath="GoldPerHourSort" Width="0.95*" MinWidth="112" IsReadOnly="True"/>
+                <DataGridTextColumn Header="優先/分組" Binding="{Binding MetaTag}" Width="0.65*" MinWidth="76" IsReadOnly="True"/>
                 <DataGridTemplateColumn Header="操作" Width="178">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
@@ -268,8 +339,16 @@
             <DockPanel LastChildFill="False">
                 <TextBlock x:Name="FooterStatusText" DockPanel.Dock="Left" Text="勾選角色以操作練功。未勾選時沿用主畫面範圍。" FontSize="11.5" Foreground="#ADC1DE" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="440"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Content="📌 全體鎖現位" Style="{StaticResource CmGoldBtn}" Margin="0,0,6,0" Click="CaptureAll_Click"/>
-                    <Button Content="🧭 僅派未到位" Style="{StaticResource CmBtn}" Margin="0,0,6,0" Click="GoMissing_Click"/>
+                    <Button Content="🎯 批次調座標" Style="{StaticResource CmPriBtn}" Margin="0,0,4,0" Click="BatchAdjustCoords_Click" ToolTip="開啟 2D 視覺化座標雷達，批次修改已勾選角色的練功點座標（自動防疊散開、保留原 AUTO 與守衛設定）"/>
+                    <Button Content="🩺 修復異常" Style="{StaticResource CmGoldBtn}" Margin="0,0,4,0" Click="BatchHealIssues_Click" ToolTip="一鍵重置異常／受阻／休息中角色並重派（受阻主點自動切備用）"/>
+                    <Button Content="⚡ 智慧重配" Style="{StaticResource CmPurBtn}" Margin="0,0,4,0" Click="BatchRebalance_Click" ToolTip="依練功點清單的職業適性、人數上限與安全狀態智慧均衡重配"/>
+                    <Button Content="📈 低產遷移" Style="{StaticResource CmBtn}" Margin="0,0,4,0" Click="BatchMigrateLowYield_Click" ToolTip="將低於艦隊中位時薪 65% 的掛機角色自動遷移至有空位的 S/A 級練功點"/>
+                    <Button Content="⇄ 主備互換" Style="{StaticResource CmBtn}" Margin="0,0,4,0" Click="BatchSwapBackup_Click" ToolTip="將勾選角色的主練功點與備用點對調"/>
+                    <Button Content="🔀 切備用出發" Style="{StaticResource CmGoldBtn}" Margin="0,0,4,0" Click="BatchSwitchBackupGo_Click" ToolTip="將勾選角色切換至備用點並立即出發"/>
+                    <Button Content="📌 鎖備用位" Style="{StaticResource CmBtn}" Margin="0,0,4,0" Click="BatchCaptureBackup_Click" ToolTip="將勾選角色目前座標鎖定為備用練功點"/>
+                    <Button Content="🗑 清設點" Style="{StaticResource CmBtn}" Background="#3A1520" BorderBrush="#9B2C43" Foreground="#FDA4AF" Margin="0,0,8,0" Click="BatchClearSpots_Click" ToolTip="清除勾選角色的專屬練功點設定"/>
+                    <Button Content="📌 全體鎖現位" Style="{StaticResource CmGoldBtn}" Margin="0,0,5,0" Click="CaptureAll_Click"/>
+                    <Button Content="🧭 僅派未到位" Style="{StaticResource CmBtn}" Margin="0,0,5,0" Click="GoMissing_Click"/>
                     <Button Content="🚀 全體各自出發" Style="{StaticResource CmPriBtn}" Click="GoAll_Click"/>
                 </StackPanel>
             </DockPanel>

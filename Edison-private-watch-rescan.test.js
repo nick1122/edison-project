@@ -136,9 +136,10 @@ test('scheduled rescan stays silent when masked, suspended, or disabled', () => 
   assert.deepEqual(suspendedEnv.calls, { fp: 0, diag: 0 });
 });
 
-test('core and protocol baselines are updated to 20261229kt / 20261228kb with pweye.js and slstep.js', () => {
+test('core and protocol baselines are updated to S2 20261229kt / S3 20261231qa / 20261228kb with collectsrc.js, pweye.js and slstep.js', () => {
   assert.match(source, /__CORE_BASE_S2=Object\.freeze\(\{ver:"20261229kt",byteLen:195142,sha1:"2d3df1b6acb1"/);
-  assert.match(source, /__CORE_BASE_S3=Object\.freeze\(\{ver:"20261229kt",byteLen:196266,sha1:"2dd2b06a6ba7"/);
+  assert.match(source, /__CORE_BASE_S3=Object\.freeze\(\{ver:"20261231qa",byteLen:196345,sha1:"2a8d574e91b5"/);
+  assert.match(source, /"collectsrc\.js"/);
   assert.match(source, /"slstep\.js":"20261228fv"/);
   assert.match(source, /"pweye\.js"/);
   assert.match(source, /s2:Object\.freeze\(\{ver:'20261228kb',byteLen:69175,sha1:'bd78fe5718c9',sha256:'8c1a63af4a68b1d4'\}\)/);

@@ -903,5 +903,332 @@ test('move-all tightPack fills true circular Euclidean rings, fans incoming slot
   assert.equal(env.hunt.walkTargetD2, 1);
 });
 
+test('spotWalk with avoidZones detours cleanly around a death danger zone on general maps', () => {
+  const env = setup(80);
+  const { In: g } = env;
+  g.me.x = 10; g.me.y = 40;
+  // Without avoidZones, direct path crosses (35,40)
+  const direct = env.walk(60, 40, { radius: 2, run: 'direct-path' });
+  assert.equal(direct.ok, true);
+  assert.ok(g.path.length <= 50);
+
+  // With avoidZones centered at (35,40) radius 10, path must detour around the lethal core (|x-35|<=6 && |y-40|<=6)
+  g.path = null; g.goal = null;
+  const detour = env.walk(60, 40, { radius: 2, run: 'alt-detour-path', avoidZones: [{ x: 35, y: 40, radius: 10 }] });
+  assert.equal(detour.ok, true);
+  assert.ok(g.path?.length >= 48);
+  let x = g.me.x, y = g.me.y, maxLat = 0;
+  let enteredCore = false;
+  for (const d of g.path) {
+    x += u[d]; y += f[d];
+    maxLat = Math.max(maxLat, Math.abs(y - 40));
+    if (Math.max(Math.abs(x - 35), Math.abs(y - 40)) <= 6) enteredCore = true;
+  }
+  assert.ok(maxLat >= 8, 'alternative path must bend laterally around death zone, got maxLat=' + maxLat);
+  assert.equal(enteredCore, false, 'alternative path must route around the death danger core');
+  assert.ok(Math.max(Math.abs(x - 60), Math.abs(y - 40)) <= 2, 'detour must still arrive at target spot');
+});
+
+test('pathfinding suppresses mana conversion (130/146), drain ticks, and scroll crafting until arrival', () => {
+  const userSrc = readFileSync(join(__dirname, 'Edison修改器-latest.user.js'), 'utf8');
+  // 1) Verify edIsPathfindingActive detects groupHunt / followChar / pathHunt / mapNav cleanly
+  const fnStart = userSrc.indexOf('function edIsPathfindingActive()');
+  const fnEnd = userSrc.indexOf('\n', fnStart) + 1;
+  assert.ok(fnStart > 0);
+  const ctx = {
+    __r0: { __L1_mapNavCtl: { active: () => false } },
+    groupHunt: { active: false },
+    huntWarpPending: null,
+    followChar: { active: false },
+    groupFind: { active: false },
+    autoParty: { active: false },
+    deathReturn: { active: false },
+    pathHunt: { active: false, stage: 'armed' },
+    tripRun: { stage: 'complete' },
+    squadIsFollowAllMoving: () => false
+  };
+  vm.runInNewContext(userSrc.slice(fnStart, fnEnd), ctx);
+  assert.equal(ctx.edIsPathfindingActive(), false, 'idle state must allow mana cycling');
+  ctx.groupHunt.active = true;
+  assert.equal(ctx.edIsPathfindingActive(), true, 'groupHunt active must suppress mana cycling');
+  ctx.groupHunt.active = false;
+  ctx.pathHunt = { active: true, stage: 'running' };
+  assert.equal(ctx.edIsPathfindingActive(), true, 'pathHunt running must suppress mana cycling');
+  ctx.pathHunt.stage = 'armed';
+  assert.equal(ctx.edIsPathfindingActive(), false, 'pathHunt armed (hunting) must allow mana cycling');
+  ctx.__r0.__L1_mapNavCtl.active = () => true;
+  assert.equal(ctx.edIsPathfindingActive(), true, 'native minimap nav active must suppress mana cycling');
+
+  // 2) Verify conn.useSkill wrapper blocks 130 (心靈轉換) and 146 (魂體轉換) during pathfinding, while allowing non-mana-conv skills & stationary casts
+  const sent = [];
+  let navActive = true;
+  const conn = { useSkill: (sid, opts) => sent.push({ sid, opts }) };
+  const wrapCtx = {
+    __r0: { __L1_isPathfindingActive: () => navActive, L1_MOD: {} },
+    In: { myId: 1, objs: new Map(), mapId: 4 },
+    conn,
+    __edWrapMethod: (obj, name, fn) => { obj[name] = fn(obj[name]); },
+    __sqMarkNonPortalTp: () => {},
+    __bindStealthConn: () => {}
+  };
+  const wStart = userSrc.indexOf("__edWrapMethod(conn,'useSkill'");
+  const wEnd = userSrc.indexOf("if(Number(sid)===5", wStart);
+  assert.ok(wStart > 0 && wEnd > wStart);
+  vm.runInNewContext(userSrc.slice(wStart, wEnd) + 'return orig(sid,opts);};});', wrapCtx);
+  conn.useSkill(146, {}); // 魂體轉換 while pathfinding -> blocked
+  conn.useSkill(130, {}); // 心靈轉換 while pathfinding -> blocked
+  conn.useSkill(26, {});  // 通暢氣脈術 while pathfinding -> allowed
+  assert.deepEqual(sent.map(x => x.sid), [26], 'must block 130/146 while pathfinding without blocking other skills');
+  navActive = false;
+  conn.useSkill(146, {});
+  conn.useSkill(130, {});
+  assert.deepEqual(sent.map(x => x.sid), [26, 146, 130], 'must allow 130/146 once pathfinding ends');
+
+  // 3) Verify autoSpell, autoVampDrain, autoDrain, autoFastDrain, and craftTick all contain the pathfinding guard
+  assert.match(userSrc, /__isManaConvSpell\(sp\)&&\(__r0\.__L1_isPathfindingActive\?\.\(\)\|\|isMoving\)/);
+  assert.match(userSrc, /function autoVampDrainPlayerTick[\s\S]{0,180}edIsPathfindingActive\(\)/);
+  assert.match(userSrc, /function autoDrainPlayerTick[\s\S]{0,180}edIsPathfindingActive\(\)/);
+  assert.match(userSrc, /function autoFastDrainPlayerTick[\s\S]{0,200}edIsPathfindingActive\(\)/);
+  assert.match(userSrc, /if\(!c\.scrollCraftOn\)return;[\s\S]{0,120}edIsPathfindingActive\(\)/);
+});
+
+test('engine phasePc (穿人) activates strictly during active pathfinding stages, never mutates saved wallPhasePcOn, and shuts off on combat/AUTO/PK/idle/dispose', () => {
+  const userSrc = readFileSync(join(__dirname, 'Edison修改器-latest.user.js'), 'utf8');
+  const start = userSrc.indexOf('const __lasPhasePc=');
+  const end = userSrc.indexOf('const __LAS_HASTE2_IDS=', start);
+  assert.ok(start > 0 && end > start);
+  let invalidations = 0;
+  const disposeHooks = [];
+  const ctx = {
+    Set,
+    __r0: {
+      L1_MOD: { wallPhasePcOn: false },
+      G: { inWorld: true, autoOn: false, dead: false, me: { walking: false }, path: null },
+      __L1_lasPhasePcForce: false,
+      __L1_invalidateAutoMasks: () => { invalidations++; },
+      __L1_mapNavCtl: { active: () => false }
+    },
+    pk: { enabled: false },
+    myAutoOn: false,
+    manualTakeover: { active: false },
+    groupHunt: { active: false, stage: '', mapId: 30, stepOffDone: true },
+    huntWarpPending: null,
+    followChar: { active: false, stage: '' },
+    groupFind: { active: false, stage: '' },
+    autoParty: { active: false, stage: '' },
+    deathReturn: { active: false, stage: 'idle' },
+    pathHunt: { active: false, stage: 'armed' },
+    tripRun: { stage: 'complete' },
+    squadIsFollowAllMoving: () => false,
+    renderWallTestControls: () => {},
+    __edRegisterBeforeDispose: fn => disposeHooks.push(fn)
+  };
+  vm.runInNewContext(userSrc.slice(start, end), ctx);
+
+  // 1) Normal non-LAS spot walk -> enables runtime __L1_lasPhasePcForce ONLY (never mutates persisted L1_MOD.wallPhasePcOn!)
+  ctx.groupHunt.active = true;
+  ctx.groupHunt.stage = 'walk';
+  ctx.lasPhasePcSync();
+  assert.equal(ctx.__r0.__L1_lasPhasePcForce, true);
+  assert.equal(ctx.__r0.L1_MOD.wallPhasePcOn, false, 'must NEVER mutate persisted wallPhasePcOn');
+  assert.ok(invalidations >= 1);
+
+  // 2) Non-walking groupHunt stages ('settle', 'reviving', 'warp') -> OFF
+  for (const st of ['settle', 'reviving', 'warp']) {
+    ctx.groupHunt.stage = st;
+    ctx.lasPhasePcSync();
+    assert.equal(ctx.__r0.__L1_lasPhasePcForce, false, 'groupHunt.' + st + ' must NOT enable phasePc');
+  }
+
+  // 3) Hard global exclusions: PK / Edison AUTO / Game AUTO / Dead / ManualTakeover -> ALWAYS OFF even if walk stage is set
+  ctx.groupHunt.stage = 'walk';
+  ctx.pk.enabled = true; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, false, 'PK must force phasePc OFF');
+  ctx.pk.enabled = false; ctx.myAutoOn = true; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, false, 'Edison AUTO must force phasePc OFF');
+  ctx.myAutoOn = false; ctx.__r0.G.autoOn = true; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, false, 'Game AUTO must force phasePc OFF');
+  ctx.__r0.G.autoOn = false; ctx.__r0.G.dead = true; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, false, 'Dead must force phasePc OFF');
+  ctx.__r0.G.dead = false; ctx.manualTakeover.active = true; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, false, 'Manual takeover must force phasePc OFF');
+  ctx.manualTakeover.active = false;
+  ctx.groupHunt.active = false;
+
+  // 4) Non-walking stages of followChar / autoParty / deathReturn / pathHunt / tripRun -> OFF; walking stages -> ON
+  ctx.followChar = { active: true, stage: 'assist-auto' }; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, false);
+  ctx.followChar.stage = 'paused-pk'; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, false);
+  ctx.followChar.stage = 'chase'; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, true);
+  ctx.followChar.active = false;
+
+  ctx.autoParty = { active: true, stage: 'wait-invite' }; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, false);
+  ctx.autoParty.stage = 'walk'; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, true);
+  ctx.autoParty.active = false;
+
+  ctx.deathReturn = { active: true, stage: 'reviving' }; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, false);
+  ctx.deathReturn.stage = 'walk-spot'; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, true);
+  ctx.deathReturn.active = false;
+
+  ctx.tripRun = { stage: 'selling' }; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, false, 'idle NPC selling must NOT enable phasePc');
+  ctx.__r0.G.me.walking = true; ctx.lasPhasePcSync(); assert.equal(ctx.__r0.__L1_lasPhasePcForce, true, 'walking during tripRun selling may enable phasePc');
+  ctx.__r0.G.me.walking = false; ctx.tripRun.stage = 'complete';
+
+  // 5) Hot-reload / dispose hook clears runtime __L1_lasPhasePcForce cleanly
+  ctx.pathHunt = { active: true, stage: 'running' };
+  ctx.lasPhasePcSync();
+  assert.equal(ctx.__r0.__L1_lasPhasePcForce, true);
+  assert.equal(disposeHooks.length, 1);
+  disposeHooks[0]();
+  assert.equal(ctx.__r0.__L1_lasPhasePcForce, false, 'beforeDispose must reset __L1_lasPhasePcForce to false');
+  assert.equal(ctx.__r0.L1_MOD.wallPhasePcOn, false);
+});
+
+test('same-map dungeon U-detour with retry attempt>=4, stale macro tabu and mob halos completes without false stalls', () => {
+  const env = setup(128);
+  const { context: ctx, In, masks } = env;
+  const me = In.me;
+  Object.assign(me, { x: 40, y: 20, stepMs: 240, walking: false });
+  // Build a narrow dungeon wall forcing a 25-tile horizontal detour where Chebyshev dist increases before turning south
+  for (let x = 20; x <= 68; x++) env.walls.add(key(x, 30));
+  for (let y = 12; y <= 30; y++) env.walls.add(key(20, y));
+  // Pre-seed stale macro tabu sectors across the only valid corridor around x=69..72
+  ctx.__navMem.macro = {
+    goalKey: '2,3', gx: 40, gy: 58, bestDist: 38, curSk: -1,
+    sectors: new Map([[((69 >> 3) << 16) | (24 >> 3), { v: 4, best: 40, t: ctx.now }]]),
+    tabu: new Set([
+      ((69 >> 3) << 16) | (24 >> 3),
+      ((69 >> 3) << 16) | (32 >> 3),
+      ((69 >> 3) << 16) | (40 >> 3),
+      ((56 >> 3) << 16) | (24 >> 3)
+    ]),
+    updatedAt: ctx.now
+  };
+  // Scatter mob halos along the corridor (actual mob tiles beside the lane, never sealing it)
+  for (const [mx, my] of [[52, 27], [60, 27], [69, 24], [71, 34], [62, 36]]) {
+    masks.occupiedInt.add(key(mx, my));
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const cd = Math.max(Math.abs(dx), Math.abs(dy));
+        const rk = key(mx + dx, my + dy);
+        masks.mobRiskMap.set(rk, (masks.mobRiskMap.get(rk) || 0) + (cd === 0 ? 4.5 : cd === 1 ? 2.1 : 0.85));
+      }
+    }
+  }
+  let macroResets = 0;
+  ctx.__r0.__L1_navCtl = { resetMacro: () => { macroResets++; ctx.__navMem.macro.tabu.clear(); ctx.__navMem.macro.sectors.clear(); } };
+
+  const target = { spotRun: true, mapId: 42, x: 40, y: 58, arriveRadius: 2, autoMode: 'none', routeAttempt: 4 };
+  assert.equal(env.cmd(1, 'group-hunt', target), true);
+  assert.equal(macroResets, 1, 'new spotRoute start resets stale macro tabu');
+  // Re-inject tabu mid-run to prove spotWalk exact A* ignores macro tabu even if populated during travel
+  ctx.__navMem.macro.tabu.add(((69 >> 3) << 16) | (32 >> 3));
+
+  const stepFn = ctx.__r0.__L1_mapNavCtl.spotStep;
+  for (let i = 0; i < 160 && env.hunt.active; i++) {
+    ctx.now += 240;
+    me.walking = false;
+    env.tick(ctx.now);
+    if (In.path?.length) {
+      stepFn(false, d => {
+        const nx = me.x + u[d], ny = me.y + f[d];
+        assert.ok(env.canStep(me.x, me.y, d), 'legal step around dungeon walls');
+        assert.ok(!masks.occupiedInt.has(key(nx, ny)), 'must not step on occupied tile');
+        me.x = nx; me.y = ny; me.walking = true;
+        return true;
+      });
+    }
+  }
+  assert.equal(env.hunt.lastOutcome, 'arrived', 'must arrive around dungeon U-wall: ' + (env.hunt.lastReason || env.hunt.status));
+  assert.ok(autoDist(me, target) <= 2);
+  assert.match(env.hunt.lastRouteReport.summary, /卡點 0 /, 'smooth detour must not trigger false stalls');
+  assert.match(env.hunt.lastRouteReport.summary, /計畫 [1-3] /, 'detour must not thrash replans');
+});
+
+test('widened search rescues high-attempt dungeon maze when first pass hits node limit and upgrades stale partial leg once target region loads', () => {
+  // Part A: High-attempt (attempt=4) where pad already equals outerPad still triggers widened rescue when node-limited
+  const env = setup(128);
+  const { context: ctx, In } = env;
+  In.me.x = 20; In.me.y = 20;
+  // Build a deep winding wall with dist=44 (within dist<=48 -> outerPad=88) and dense mobRiskMap on the corridor
+  for (let y = 2; y <= 96; y++) env.walls.add(key(42, y));
+  for (let y = 30; y <= 125; y++) env.walls.add(key(54, y));
+  // Narrow corridor along y=97..100 around x=42 has soft mob halos that inflate wEps=1 search
+  for (let x = 22; x <= 60; x++) {
+    for (let y = 96; y <= 104; y++) env.masks.mobRiskMap.set(key(x, y), 6.0);
+  }
+  const stats = { plans: 0, first: 0, turns: 0, wide: 0, obstacles: 0, occupied: 0, yields: 0 };
+  const res = env.walk(64, 20, { run: 'wide-rescue', attempt: 4, radius: 2, stats });
+  assert.equal(res.ok, true);
+  assert.equal(res.partial, false, 'widened rescue must find a complete path even at attempt=4');
+  const end = trace(env, In.path);
+  assert.ok(autoDist(end, { x: 64, y: 20 }) <= 2);
+
+  // Part B: Blind partial leg started before target region loaded upgrades cleanly once target region finishes loading
+  const env2 = setup(96);
+  env2.In.me.x = 10; env2.In.me.y = 10;
+  // Unload target region (x>=40) initially so first plan returns a partial leg
+  env2.reg.forEach((r, idx) => {
+    const rx = idx % (96 / 8);
+    if (rx >= 5) r.ready = false;
+  });
+  const firstLeg = env2.walk(60, 10, { run: 'upgrade-partial', radius: 2 });
+  assert.equal(firstLeg.ok, true);
+  assert.equal(firstLeg.partial, true);
+  // Target regions finish loading 1.3s later while actor is still walking the partial leg
+  env2.reg.forEach(r => { r.ready = true; });
+  env2.context.now += 1300;
+  const upgraded = env2.walk(60, 10, { run: 'upgrade-partial', radius: 2 });
+  assert.equal(upgraded.ok, true);
+  assert.equal(upgraded.partial, false, 'must immediately upgrade partial leg to full route once target region loads');
+  assert.ok(autoDist(trace(env2, env2.In.path), { x: 60, y: 10 }) <= 2);
+});
+
+test('already-planned corridor mob halo does not thrash replans every tick, while newly surging mobs still trigger reroute', () => {
+  const env = setup(48);
+  // Narrow 1-tile corridor at y=10 (walls at y=9 and y=11) with a known mob halo of 5.5 on (9,10)
+  for (let x = 3; x <= 30; x++) {
+    env.walls.add(key(x, 9));
+    env.walls.add(key(x, 11));
+  }
+  env.In.me.x = 5; env.In.me.y = 10;
+  env.masks.mobRiskMap.set(key(9, 10), 5.5);
+  const stats = { plans: 0, first: 0, turns: 0, wide: 0, obstacles: 0, occupied: 0, yields: 0 };
+  const first = env.walk(24, 10, { run: 'halo-stable', radius: 1, stats });
+  assert.equal(first.ok, true);
+  assert.equal(stats.plans, 1);
+
+  // Next tick with the exact same halo (5.5): keeps cached route without burning A* nodes again
+  env.context.now += 240;
+  const steady = env.walk(24, 10, { run: 'halo-stable', radius: 1, stats });
+  assert.equal(steady.ok, true);
+  assert.equal(steady.moving, true);
+  assert.equal(stats.plans, 1, 'must keep cached leg when mob halo has not worsened');
+
+  // If a new mob pack surges onto (9,10) pushing risk from 5.5 -> 7.5 (+2.0 >= 1.5), replan triggers
+  env.masks.mobRiskMap.set(key(9, 10), 7.5);
+  env.context.now += 240;
+  const surged = env.walk(24, 10, { run: 'halo-stable', radius: 1, stats });
+  assert.equal(surged.ok, true);
+  assert.equal(surged.replanned, true);
+  assert.equal(stats.plans, 2);
+});
+
+test('single distant mob plugging a sealed 1-tile corridor allows safe approach prefix instead of instant no-path', () => {
+  const env = setup(48);
+  for (let y = 1; y < 47; y++) if (y !== 10) env.walls.add(key(12, y));
+  env.In.me.x = 5; env.In.me.y = 10;
+  // Single monster standing inside the doorway 7 tiles away (not adjacent, not a mob surge)
+  env.masks.mobInt = new Set([key(12, 10)]);
+  env.masks.occupiedInt.add(key(12, 10));
+  env.masks.mobNear = 1;
+  env.masks.mobAdj = 0;
+  const stats = { plans: 0, first: 0, turns: 0, wide: 0, obstacles: 0, occupied: 0, yields: 0 };
+  const approach = env.walk(22, 10, { run: 'mob-choke', traffic: {}, stats, radius: 1 });
+  assert.equal(approach.ok, true, 'must safely approach the choke instead of failing no-path from 7 tiles away');
+  assert.equal(approach.partial, true);
+  const end = trace(env, env.In.path);
+  assert.ok(end.x > 5 && end.x < 12, 'stops safely before the mob-occupied doorway');
+  assert.ok(!end.cells.includes(key(12, 10)), 'never steps onto the monster tile');
+});
+
+
+
+
+
 
 

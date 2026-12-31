@@ -964,6 +964,7 @@ function startServer(opts = {}) {
   const latestCache = { entry: null, checkedAt: 0 };
   const loaderCache = { entry: null, checkedAt: 0 };
   const monitorHtmlCache = { mtimeMs: 0, token: '', buf: null, gzBuf: null, checkedAt: 0 };
+  const monitor3dHtmlCache = { mtimeMs: 0, token: '', buf: null, gzBuf: null, checkedAt: 0 };
   const squadChannels = new Map();
   const SQUAD_EVENT_TTL_MS = 20000;
   const SQUAD_CMD_TTL_MS = 60000;
@@ -1702,6 +1703,144 @@ function startServer(opts = {}) {
   const monitorAiAutopilotFile = path.join(paths.dataDir, 'monitor-ai-autopilot.json');
   const monitorAiMemoryFile = path.join(paths.dataDir, 'monitor-ai-memory.json');
   const monitorCustomLocationsFile = path.join(paths.dataDir, 'monitor-custom-locations.json');
+  const VALID_NA_SECTIONS = new Set(['hunt', 'escape', 'supply', 'scroll', 'magic', 'summon', 'clone']);
+  const sanitizeSpotNativeAutoConfig = (raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    try {
+      const copy = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (isUnsafeObjKey(k) || k === 'startGameAuto') continue;
+        copy[k] = v;
+      }
+      if (Array.isArray(copy.sections)) {
+        copy.sections = [...new Set(copy.sections.map(s => String(s || '').trim()).filter(s => VALID_NA_SECTIONS.has(s)))];
+        if (!copy.sections.length) return null;
+      }
+      if (!Object.keys(copy).length) return null;
+      const serialized = JSON.stringify(copy);
+      if (serialized.length > 65536) return null;
+      return JSON.parse(serialized);
+    } catch (_) {
+      return null;
+    }
+  };
+  const summarizeNativeAutoConfig = (cfg) => {
+    if (!cfg || typeof cfg !== 'object') return '';
+    const secs = Array.isArray(cfg.sections) ? cfg.sections : [];
+    const parts = [];
+    if (secs.length) parts.push(`${secs.length}區`);
+    if (!secs.length || secs.includes('hunt')) {
+      if (cfg.roamOn === true) parts.push(Number(cfg.roamRange) === 0 ? '原地0格' : `巡${Number(cfg.roamRange) || 0}格`);
+      if (cfg.politeOn === true) parts.push('禮貌');
+      if (cfg.hiLv === true) parts.push('高階怪');
+    }
+    if (!secs.length || secs.includes('escape')) {
+      if (cfg.noMobTpOn === true) parts.push(`無怪瞬${Number(cfg.teleSec) || 10}s`);
+      if (cfg.homeOn === true && cfg.homeHpPct != null) parts.push(`回≤${Number(cfg.homeHpPct)}%`);
+      if (cfg.escTpOn === true && cfg.escPct != null) parts.push(`瞬≤${Number(cfg.escPct)}%`);
+      if (cfg.pvpOn === true) parts.push('PVP反擊');
+    }
+    if (!secs.length || secs.includes('supply')) {
+      if (cfg.potOn === true && cfg.hpPct != null) parts.push(`紅≤${Number(cfg.hpPct)}%`);
+      if (cfg.pot2On === true && cfg.pot2Pct != null) parts.push(`副≤${Number(cfg.pot2Pct)}%`);
+      if (cfg.bluePotOn === true) parts.push('藍水');
+    }
+    if (!secs.length || secs.includes('magic')) {
+      if (cfg.buffsMode === 'set' && Array.isArray(cfg.buffIds) && cfg.buffIds.length) parts.push(`Buff×${cfg.buffIds.length}`);
+      else if (cfg.buffsMode === 'all') parts.push('全Buff');
+    }
+    if (!secs.length || secs.includes('summon')) {
+      if (cfg.summonMode === 'on') parts.push('召喚');
+      if (cfg.cloneLists === true) parts.push('含賣刪');
+    }
+    return parts.slice(0, 6).join('·');
+  };
+  const sanitizeSpotBehavior = (raw) => {
+    const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+    const formation = ['spread', 'tight', 'anchor', 'roam'].includes(String(r.formation || '')) ? String(r.formation) : 'spread';
+    const spreadRadius = Math.max(0, Math.min(6, Math.round(Number(r.spreadRadius ?? (formation === 'tight' ? 0 : 2)))));
+    const patrolRadius = Math.max(0, Math.min(60, Math.round(Number(r.patrolRadius ?? (formation === 'anchor' ? 0 : (formation === 'roam' ? 28 : 16))))));
+    const arriveRadius = Math.max(1, Math.min(20, Math.round(Number(r.arriveRadius ?? 2)))) || 2;
+    const autoPartyMode = ['keep', 'stay-party', 'solo'].includes(String(r.autoPartyMode || '')) ? String(r.autoPartyMode) : 'keep';
+    const pvpPolicy = ['normal', 'evade-backup', 'counter-pk', 'peaceful'].includes(String(r.pvpPolicy || '')) ? String(r.pvpPolicy) : 'evade-backup';
+    const preferredClasses = ['all', 'ranged', 'melee'].includes(String(r.preferredClasses || '')) ? String(r.preferredClasses) : 'all';
+    const maxCharsPerSpot = Math.max(0, Math.min(50, Math.round(Number(r.maxCharsPerSpot ?? 0))));
+    return { formation, spreadRadius, patrolRadius, arriveRadius, autoPartyMode, pvpPolicy, preferredClasses, maxCharsPerSpot };
+  };
+  const sanitizeSpotGuardPolicy = (raw) => {
+    const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+    const cleanHours = String(r.activeHours ?? '00:00-24:00').trim().slice(0, 20);
+    return {
+      driftMode: ['free-map', 'leash', 'anchor', 'guard-free', 'once'].includes(String(r.driftMode || '')) ? String(r.driftMode) : '',
+      driftRadius: (r.driftRadius === null || r.driftRadius === undefined || r.driftRadius === '') ? null : (Math.round(Number(r.driftRadius)) <= 0 ? 0 : Math.max(6, Math.min(300, Math.round(Number(r.driftRadius))))),
+      freeHuntReturnMin: Math.max(1, Math.min(720, Math.round(Number(r.freeHuntReturnMin ?? 10) || 10))),
+      countLeashAsDrift: r.countLeashAsDrift === true,
+      maxReturns: (r.maxReturns === null || r.maxReturns === undefined || r.maxReturns === '') ? null : Math.max(0, Math.min(50, Math.round(Number(r.maxReturns)))),
+      retryDelaySec: (r.retryDelaySec === null || r.retryDelaySec === undefined || r.retryDelaySec === '') ? null : Math.max(2, Math.min(120, Math.round(Number(r.retryDelaySec)))),
+      onLimitAction: ['rest', 'fallback', 'keep'].includes(String(r.onLimitAction || '')) ? String(r.onLimitAction) : 'fallback',
+      minHpToReturnPct: Math.max(0, Math.min(95, Math.round(Number(r.minHpToReturnPct ?? 60)))),
+      minMpToReturnPct: Math.max(0, Math.min(95, Math.round(Number(r.minMpToReturnPct ?? 0)))),
+      maxWeightToDepartPct: Math.max(0, Math.min(98, Math.round(Number(r.maxWeightToDepartPct ?? 0)))),
+      minGoldToDepart: Math.max(0, Math.min(100000000, Math.round(Number(r.minGoldToDepart ?? 0)))),
+      switchBackupOnPvpTown: r.switchBackupOnPvpTown !== false,
+      autoReturnPrimaryMin: Math.max(0, Math.min(720, Math.round(Number(r.autoReturnPrimaryMin ?? 0)))),
+      backupPvpAction: ['rest', 'swap-primary', 'next-favorite', 'keep'].includes(String(r.backupPvpAction || '')) ? String(r.backupPvpAction) : 'rest',
+      lowYieldFailoverMin: Math.max(0, Math.min(120, Math.round(Number(r.lowYieldFailoverMin ?? 0)))),
+      minKillsPer10m: Math.max(0, Math.min(60, Math.round(Number(r.minKillsPer10m ?? 2)))),
+      maxCrowdPlayers: Math.max(0, Math.min(50, Math.round(Number(r.maxCrowdPlayers ?? 0)))),
+      crowdFailoverMin: Math.max(1, Math.min(60, Math.round(Number(r.crowdFailoverMin ?? 5)))),
+      evadeHostilesCount: Math.max(0, Math.min(20, Math.round(Number(r.evadeHostilesCount ?? 0)))),
+      rotateIntervalMin: Math.max(0, Math.min(720, Math.round(Number(r.rotateIntervalMin ?? 0)))),
+      minHpPotsToDepart: Math.max(0, Math.min(1000, Math.round(Number(r.minHpPotsToDepart ?? 0)))),
+      minTpScrollsToDepart: Math.max(0, Math.min(1000, Math.round(Number(r.minTpScrollsToDepart ?? 0)))),
+      scheduleEnabled: r.scheduleEnabled === true,
+      activeHours: /^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(cleanHours) ? cleanHours.replace(/\s+/g, '') : '00:00-24:00'
+    };
+  };
+  const buildDestFromCustomLocation = (loc) => {
+    if (!loc || typeof loc !== 'object') return null;
+    const beh = sanitizeSpotBehavior(loc.behavior);
+    const autoMode = ['game', 'edison', 'path', 'none'].includes(loc.defaultAutoMode) && loc.defaultAutoMode !== 'none'
+      ? loc.defaultAutoMode
+      : (loc.defaultAutoMode === 'none' ? 'game' : 'game');
+    let autoCfg = loc.nativeAutoConfig && typeof loc.nativeAutoConfig === 'object'
+      ? JSON.parse(JSON.stringify(loc.nativeAutoConfig))
+      : null;
+    const mergeBehaviorPatch = (patchObj, reqSecs) => {
+      if (!autoCfg) autoCfg = { sections: [...reqSecs] };
+      const secs = new Set(Array.isArray(autoCfg.sections) ? autoCfg.sections : []);
+      for (const s of reqSecs) secs.add(s);
+      autoCfg.sections = [...secs];
+      for (const [k, v] of Object.entries(patchObj)) {
+        if (autoCfg[k] === undefined) autoCfg[k] = v;
+      }
+    };
+    if (beh.formation === 'anchor') {
+      mergeBehaviorPatch({ roamOn: true, roamRange: 0, chase: 1, noMobTpOn: false }, ['hunt', 'escape']);
+    } else if (beh.formation === 'roam') {
+      mergeBehaviorPatch({ roamOn: false, noMobTpOn: true, teleSec: 10 }, ['hunt', 'escape']);
+    }
+    if (beh.pvpPolicy === 'counter-pk') {
+      mergeBehaviorPatch({ pvpOn: true, pvpPct: 55, pvpMpPct: 30 }, ['escape']);
+    } else if (beh.pvpPolicy === 'peaceful') {
+      mergeBehaviorPatch({ politeOn: true }, ['hunt']);
+    }
+    return sanitizeCharSpotDest({
+      spotName: loc.name,
+      mapId: loc.mapId,
+      mapName: loc.mapName || loc.name,
+      x: loc.x,
+      y: loc.y,
+      teleportId: loc.teleportId || 0,
+      toiFloor: loc.toiFloor || 0,
+      autoMode: ['game', 'edison', 'path', 'none'].includes(loc.defaultAutoMode) ? loc.defaultAutoMode : autoMode,
+      patrolRadius: beh.formation === 'anchor' ? 0 : beh.patrolRadius,
+      arriveRadius: beh.arriveRadius,
+      tightPack: beh.formation === 'tight',
+      nativeAutoPreset: loc.nativeAutoPreset || '',
+      ...(autoCfg ? { nativeAutoConfig: autoCfg } : {})
+    });
+  };
   const sanitizeCustomLocation = (raw, now = Date.now()) => {
     if (!raw || typeof raw !== 'object') return null;
     const name = String(raw.name || '').trim().slice(0, 40);
@@ -1714,15 +1853,32 @@ function startServer(opts = {}) {
     const x = raw.x != null && raw.x !== '' && Number.isFinite(Number(raw.x)) && Number(raw.x) > 0 ? Math.round(Number(raw.x)) : null;
     const y = raw.y != null && raw.y !== '' && Number.isFinite(Number(raw.y)) && Number(raw.y) > 0 ? Math.round(Number(raw.y)) : null;
     const teleportId = Math.max(0, Math.round(Number(raw.teleportId) || 0));
-    const defaultAutoMode = ['none', 'game', 'edison'].includes(raw.defaultAutoMode) ? raw.defaultAutoMode : 'none';
+    const defaultAutoMode = ['none', 'game', 'edison', 'path'].includes(raw.defaultAutoMode) ? raw.defaultAutoMode : 'game';
     const mapName = String(raw.mapName || '').trim().slice(0, 48);
     const category = String(raw.category || '練功').trim().slice(0, 16) || '練功';
-    const note = String(raw.note || '').trim().slice(0, 80);
+    const note = String(raw.note || '').trim().slice(0, 120);
     const pinned = raw.pinned === true;
     const useCount = Math.max(0, Math.round(Number(raw.useCount) || 0));
     const lastUsedAt = Math.max(0, Math.round(Number(raw.lastUsedAt) || 0));
+    const nativeAutoPreset = String(raw.nativeAutoPreset || '').trim().slice(0, 48);
+    const nativeAutoConfig = sanitizeSpotNativeAutoConfig(raw.nativeAutoConfig);
+    const fallbackSpotId = String(raw.fallbackSpotId || '').trim().slice(0, 48);
+    const groupTag = String(raw.groupTag || '').trim().slice(0, 24);
+    const priority = Math.max(1, Math.min(9, Math.round(Number(raw.priority ?? 5))));
+    const behavior = sanitizeSpotBehavior(raw.behavior);
+    const guardPolicy = sanitizeSpotGuardPolicy(raw.guardPolicy);
     const id = String(raw.id || ('loc_' + effMap + '_' + (x || 0) + '_' + (y || 0) + '_' + Math.random().toString(36).slice(2, 6))).trim().slice(0, 48);
-    return { id, name, mapId: effMap, mapName, x, y, teleportId, toiFloor, defaultAutoMode, category, note, pinned, useCount, lastUsedAt, updatedAt: Number(raw.updatedAt) || now };
+    return {
+      id, name, mapId: effMap, mapName, x, y, teleportId, toiFloor, defaultAutoMode, category, note, pinned, useCount, lastUsedAt,
+      priority,
+      ...(groupTag ? { groupTag } : {}),
+      ...(fallbackSpotId && fallbackSpotId !== id ? { fallbackSpotId } : {}),
+      behavior,
+      guardPolicy,
+      ...(nativeAutoPreset ? { nativeAutoPreset } : {}),
+      ...(nativeAutoConfig ? { nativeAutoConfig } : {}),
+      updatedAt: Number(raw.updatedAt) || now
+    };
   };
   const sortCustomLocations = (arr) => arr.sort((a, b) =>
     (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) ||
@@ -1745,13 +1901,287 @@ function startServer(opts = {}) {
   const __loadedLocs = loadMonitorCustomLocationsData();
   let monitorCustomLocations = __loadedLocs.items;
   let monitorRecentLocations = __loadedLocs.recent;
+  let customLocationsRev = 1;
+  let customLocByNameCacheRev = 0;
+  let customLocByNameCache = new Map();
+  const getCustomLocByNameMap = () => {
+    if (customLocByNameCacheRev !== customLocationsRev) {
+      customLocByNameCache = new Map((monitorCustomLocations || []).map(l => [String(l.name || '').trim().toLowerCase(), l]));
+      customLocByNameCacheRev = customLocationsRev;
+    }
+    return customLocByNameCache;
+  };
   const saveMonitorCustomLocations = () => {
     try {
       ensureDirs(paths);
       sortCustomLocations(monitorCustomLocations);
+      customLocationsRev++;
       atomicWriteFile(monitorCustomLocationsFile, JSON.stringify({ version: 2, updatedAt: Date.now(), items: monitorCustomLocations.slice(0, 60), recent: monitorRecentLocations.slice(0, 12) }, null, 2) + '\n');
       return true;
     } catch (_) { return false; }
+  };
+
+  // =========================================================================
+  // Spot Efficiency Ledger & S/A/B/C/D Scoring Engine (練功點歷史效率帳本)
+  // =========================================================================
+  const monitorSpotHistoryFile = path.join(paths.dataDir, 'monitor-spot-history.json');
+  const loadMonitorSpotHistory = () => {
+    try {
+      if (!fs.existsSync(monitorSpotHistoryFile)) return { version: 1, updatedAt: 0, spots: {} };
+      const raw = JSON.parse(fs.readFileSync(monitorSpotHistoryFile, 'utf8'));
+      const spots = (raw && typeof raw.spots === 'object' && !Array.isArray(raw.spots)) ? raw.spots : {};
+      const cutoff = Date.now() - 30 * 86400000;
+      const clean = {};
+      for (const [k, v] of Object.entries(spots)) {
+        if (!v || typeof v !== 'object' || isUnsafeObjKey(k)) continue;
+        if ((Number(v.lastActiveAt) || 0) < cutoff) continue;
+        clean[k] = {
+          key: k,
+          spotName: String(v.spotName || '').slice(0, 48),
+          mapId: v.mapId != null && Number.isFinite(Number(v.mapId)) ? Math.round(Number(v.mapId)) : null,
+          samples: Math.max(0, Math.round(Number(v.samples) || 0)),
+          charMinutes: Math.max(0, Number(v.charMinutes) || 0),
+          sumGoldPerHour: Math.max(0, Number(v.sumGoldPerHour) || 0),
+          sumExpPerHour: Math.max(0, Number(v.sumExpPerHour) || 0),
+          sumKillsPerHour: Math.max(0, Number(v.sumKillsPerHour) || 0),
+          peakGoldPerHour: Math.max(0, Math.round(Number(v.peakGoldPerHour) || 0)),
+          pvpIncidents: Math.max(0, Math.round(Number(v.pvpIncidents) || 0)),
+          deaths: Math.max(0, Math.round(Number(v.deaths) || 0)),
+          returns: Math.max(0, Math.round(Number(v.returns) || 0)),
+          sumCrowd: Math.max(0, Number(v.sumCrowd) || 0),
+          crowdSamples: Math.max(0, Math.round(Number(v.crowdSamples) || 0)),
+          classStats: {
+            ranged: { samples: Math.max(0, Math.round(Number(v.classStats?.ranged?.samples) || 0)), sumGoldPerHour: Math.max(0, Number(v.classStats?.ranged?.sumGoldPerHour) || 0) },
+            melee: { samples: Math.max(0, Math.round(Number(v.classStats?.melee?.samples) || 0)), sumGoldPerHour: Math.max(0, Number(v.classStats?.melee?.sumGoldPerHour) || 0) }
+          },
+          recentGoldTrend: Array.isArray(v.recentGoldTrend) ? v.recentGoldTrend.slice(-12).map(n => Math.max(0, Math.round(Number(n) || 0))) : [],
+          lastActiveAt: Math.max(0, Math.round(Number(v.lastActiveAt) || 0))
+        };
+      }
+      return { version: 1, updatedAt: Number(raw?.updatedAt) || 0, spots: clean };
+    } catch (_) {
+      return { version: 1, updatedAt: 0, spots: {} };
+    }
+  };
+  let monitorSpotHistoryState = loadMonitorSpotHistory();
+  let spotHistoryRev = 1;
+  let enrichedLocsCacheKey = '';
+  let enrichedLocsCacheVal = null;
+  let spotHistoryDirty = false;
+  let spotHistoryLastSaveAt = 0;
+  let spotHistoryLastSampleAt = 0;
+  const saveMonitorSpotHistory = (force = false) => {
+    const now = Date.now();
+    if (!force && (!spotHistoryDirty || (now - spotHistoryLastSaveAt) < 30000)) return false;
+    try {
+      ensureDirs(paths);
+      const entries = Object.entries(monitorSpotHistoryState.spots || {})
+        .sort((a, b) => (b[1].lastActiveAt || 0) - (a[1].lastActiveAt || 0))
+        .slice(0, 200);
+      const pruned = Object.fromEntries(entries);
+      monitorSpotHistoryState.spots = pruned;
+      monitorSpotHistoryState.updatedAt = now;
+      atomicWriteFile(monitorSpotHistoryFile, JSON.stringify(monitorSpotHistoryState, null, 2) + '\n');
+      spotHistoryDirty = false;
+      spotHistoryLastSaveAt = now;
+      return true;
+    } catch (_) { return false; }
+  };
+  const classifyCharCombatRole = (className) => {
+    const cn = String(className || '');
+    if (/妖精|法師|幻術|elf|wiz|mage/i.test(cn)) return 'ranged';
+    if (/騎士|黑妖|黑暗|王族|龍騎|戰士|knight|dark|prince|royal/i.test(cn)) return 'melee';
+    return 'all';
+  };
+  const summarizeSpotHistoryEntry = (h) => {
+    if (!h || !h.samples) {
+      return { histAvgGoldPerHour: 0, histAvgExpPerHour: 0, histAvgKillsPerHour: 0, histHuntMinutes: 0, histPvpPerHour: 0, avgCrowd: 0, bestClass: 'all', recentGoldTrend: [] };
+    }
+    const hrs = Math.max(0.05, (h.charMinutes || h.samples) / 60);
+    const rAvg = h.classStats?.ranged?.samples >= 2 ? (h.classStats.ranged.sumGoldPerHour / h.classStats.ranged.samples) : 0;
+    const mAvg = h.classStats?.melee?.samples >= 2 ? (h.classStats.melee.sumGoldPerHour / h.classStats.melee.samples) : 0;
+    let bestClass = 'all';
+    if (rAvg > 0 && mAvg > 0) bestClass = rAvg >= mAvg * 1.12 ? 'ranged' : (mAvg >= rAvg * 1.12 ? 'melee' : 'all');
+    else if (rAvg > 0 && h.classStats.ranged.samples >= 3) bestClass = 'ranged';
+    else if (mAvg > 0 && h.classStats.melee.samples >= 3) bestClass = 'melee';
+    return {
+      histAvgGoldPerHour: Math.round(h.sumGoldPerHour / h.samples),
+      histAvgExpPerHour: Math.round(h.sumExpPerHour / h.samples),
+      histAvgKillsPerHour: Math.round(h.sumKillsPerHour / h.samples),
+      histHuntMinutes: Math.round(h.charMinutes || h.samples),
+      histPvpPerHour: Number((h.pvpIncidents / hrs).toFixed(2)),
+      avgCrowd: h.crowdSamples > 0 ? Number((h.sumCrowd / h.crowdSamples).toFixed(1)) : 0,
+      bestClass,
+      recentGoldTrend: Array.isArray(h.recentGoldTrend) ? h.recentGoldTrend.slice(-12) : []
+    };
+  };
+  const computeSpotEfficiencyScore = (metrics, fleetBaselineGph = 60000) => {
+    const baseG = Math.max(15000, Number(fleetBaselineGph) || 60000);
+    const avgG = Math.max(0, Number(metrics.avgGoldPerHour) || Number(metrics.histAvgGoldPerHour) || 0);
+    const avgK = Math.max(0, Number(metrics.avgKillsPerHour) || Number(metrics.histAvgKillsPerHour) || 0);
+    const pvpRate = Math.max(0, Number(metrics.pvpHits1h) || Number(metrics.histPvpPerHour) || 0);
+    const deaths = Math.max(0, Number(metrics.deathsSession) || 0);
+    const issues = Math.max(0, Number(metrics.issueCount) || 0);
+    const assigned = Math.max(1, Number(metrics.assignedCount) || 1);
+    const goldScore = Math.min(45, Math.round((avgG / (baseG * 1.35)) * 45));
+    const killScore = Math.min(25, Math.round((avgK / 180) * 25));
+    const safetyPenalty = Math.min(20, Math.round(pvpRate * 6 + deaths * 5));
+    const safetyScore = Math.max(0, 20 - safetyPenalty);
+    const stabilityScore = Math.max(0, 10 - Math.min(10, Math.round((issues / assigned) * 10)));
+    const score = Math.max(0, Math.min(100, goldScore + killScore + safetyScore + stabilityScore));
+    const grade = score >= 85 ? 'S' : score >= 70 ? 'A' : score >= 55 ? 'B' : score >= 38 ? 'C' : 'D';
+    return { efficiencyScore: score, grade };
+  };
+  const sampleSpotHistoryTick = (characters, now = Date.now(), force = false) => {
+    if (!force && (now - spotHistoryLastSampleAt) < 60000) return false;
+    spotHistoryLastSampleAt = now;
+    const chars = Array.isArray(characters) ? characters : [];
+    const bySpot = new Map();
+    for (const c of chars) {
+      if (!c || !c.online || c.stale || !c.inWorld) continue;
+      const info = c.charSpot || buildCharSpotLiveForChar(c, now);
+      if (!info?.assigned) continue;
+      const isHunting = info.stage === 'hunting' || info.stage === 'fallback-active';
+      if (!isHunting) continue;
+      const sName = String(info.spotName || ('圖' + (info.mapId ?? '?'))).trim();
+      const sKey = `${sName}|${info.mapId ?? ''}`;
+      let b = bySpot.get(sKey);
+      if (!b) { b = { key: sKey, spotName: sName, mapId: info.mapId ?? null, count: 0, gph: 0, eph: 0, kph: 0, crowd: 0, crowdCnt: 0, pvpNew: 0, rangedG: 0, rangedC: 0, meleeG: 0, meleeC: 0 }; bySpot.set(sKey, b); }
+      const gph = Math.max(0, Math.round(Number(c.goldPerHour) || 0));
+      const eph = Math.max(0, Math.round(Number(c.expPerHour) || 0));
+      const kph = Math.max(0, Math.round((Number(c.kills10m) || 0) * 6));
+      b.count++;
+      b.gph += gph;
+      b.eph += eph;
+      b.kph += kph;
+      const cr = Number(c.nearbyPlayers ?? c.spotTelemetry?.nearbyPlayers);
+      if (Number.isFinite(cr) && cr >= 0) { b.crowd += cr; b.crowdCnt++; }
+      const role = classifyCharCombatRole(c.className);
+      if (role === 'ranged') { b.rangedG += gph; b.rangedC++; }
+      else if (role === 'melee') { b.meleeG += gph; b.meleeC++; }
+      const ck = String(c.charKey || c.tabId || '').trim();
+      const trk = ck ? monitorCharSpotTrack.get(ck) : null;
+      if (trk && (trk.lastPvpHitAt || 0) > (now - 65000)) b.pvpNew++;
+    }
+    if (!bySpot.size) return false;
+    for (const [sKey, b] of bySpot.entries()) {
+      let h = monitorSpotHistoryState.spots[sKey];
+      if (!h) {
+        h = {
+          key: sKey, spotName: b.spotName, mapId: b.mapId, samples: 0, charMinutes: 0,
+          sumGoldPerHour: 0, sumExpPerHour: 0, sumKillsPerHour: 0, peakGoldPerHour: 0,
+          pvpIncidents: 0, deaths: 0, returns: 0, sumCrowd: 0, crowdSamples: 0,
+          classStats: { ranged: { samples: 0, sumGoldPerHour: 0 }, melee: { samples: 0, sumGoldPerHour: 0 } },
+          recentGoldTrend: [], lastActiveAt: now
+        };
+        monitorSpotHistoryState.spots[sKey] = h;
+      }
+      const avgG = Math.round(b.gph / b.count);
+      const avgE = Math.round(b.eph / b.count);
+      const avgK = Math.round(b.kph / b.count);
+      h.samples++;
+      h.charMinutes += b.count;
+      h.sumGoldPerHour += avgG;
+      h.sumExpPerHour += avgE;
+      h.sumKillsPerHour += avgK;
+      if (avgG > h.peakGoldPerHour) h.peakGoldPerHour = avgG;
+      h.pvpIncidents += b.pvpNew;
+      if (b.crowdCnt > 0) { h.sumCrowd += (b.crowd / b.crowdCnt); h.crowdSamples++; }
+      if (b.rangedC > 0) { h.classStats.ranged.samples++; h.classStats.ranged.sumGoldPerHour += Math.round(b.rangedG / b.rangedC); }
+      if (b.meleeC > 0) { h.classStats.melee.samples++; h.classStats.melee.sumGoldPerHour += Math.round(b.meleeG / b.meleeC); }
+      h.recentGoldTrend.push(avgG);
+      if (h.recentGoldTrend.length > 12) h.recentGoldTrend.splice(0, h.recentGoldTrend.length - 12);
+      h.lastActiveAt = now;
+      spotHistoryDirty = true;
+    }
+    spotHistoryRev++;
+    saveMonitorSpotHistory(false);
+    return true;
+  };
+  const buildEnrichedCustomLocations = () => {
+    const cKey = `${customLocationsRev}:${spotHistoryRev}`;
+    if (enrichedLocsCacheKey === cKey && Array.isArray(enrichedLocsCacheVal)) return enrichedLocsCacheVal;
+    const allHist = Object.values(monitorSpotHistoryState.spots || {});
+    const gList = allHist.filter(h => h.samples > 0).map(h => Math.round(h.sumGoldPerHour / h.samples)).sort((a, b) => a - b);
+    const baseline = gList.length ? gList[Math.floor(gList.length / 2)] : 60000;
+    const out = (monitorCustomLocations || []).map(loc => {
+      const sKey = `${loc.name}|${loc.mapId ?? ''}`;
+      const h = monitorSpotHistoryState.spots[sKey] || allHist.find(x => x.mapId === loc.mapId && x.spotName === loc.name) || null;
+      const sum = summarizeSpotHistoryEntry(h);
+      const scored = h && h.samples > 0 ? computeSpotEfficiencyScore({ histAvgGoldPerHour: sum.histAvgGoldPerHour, histAvgKillsPerHour: sum.histAvgKillsPerHour, histPvpPerHour: sum.histPvpPerHour }, baseline) : { efficiencyScore: 0, grade: '' };
+      return {
+        ...loc,
+        analytics: {
+          ...sum,
+          efficiencyScore: scored.efficiencyScore,
+          grade: scored.grade,
+          samples: h?.samples || 0,
+          peakGoldPerHour: h?.peakGoldPerHour || 0
+        }
+      };
+    });
+    enrichedLocsCacheKey = cKey;
+    enrichedLocsCacheVal = out;
+    return out;
+  };
+  const buildSpotAnalyticsReport = (characters, now = Date.now()) => {
+    const view = buildCharSpotsView(characters, now);
+    const liveByKey = new Map((view.spotStats || []).map(s => [s.key, s]));
+    const allKeys = new Set([...liveByKey.keys(), ...Object.keys(monitorSpotHistoryState.spots || {})]);
+    const gVals = [];
+    for (const k of allKeys) {
+      const live = liveByKey.get(k);
+      const hist = monitorSpotHistoryState.spots[k];
+      const g = live?.avgGoldPerHour || (hist?.samples ? Math.round(hist.sumGoldPerHour / hist.samples) : 0);
+      if (g > 0) gVals.push(g);
+    }
+    gVals.sort((a, b) => a - b);
+    const fleetMedianGoldPerHour = gVals.length ? gVals[Math.floor(gVals.length / 2)] : 60000;
+    const items = [];
+    for (const k of allKeys) {
+      const live = liveByKey.get(k) || null;
+      const hist = monitorSpotHistoryState.spots[k] || null;
+      const hs = summarizeSpotHistoryEntry(hist);
+      const avgGoldPerHour = live ? live.avgGoldPerHour : hs.histAvgGoldPerHour;
+      const avgKillsPerHour = live ? (live.assignedCount > 0 ? Math.round(live.totalKillsPerHour / live.assignedCount) : 0) : hs.histAvgKillsPerHour;
+      const scored = computeSpotEfficiencyScore({
+        avgGoldPerHour,
+        avgKillsPerHour,
+        histAvgGoldPerHour: hs.histAvgGoldPerHour,
+        histAvgKillsPerHour: hs.histAvgKillsPerHour,
+        pvpHits1h: live ? live.pvpHits1h : hs.histPvpPerHour,
+        deathsSession: live?.deathsSession || 0,
+        issueCount: live?.issueCount || 0,
+        assignedCount: live?.assignedCount || 1
+      }, fleetMedianGoldPerHour);
+      items.push({
+        key: k,
+        spotName: live?.spotName || hist?.spotName || k.split('|')[0],
+        mapId: live?.mapId ?? hist?.mapId ?? null,
+        locationId: live?.locationId || '',
+        onlineNow: live?.assignedCount || 0,
+        huntingNow: live?.huntingCount || 0,
+        liveTotalGoldPerHour: live?.totalGoldPerHour || 0,
+        avgGoldPerHour,
+        avgKillsPerHour,
+        riskLevel: live?.riskLevel || (hs.histPvpPerHour >= 1.5 ? 'danger' : (hs.histPvpPerHour >= 0.5 ? 'warn' : 'safe')),
+        riskLabel: live?.riskLabel || (hs.histPvpPerHour >= 1.5 ? '🔴 高危' : (hs.histPvpPerHour >= 0.5 ? '🟡 注意' : '🟢 安全')),
+        ...hs,
+        peakGoldPerHour: hist?.peakGoldPerHour || live?.avgGoldPerHour || 0,
+        efficiencyScore: scored.efficiencyScore,
+        grade: scored.grade,
+        lastActiveAt: live ? now : (hist?.lastActiveAt || 0)
+      });
+    }
+    items.sort((a, b) => b.efficiencyScore - a.efficiencyScore || b.avgGoldPerHour - a.avgGoldPerHour);
+    return {
+      updatedAt: now,
+      fleetMedianGoldPerHour,
+      totalTrackedSpots: items.length,
+      topRecommended: items.filter(x => x.riskLevel !== 'danger').slice(0, 5),
+      highRiskSpots: items.filter(x => x.riskLevel === 'danger').slice(0, 5),
+      spots: items
+    };
   };
   const resolveKnownMapName = (mapId) => {
     if (mapId == null || !Number.isInteger(Number(mapId))) return '';
@@ -1948,6 +2378,7 @@ function startServer(opts = {}) {
     autoStartOnBoot: true,
     bootDelaySec: 4,
     townReturnDelaySec: 6,
+    defaultDriftMode: 'leash',
     defaultDriftRadius: 28,
     defaultMaxReturns: 3,
     returnWindowMin: 60,
@@ -1970,7 +2401,8 @@ function startServer(opts = {}) {
       autoStartOnBoot: raw.autoStartOnBoot !== undefined ? !!raw.autoStartOnBoot : base.autoStartOnBoot,
       bootDelaySec: raw.bootDelaySec != null ? Math.max(2, Math.min(60, Math.round(Number(raw.bootDelaySec) || 4))) : base.bootDelaySec,
       townReturnDelaySec: raw.townReturnDelaySec != null ? Math.max(2, Math.min(120, Math.round(Number(raw.townReturnDelaySec) || 6))) : base.townReturnDelaySec,
-      defaultDriftRadius: raw.defaultDriftRadius != null ? Math.max(6, Math.min(150, Math.round(Number(raw.defaultDriftRadius) || 28))) : base.defaultDriftRadius,
+      defaultDriftMode: ['free-map', 'leash', 'anchor', 'guard-free', 'once'].includes(String(raw.defaultDriftMode || '')) ? String(raw.defaultDriftMode) : base.defaultDriftMode,
+      defaultDriftRadius: raw.defaultDriftRadius != null ? (Math.round(Number(raw.defaultDriftRadius)) <= 0 ? 0 : Math.max(6, Math.min(300, Math.round(Number(raw.defaultDriftRadius) || 28)))) : base.defaultDriftRadius,
       defaultMaxReturns: raw.defaultMaxReturns != null ? Math.max(0, Math.min(50, Math.round(Number(raw.defaultMaxReturns)))) : base.defaultMaxReturns,
       returnWindowMin: raw.returnWindowMin != null ? Math.max(0, Math.min(720, Math.round(Number(raw.returnWindowMin)))) : base.returnWindowMin,
       defaultRetryDelaySec: raw.defaultRetryDelaySec != null ? Math.max(2, Math.min(120, Math.round(Number(raw.defaultRetryDelaySec) || 8))) : base.defaultRetryDelaySec,
@@ -2002,6 +2434,7 @@ function startServer(opts = {}) {
     const arriveRadius = Math.max(1, Math.min(20, Math.round(Number(raw.arriveRadius ?? 2)))) || 2;
     const tightPack = raw.tightPack === true;
     const nativeAutoPreset = String(raw.nativeAutoPreset || '').trim().slice(0, 48);
+    const nativeAutoConfig = sanitizeSpotNativeAutoConfig(raw.nativeAutoConfig);
     return {
       spotName,
       mapId: mapId != null ? mapId : null,
@@ -2014,7 +2447,8 @@ function startServer(opts = {}) {
       patrolRadius,
       arriveRadius,
       tightPack,
-      nativeAutoPreset
+      nativeAutoPreset,
+      ...(nativeAutoConfig ? { nativeAutoConfig } : {})
     };
   };
   const sanitizeCharSpotProfile = (charKey, raw, prev = null, now = Date.now()) => {
@@ -2056,9 +2490,18 @@ function startServer(opts = {}) {
       primary,
       backup,
       favorites,
+      driftMode: (raw?.driftMode !== undefined)
+        ? (['free-map', 'leash', 'anchor', 'guard-free', 'once'].includes(String(raw.driftMode || '')) ? String(raw.driftMode) : '')
+        : (prev?.driftMode ?? ''),
       driftRadius: (raw?.driftRadius !== undefined)
-        ? (raw.driftRadius === null || raw.driftRadius === '' ? null : Math.max(6, Math.min(150, Math.round(Number(raw.driftRadius)))))
+        ? (raw.driftRadius === null || raw.driftRadius === '' ? null : (Math.round(Number(raw.driftRadius)) <= 0 ? 0 : Math.max(6, Math.min(300, Math.round(Number(raw.driftRadius))))))
         : (prev?.driftRadius ?? null),
+      freeHuntReturnMin: (raw?.freeHuntReturnMin !== undefined)
+        ? Math.max(1, Math.min(720, Math.round(Number(raw.freeHuntReturnMin) || 10)))
+        : Math.max(1, Math.min(720, Math.round(Number(prev?.freeHuntReturnMin ?? 10) || 10))),
+      countLeashAsDrift: raw?.countLeashAsDrift !== undefined
+        ? !!raw.countLeashAsDrift
+        : !!prev?.countLeashAsDrift,
       maxReturns: (raw?.maxReturns !== undefined)
         ? (raw.maxReturns === null || raw.maxReturns === '' ? null : Math.max(0, Math.min(50, Math.round(Number(raw.maxReturns)))))
         : (prev?.maxReturns ?? null),
@@ -2066,10 +2509,28 @@ function startServer(opts = {}) {
         ? (raw.retryDelaySec === null || raw.retryDelaySec === '' ? null : Math.max(2, Math.min(120, Math.round(Number(raw.retryDelaySec)))))
         : (prev?.retryDelaySec ?? null),
       onLimitAction,
+      routePolicy: spotRuntime.normalizeRoutePolicy(raw?.routePolicy ?? prev?.routePolicy),
+      switchBackupOnPvpTown: raw?.switchBackupOnPvpTown !== undefined
+        ? !!raw.switchBackupOnPvpTown
+        : (prev?.switchBackupOnPvpTown !== undefined ? !!prev.switchBackupOnPvpTown : true),
+      autoReturnPrimaryMin: Math.max(0, Math.min(720, Math.round(Number(raw?.autoReturnPrimaryMin ?? prev?.autoReturnPrimaryMin ?? 0)))),
+      backupPvpAction: ['rest', 'swap-primary', 'next-favorite', 'keep'].includes(String(raw?.backupPvpAction ?? prev?.backupPvpAction ?? 'rest'))
+        ? String(raw?.backupPvpAction ?? prev?.backupPvpAction ?? 'rest')
+        : 'rest',
+      lowYieldFailoverMin: Math.max(0, Math.min(120, Math.round(Number(raw?.lowYieldFailoverMin ?? prev?.lowYieldFailoverMin ?? 0)))),
+      minKillsPer10m: Math.max(0, Math.min(60, Math.round(Number(raw?.minKillsPer10m ?? prev?.minKillsPer10m ?? 2)))),
+      maxCrowdPlayers: Math.max(0, Math.min(50, Math.round(Number(raw?.maxCrowdPlayers ?? prev?.maxCrowdPlayers ?? 0)))),
+      crowdFailoverMin: Math.max(1, Math.min(60, Math.round(Number(raw?.crowdFailoverMin ?? prev?.crowdFailoverMin ?? 5)))),
+      evadeHostilesCount: Math.max(0, Math.min(20, Math.round(Number(raw?.evadeHostilesCount ?? prev?.evadeHostilesCount ?? 0)))),
+      rotateIntervalMin: Math.max(0, Math.min(720, Math.round(Number(raw?.rotateIntervalMin ?? prev?.rotateIntervalMin ?? 0)))),
+      minHpPotsToDepart: Math.max(0, Math.min(1000, Math.round(Number(raw?.minHpPotsToDepart ?? prev?.minHpPotsToDepart ?? 0)))),
+      minTpScrollsToDepart: Math.max(0, Math.min(1000, Math.round(Number(raw?.minTpScrollsToDepart ?? prev?.minTpScrollsToDepart ?? 0)))),
       autoEnsureAutoOn: (raw?.autoEnsureAutoOn !== undefined)
         ? (raw.autoEnsureAutoOn === null ? null : !!raw.autoEnsureAutoOn)
         : (prev?.autoEnsureAutoOn ?? null),
       minHpToReturnPct: Math.max(0, Math.min(95, Math.round(Number(raw?.minHpToReturnPct ?? prev?.minHpToReturnPct ?? 60)))),
+      minMpToReturnPct: Math.max(0, Math.min(95, Math.round(Number(raw?.minMpToReturnPct ?? prev?.minMpToReturnPct ?? 0)))),
+      maxWeightToDepartPct: Math.max(0, Math.min(98, Math.round(Number(raw?.maxWeightToDepartPct ?? prev?.maxWeightToDepartPct ?? 0)))),
       minGoldToDepart: Math.max(0, Math.min(100000000, Math.round(Number(raw?.minGoldToDepart ?? prev?.minGoldToDepart ?? 0)))),
       scheduleEnabled: raw?.scheduleEnabled !== undefined ? !!raw.scheduleEnabled : !!(prev?.scheduleEnabled),
       activeHours: /^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(cleanHours) ? cleanHours.replace(/\s+/g, '') : '00:00-24:00',
@@ -2112,12 +2573,72 @@ function startServer(opts = {}) {
         }
       }
       const plans = Array.isArray(raw?.plans) ? raw.plans.map(p => sanitizeCharSpotPlan(p)).filter(Boolean).slice(0, 20) : [];
-      return { config: cfg, spots, plans };
+      const planSchedules = Array.isArray(raw?.planSchedules) ? raw.planSchedules.map(s => sanitizePlanSchedule(s)).filter(Boolean).slice(0, 12) : [];
+      return { config: cfg, spots, plans, planSchedules };
     } catch (_) {
-      return { config: defaultCharSpotsConfig(), spots: {}, plans: [] };
+      return { config: defaultCharSpotsConfig(), spots: {}, plans: [], planSchedules: [] };
     }
   };
+  const sanitizePlanSchedule = (raw) => {
+    if (!raw || typeof raw !== 'object') return null;
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(raw.timeHHMM || '').trim());
+    if (!m) return null;
+    const hh = Math.max(0, Math.min(23, Number(m[1])));
+    const mm = Math.max(0, Math.min(59, Number(m[2])));
+    const planId = String(raw.planId || '').trim().slice(0, 48);
+    const planName = String(raw.planName || '').trim().slice(0, 48);
+    if (!planId && !planName) return null;
+    return {
+      id: String(raw.id || ('ps_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5))).slice(0, 40),
+      enabled: raw.enabled !== false,
+      timeHHMM: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
+      planId,
+      planName,
+      dispatchAfter: raw.dispatchAfter !== false,
+      lastTriggeredDate: String(raw.lastTriggeredDate || '').slice(0, 16)
+    };
+  };
   let monitorCharSpotsState = loadMonitorCharSpots();
+  // Danger Cooldown Zones (coordinated evacuation & avoidance) + Spot Event Timeline Ring Buffer
+  const spotDangerZones = new Map(); // spotKey -> { key, spotName, mapId, until, reason, markedAt, manual }
+  const spotPvpFleetHits = new Map(); // spotKey -> Map(charKey -> lastHitAt)
+  const spotTimeline = []; // ring buffer max 300
+  const pushSpotTimeline = (level, code, msg, c = null, spotName = '', mapId = null, extra = null) => {
+    spotTimeline.unshift({
+      at: Date.now(),
+      level: String(level || 'info'),
+      code: String(code || 'spot'),
+      msg: String(msg || '').slice(0, 160),
+      charKey: c ? String(c.charKey || c.tabId || '').slice(0, 64) : '',
+      charName: c ? stripRemoteCharTag(c.charName || '').slice(0, 36) : '',
+      spotName: String(spotName || '').slice(0, 48),
+      mapId: mapId != null && Number.isFinite(Number(mapId)) ? Math.round(Number(mapId)) : null,
+      ...(extra && typeof extra === 'object' ? { extra } : {})
+    });
+    if (spotTimeline.length > 300) spotTimeline.length = 300;
+  };
+  const pruneExpiredDangerZones = (now = Date.now()) => {
+    for (const [k, z] of spotDangerZones.entries()) {
+      if (!z || (z.until > 0 && now >= z.until)) spotDangerZones.delete(k);
+    }
+    for (const [k, m] of spotPvpFleetHits.entries()) {
+      for (const [ck, ts] of m.entries()) { if ((now - ts) > 600000) m.delete(ck); }
+      if (!m.size) spotPvpFleetHits.delete(k);
+    }
+    for (const [k, ts] of charSpotAutoPartyLastAt.entries()) {
+      if ((now - ts) > 600000) charSpotAutoPartyLastAt.delete(k);
+    }
+    for (const [k, ts] of charSpotLastDeployByIp.entries()) {
+      if ((now - ts) > 600000) charSpotLastDeployByIp.delete(k);
+    }
+  };
+  const listActiveDangerZones = (now = Date.now()) => {
+    pruneExpiredDangerZones(now);
+    return [...spotDangerZones.values()].map(z => ({
+      ...z,
+      remainSec: z.until > 0 ? Math.max(0, Math.ceil((z.until - now) / 1000)) : 0
+    })).sort((a, b) => b.markedAt - a.markedAt);
+  };
   // Starting a subset with the global switch off must not arm previously
   // configured characters outside that selection. A manual off/on resets scope.
   const guardApplies = ck => {
@@ -2139,7 +2660,8 @@ function startServer(opts = {}) {
         updatedAt: Date.now(),
         config: monitorCharSpotsState.config,
         spots: monitorCharSpotsState.spots,
-        plans: monitorCharSpotsState.plans
+        plans: monitorCharSpotsState.plans,
+        planSchedules: monitorCharSpotsState.planSchedules || []
       }, null, 2) + '\n');
       return true;
     } catch (err) {
@@ -2185,8 +2707,28 @@ function startServer(opts = {}) {
         lastDriftAt: 0,
         lastDriftReason: '',
         lastKnockoutId: 0,
+        lastPvpHitId: 0,
+        lastPvpHitAt: 0,
+        lastPvpHitMapId: null,
+        lastPvpAttacker: '',
+        pvpHitPendingSwitch: false,
+        lastBackupPvpHitAt: 0,
+        backupPvpPendingAction: false,
+        switchedToBackupAt: 0,
+        pvpHitTimes: [],
         lastReviveAt: 0,
         countedDeathAt: 0,
+        consecutiveDeaths: 0,
+        deathTimes: [],
+        lastDeathAt: 0,
+        deathBackoffSec: 0,
+        deathRestMode: '',
+        onBackupRoute: false,
+        avoidLasMaps: [],
+        avoidMaps: [],
+        avoidDeathZones: [],
+        avoidWarpIds: [],
+        lastDeathCmdId: '',
         returnAt: 0,
         returningSince: 0,
         arrivedAt: 0,
@@ -2200,7 +2742,11 @@ function startServer(opts = {}) {
         lastTabId: '',
         lastSessionStartedAt: 0,
         townRecoverSince: 0,
-        prevPos: null
+        prevPos: null,
+        freeHuntStartedAt: 0,
+        freeHuntUntil: 0,
+        freeHuntReason: '',
+        freeHuntAutoSentAt: 0
       };
       monitorCharSpotTrack.set(ck, r);
     }
@@ -2241,6 +2787,7 @@ function startServer(opts = {}) {
   };
   const spotEvent = (level, code, message, c, trk, dest, details = {}) => {
     const distance = dest ? spotRuntime.position(c, dest, trk, 0).distance : null;
+    if (level !== 'debug') pushSpotTimeline(level, code, message, c, dest?.spotName || '', dest?.mapId ?? null);
     eventLog.add(level, 'spot', code, message, c, {
       mapId: c.mapId, x: c.x, y: c.y, targetMap: dest?.mapId, targetX: dest?.x, targetY: dest?.y,
       radius: dest?.arriveRadius, distance, slot: trk.activeSlot, stage: trk.stage,
@@ -2253,8 +2800,12 @@ function startServer(opts = {}) {
       dueAt: 0, returningSince: 0, returnAt: 0, arrivedAt: 0, autoEnsureAt: 0, autoAttempts: 0,
       lastDispatchAt: 0, townRecoverSince: 0, landingMap: null, everAtSpot: false, bootDetectedAt: now,
       restedAt: 0, restReason: '', diagnosis: '', recovering: false, consecutiveFails: 0, recoveryAttempts: 0,
-      consecutiveDeaths: 0, deathTimes: [], lastDeathAt: 0, deathBackoffSec: 0, onBackupRoute: false, avoidLasMaps: [],
-      lastDriftReason: '', lastDriftAt: 0, returnTimes: [], autoConfirmed: false, lastTravelStage: ''
+      consecutiveDeaths: 0, deathTimes: [], lastDeathAt: 0, deathBackoffSec: 0, deathRestMode: '',
+      onBackupRoute: false, avoidLasMaps: [], avoidMaps: [], avoidDeathZones: [], avoidWarpIds: [], lastDeathCmdId: '',
+      lastPvpHitAt: 0, lastPvpHitMapId: null, lastPvpAttacker: '', pvpHitPendingSwitch: false,
+      lastBackupPvpHitAt: 0, backupPvpPendingAction: false, switchedToBackupAt: 0,
+      lastDriftReason: '', lastDriftAt: 0, returnTimes: [], autoConfirmed: false, lastTravelStage: '',
+      freeHuntStartedAt: 0, freeHuntUntil: 0, freeHuntReason: '', freeHuntAutoSentAt: 0
     });
   };
   const setSpotRunState = (ck, original, trk, state, now) => {
@@ -2316,8 +2867,27 @@ function startServer(opts = {}) {
   const resolveNativeAutoPatchByName = (presetName) => {
     const nm = String(presetName || '').trim();
     if (!nm) return null;
+    if (nm === '__active__') {
+      return (groupAutoActive && typeof groupAutoActive === 'object' && !Array.isArray(groupAutoActive))
+        ? groupAutoActive
+        : null;
+    }
     const hit = (groupAutoPresets || []).find(p => p && String(p.name || '').trim() === nm);
     return (hit && hit.settings && typeof hit.settings === 'object') ? hit.settings : null;
+  };
+  const resolveEffectiveSpotNativeAutoPatch = (dest) => {
+    if (!dest || typeof dest !== 'object') return null;
+    const base = resolveNativeAutoPatchByName(dest.nativeAutoPreset);
+    const custom = dest.nativeAutoConfig && typeof dest.nativeAutoConfig === 'object' ? dest.nativeAutoConfig : null;
+    if (!base && !custom) return null;
+    if (!base) return custom;
+    if (!custom) return base;
+    const merged = { ...base, ...custom };
+    if (Array.isArray(base.sections) || Array.isArray(custom.sections)) {
+      const secs = new Set([...(Array.isArray(base.sections) ? base.sections : []), ...(Array.isArray(custom.sections) ? custom.sections : [])]);
+      merged.sections = [...secs];
+    }
+    return merged;
   };
   const buildCharSpotLiveForChar = (c, now = Date.now()) => {
     const ck = String(c?.charKey || c?.tabId || '').trim();
@@ -2353,8 +2923,13 @@ function startServer(opts = {}) {
     const dest = getActiveCharSpotDest(prof, trk) || prof.primary;
     const retCnt = pruneCharSpotReturns(trk, now);
     const maxRet = prof.maxReturns != null ? prof.maxReturns : cfg.defaultMaxReturns;
+    const driftMode = prof.driftMode || cfg.defaultDriftMode || 'leash';
     const driftRad = prof.driftRadius != null ? prof.driftRadius : cfg.defaultDriftRadius;
-    const { sameMap, distance: dist, reached, radius } = spotRuntime.position(c, dest, trk, driftRad);
+    const { sameMap, distance: dist, reached, radius } = spotRuntime.position(c, dest, trk, driftRad, driftMode, now);
+    const freeHuntRemainSec = (driftMode === 'guard-free' && trk.freeHuntUntil > now)
+      ? Math.max(0, Math.ceil((trk.freeHuntUntil - now) / 1000))
+      : 0;
+    const inFreeHunt = freeHuntRemainSec > 0;
     const isMoving = !!spotRuntime.active(c.groupHuntStage);
     const isAutoOn = spotRuntime.autoOn(c, dest.autoMode);
     const isDead = !!(c?.dead || (c?.inWorld && c?.hp != null && c?.maxHp > 0 && c.hp <= 0));
@@ -2401,8 +2976,11 @@ function startServer(opts = {}) {
         : '等待其他任務完成';
     } else if (trk.stage === 'town-recover') {
       const minHp = prof.minHpToReturnPct ?? 60;
+      const minMp = prof.minMpToReturnPct ?? 0;
       stage = 'town-recover';
-      stageLabel = `🏥 城鎮回血 (${c?.hpPct ?? '?'}%/${minHp}%)`;
+      stageLabel = (minMp > 0 && c?.mpPct != null && c.mpPct < minMp)
+        ? `💧 城鎮回魔 (${c?.mpPct ?? '?'}%/${minMp}%)`
+        : `🏥 城鎮回血 (${c?.hpPct ?? '?'}%/${minHp}%)`;
     } else if (!isMoving && !reached && prof.minGoldToDepart > 0 && c.gold != null && c.gold < prof.minGoldToDepart) {
       stage = 'waiting-gold';
       stageLabel = '金幣不足 · 需 ' + prof.minGoldToDepart;
@@ -2412,11 +2990,15 @@ function startServer(opts = {}) {
     } else if (trk.stage === 'boot-wait') {
       const remSec = Math.max(0, Math.ceil(((trk.returnAt || now) - now) / 1000));
       stage = 'boot-wait';
-      stageLabel = remSec > 0 ? `🚀 ${remSec}s後自動出發` : '🚀 準備自動出發';
+      if (trk.deathRestMode === 'enroute-rest' && remSec > 0) stageLabel = `🛌 陣亡休息 ${remSec}s 後重試`;
+      else if (trk.onBackupRoute && remSec > 0) stageLabel = `🔀 替代路徑 ${remSec}s 後出發`;
+      else stageLabel = remSec > 0 ? `🚀 ${remSec}s後自動出發` : '🚀 準備自動出發';
     } else if (trk.stage === 'waiting-return') {
       const remSec = Math.max(0, Math.ceil(((trk.returnAt || now) - now) / 1000));
       stage = 'waiting-return';
-      stageLabel = `⏳ ${remSec}s後返場 (${retCnt}/${maxRet || '∞'})`;
+      if (trk.deathRestMode === 'enroute-rest' && remSec > 0) stageLabel = `🛌 陣亡休息 ${remSec}s 後重試`;
+      else if (trk.onBackupRoute && remSec > 0) stageLabel = `🔀 替代路徑 ${remSec}s 後出發`;
+      else stageLabel = `⏳ ${remSec}s後返場 (${retCnt}/${maxRet || '∞'})`;
     } else if (isMoving || trk.stage === 'returning' || trk.stage === 'boot-deploying') {
       stage = trk.stage === 'returning' ? 'returning' : (trk.stage === 'boot-deploying' ? 'boot-deploying' : 'moving');
       stageLabel = trk.stage === 'returning'
@@ -2432,7 +3014,22 @@ function startServer(opts = {}) {
     } else if (reached) {
       if (isAutoOn) {
         stage = trk.activeSlot === 'backup' ? 'fallback-active' : 'hunting';
-        stageLabel = (trk.activeSlot === 'backup' ? '🔀 備點掛機' : '✅ 守點掛機') + (dist != null ? ` (${dist}格)` : '');
+        if (inFreeHunt) {
+          const fm = Math.floor(freeHuntRemainSec / 60), fs = freeHuntRemainSec % 60;
+          const cdTxt = fm > 0 ? `${fm}分${String(fs).padStart(2, '0')}秒` : `${fs}秒`;
+          stageLabel = `🗺 自由打中（${cdTxt}回守點）`;
+        } else {
+          const modeTag = driftMode === 'free-map' || (driftMode !== 'guard-free' && driftRad === 0)
+            ? (trk.activeSlot === 'backup' ? '🔀 備點巡獵' : '🗺 同圖自由打')
+            : driftMode === 'anchor'
+              ? (trk.activeSlot === 'backup' ? '🔀 備點原地' : '📌 原地死守')
+              : driftMode === 'guard-free'
+                ? (trk.activeSlot === 'backup' ? '🔀 備點守點' : '🎯 守點+自由打')
+                : driftMode === 'once'
+                  ? '🚀 抵達續掛'
+                  : (trk.activeSlot === 'backup' ? '🔀 備點掛機' : '✅ 守點掛機');
+          stageLabel = modeTag + (dist != null ? ` (${dist}格)` : '');
+        }
       } else {
         stage = 'at-spot';
         stageLabel = (dest.autoMode === 'none' ? '📍 已到位 · 僅移動' : isSafe ? '📍 已到位 · 安全區' : '📍 已到位待開AUTO') + (dist != null ? ` (${dist}格)` : '');
@@ -2469,17 +3066,50 @@ function startServer(opts = {}) {
       autoMode: dest.autoMode || 'game',
       patrolRadius: dest.patrolRadius ?? 16,
       nativeAutoPreset: dest.nativeAutoPreset || '',
+      hasCustomAuto: !!(dest.nativeAutoConfig && typeof dest.nativeAutoConfig === 'object'),
+      autoConfigSummary: summarizeNativeAutoConfig(dest.nativeAutoConfig),
+      primaryAutoSummary: summarizeNativeAutoConfig(prof.primary?.nativeAutoConfig),
+      backupAutoSummary: summarizeNativeAutoConfig(prof.backup?.nativeAutoConfig),
       primaryLabel: formatCharSpotLabel(prof.primary),
       backupEnabled: !!(prof.backup && prof.backup.enabled),
       backupLabel: prof.backup ? formatCharSpotLabel(prof.backup) : '',
       dist,
       sameMap,
+      driftMode,
+      driftModeRaw: prof.driftMode || '',
       driftRadius: driftRad,
+      freeHuntReturnMin: prof.freeHuntReturnMin ?? 10,
+      freeHuntActive: inFreeHunt,
+      freeHuntUntil: inFreeHunt ? trk.freeHuntUntil : 0,
+      freeHuntRemainSec,
+      countLeashAsDrift: !!prof.countLeashAsDrift,
       returnCount: retCnt,
       maxReturns: maxRet,
       totalReturns: trk.totalReturns || 0,
       failoverCount: trk.failoverCount || 0,
       onLimitAction: prof.onLimitAction || 'rest',
+      routePolicy: prof.routePolicy || 'retry-2-switch',
+      switchBackupOnPvpTown: prof.switchBackupOnPvpTown !== false,
+      autoReturnPrimaryMin: prof.autoReturnPrimaryMin || 0,
+      backupPvpAction: prof.backupPvpAction || 'rest',
+      lowYieldFailoverMin: prof.lowYieldFailoverMin || 0,
+      minKillsPer10m: prof.minKillsPer10m ?? 2,
+      maxWeightToDepartPct: prof.maxWeightToDepartPct || 0,
+      maxCrowdPlayers: prof.maxCrowdPlayers || 0,
+      crowdFailoverMin: prof.crowdFailoverMin || 5,
+      evadeHostilesCount: prof.evadeHostilesCount || 0,
+      rotateIntervalMin: prof.rotateIntervalMin || 0,
+      minHpPotsToDepart: prof.minHpPotsToDepart || 0,
+      minTpScrollsToDepart: prof.minTpScrollsToDepart || 0,
+      minHpToReturnPct: prof.minHpToReturnPct ?? 60,
+      minMpToReturnPct: prof.minMpToReturnPct || 0,
+      switchedToBackupAt: trk.switchedToBackupAt || 0,
+      returnPrimaryRemainSec: (trk.activeSlot === 'backup' && prof.autoReturnPrimaryMin > 0 && trk.switchedToBackupAt > 0)
+        ? Math.max(0, Math.ceil(((trk.switchedToBackupAt + prof.autoReturnPrimaryMin * 60000) - now) / 1000))
+        : 0,
+      pvpHits1h: Array.isArray(trk.pvpHitTimes) ? trk.pvpHitTimes.filter(ts => (now - ts) <= 3600000).length : 0,
+      lastPvpAttacker: trk.lastPvpAttacker || '',
+      pvpHitPendingSwitch: !!trk.pvpHitPendingSwitch,
       lastDriftReason: trk.lastDriftReason || '',
       restReason: trk.restReason || '',
       scheduleEnabled: !!prof.scheduleEnabled,
@@ -2492,7 +3122,10 @@ function startServer(opts = {}) {
     const cfg = monitorCharSpotsState.config;
     let assignedCount = 0, enabledCount = 0, huntingCount = 0, movingCount = 0, driftedCount = 0, restingCount = 0, fallbackCount = 0, unassignedCount = 0;
     let pausedCount = 0, stoppedCount = 0, recoveringCount = 0, blockedCount = 0;
+    let fleetGoldPerHour = 0, fleetKillsPerHour = 0, fleetPvpHits1h = 0;
     const groupTags = new Set();
+    const spotMap = new Map();
+    const locByName = getCustomLocByNameMap();
     for (const c of chars) {
       const info = c.charSpot || buildCharSpotLiveForChar(c, now);
       if (!info.assigned) { unassignedCount++; continue; }
@@ -2503,12 +3136,124 @@ function startServer(opts = {}) {
       if (info.stage === 'recovering') recoveringCount++;
       if (info.stage === 'blocked') blockedCount++;
       if (info.groupTag) groupTags.add(info.groupTag);
-      if (info.stage === 'hunting' || info.stage === 'fallback-active') huntingCount++;
-      else if (info.stage === 'moving' || info.stage === 'returning' || info.stage === 'waiting-return' || info.stage === 'boot-wait' || info.stage === 'boot-deploying' || info.stage === 'town-recover' || info.stage === 'reviving') movingCount++;
-      else if (info.stage === 'drifted' || (info.stage === 'at-spot' && info.autoMode !== 'none') || info.stage === 'blocked') driftedCount++;
-      else if (info.stage === 'resting' || info.stage === 'schedule-rest') restingCount++;
+      const isHunting = info.stage === 'hunting' || info.stage === 'fallback-active';
+      const isMoving = ['moving', 'returning', 'waiting-return', 'boot-wait', 'boot-deploying', 'town-recover', 'reviving'].includes(info.stage);
+      const isIssue = info.stage === 'drifted' || (info.stage === 'at-spot' && info.autoMode !== 'none') || info.stage === 'blocked' || info.stage === 'recovering';
+      const isResting = info.stage === 'resting' || info.stage === 'schedule-rest';
+      if (isHunting) huntingCount++;
+      else if (isMoving) movingCount++;
+      else if (isIssue) driftedCount++;
+      else if (isResting) restingCount++;
       if (info.activeSlot === 'backup') fallbackCount++;
+
+      const gph = Math.max(0, Math.round(Number(c.goldPerHour) || 0));
+      const eph = Math.max(0, Math.round(Number(c.expPerHour) || 0));
+      const kph = Math.max(0, Math.round((Number(c.kills10m) || 0) * 6));
+      const pvp1h = Math.max(0, Math.round(Number(info.pvpHits1h) || 0));
+      const deaths = Math.max(0, Math.round(Number(c.deathsSession) || 0));
+      fleetGoldPerHour += gph;
+      fleetKillsPerHour += kph;
+      fleetPvpHits1h += pvp1h;
+
+      const sName = String(info.spotName || ('圖' + (info.mapId ?? '?'))).trim();
+      const sKey = `${sName}|${info.mapId ?? ''}`;
+      let agg = spotMap.get(sKey);
+      if (!agg) {
+        const matchedLoc = locByName.get(sName.toLowerCase()) || null;
+        agg = {
+          key: sKey,
+          spotName: sName,
+          mapId: info.mapId ?? null,
+          locationId: matchedLoc?.id || '',
+          assignedCount: 0,
+          huntingCount: 0,
+          movingCount: 0,
+          backupCount: 0,
+          issueCount: 0,
+          restingCount: 0,
+          totalGoldPerHour: 0,
+          avgGoldPerHour: 0,
+          totalExpPerHour: 0,
+          totalKillsPerHour: 0,
+          pvpHits1h: 0,
+          returns1h: 0,
+          deathsSession: 0,
+          crowdSum: 0,
+          crowdCnt: 0,
+          arrivalSum: 0,
+          arrivalCnt: 0,
+          stuckTotal: 0,
+          maxCharsPerSpot: Number(matchedLoc?.behavior?.maxCharsPerSpot) || 0,
+          riskLevel: 'safe',
+          riskLabel: '🟢 安全',
+          charKeys: []
+        };
+        spotMap.set(sKey, agg);
+      }
+      agg.assignedCount++;
+      if (isHunting) agg.huntingCount++;
+      if (isMoving) agg.movingCount++;
+      if (info.activeSlot === 'backup') agg.backupCount++;
+      if (isIssue) agg.issueCount++;
+      if (isResting) agg.restingCount++;
+      agg.totalGoldPerHour += gph;
+      agg.totalExpPerHour += eph;
+      agg.totalKillsPerHour += kph;
+      agg.pvpHits1h += pvp1h;
+      agg.returns1h += Math.max(0, Math.round(Number(info.returnCount) || 0));
+      agg.deathsSession += deaths;
+      const crVal = Number(c.nearbyPlayers ?? c.spotTelemetry?.nearbyPlayers);
+      if (Number.isFinite(crVal) && crVal >= 0) { agg.crowdSum += crVal; agg.crowdCnt++; }
+      const arrMs = Number(c.spotTelemetry?.lastArrivalMs);
+      if (Number.isFinite(arrMs) && arrMs > 0) { agg.arrivalSum += arrMs; agg.arrivalCnt++; }
+      const stk = Number(c.spotTelemetry?.stuckRecoveries);
+      if (Number.isFinite(stk) && stk > 0) agg.stuckTotal += stk;
+      const ck = String(c.charKey || c.tabId || '').trim();
+      if (ck) agg.charKeys.push(ck);
     }
+    const rawSpotList = [...spotMap.values()];
+    const gphSample = rawSpotList.map(s => s.assignedCount > 0 ? Math.round(s.totalGoldPerHour / s.assignedCount) : 0).filter(v => v > 0).sort((a, b) => a - b);
+    const fleetMedianGph = gphSample.length ? gphSample[Math.floor(gphSample.length / 2)] : 60000;
+    const spotStats = rawSpotList.map(s => {
+      s.avgGoldPerHour = s.assignedCount > 0 ? Math.round(s.totalGoldPerHour / s.assignedCount) : 0;
+      const avgKills = s.assignedCount > 0 ? Math.round(s.totalKillsPerHour / s.assignedCount) : 0;
+      const hist = monitorSpotHistoryState.spots[s.key] || null;
+      const hs = summarizeSpotHistoryEntry(hist);
+      const liveCrowd = s.crowdCnt > 0 ? Number((s.crowdSum / s.crowdCnt).toFixed(1)) : hs.avgCrowd;
+      const scored = computeSpotEfficiencyScore({
+        avgGoldPerHour: s.avgGoldPerHour,
+        avgKillsPerHour: avgKills,
+        histAvgGoldPerHour: hs.histAvgGoldPerHour,
+        histAvgKillsPerHour: hs.histAvgKillsPerHour,
+        pvpHits1h: s.pvpHits1h,
+        deathsSession: s.deathsSession,
+        issueCount: s.issueCount,
+        assignedCount: s.assignedCount
+      }, fleetMedianGph);
+      s.efficiencyScore = scored.efficiencyScore;
+      s.grade = scored.grade;
+      s.histAvgGoldPerHour = hs.histAvgGoldPerHour;
+      s.histAvgKillsPerHour = hs.histAvgKillsPerHour;
+      s.histHuntMinutes = hs.histHuntMinutes;
+      s.histPvpPerHour = hs.histPvpPerHour;
+      s.avgCrowd = liveCrowd;
+      s.avgArrivalMs = s.arrivalCnt > 0 ? Math.round(s.arrivalSum / s.arrivalCnt) : 0;
+      s.stuckTotal = s.stuckTotal || 0;
+      s.bestClass = hs.bestClass;
+      s.recentGoldTrend = hs.recentGoldTrend;
+      s.capacityPct = s.maxCharsPerSpot > 0 ? Math.round((s.assignedCount / s.maxCharsPerSpot) * 100) : 0;
+      s.overCapacity = s.maxCharsPerSpot > 0 && s.assignedCount > s.maxCharsPerSpot;
+      s.dangerEvacuated = spotDangerZones.has(s.key);
+      delete s.crowdSum;
+      delete s.crowdCnt;
+      delete s.arrivalSum;
+      delete s.arrivalCnt;
+      const dangerScore = s.pvpHits1h * 3 + s.deathsSession * 2 + s.issueCount;
+      if (s.dangerEvacuated || s.pvpHits1h >= 2 || dangerScore >= 5) { s.riskLevel = 'danger'; s.riskLabel = s.dangerEvacuated ? '🚨 撤離避險' : '🔴 高危'; }
+      else if (s.pvpHits1h >= 1 || dangerScore >= 2) { s.riskLevel = 'warn'; s.riskLabel = '🟡 注意'; }
+      else { s.riskLevel = 'safe'; s.riskLabel = '🟢 安全'; }
+      return s;
+    }).sort((a, b) => b.assignedCount - a.assignedCount || b.totalGoldPerHour - a.totalGoldPerHour);
     return {
       config: { ...cfg },
       summary: {
@@ -2522,10 +3267,16 @@ function startServer(opts = {}) {
         restingCount,
         fallbackCount,
         unassignedCount,
+        totalGoldPerHour: fleetGoldPerHour,
+        totalKillsPerHour: fleetKillsPerHour,
+        totalPvpHits1h: fleetPvpHits1h,
         totalSavedProfiles: Object.keys(monitorCharSpotsState.spots || {}).length,
         planCount: (monitorCharSpotsState.plans || []).length,
         groupTags: [...groupTags].sort((a, b) => a.localeCompare(b, 'zh-Hant'))
       },
+      spotStats,
+      dangerZones: listActiveDangerZones(now),
+      planSchedules: monitorCharSpotsState.planSchedules || [],
       spots: monitorCharSpotsState.spots,
       plans: (monitorCharSpotsState.plans || []).map(p => ({
         id: p.id,
@@ -2586,19 +3337,34 @@ function startServer(opts = {}) {
     }
   };
   const spotPayload = (dest, attempt = 0, extra = null) => {
-    const nativeAutoPatch = resolveNativeAutoPatchByName(dest.nativeAutoPreset);
+    const nativeAutoPatch = resolveEffectiveSpotNativeAutoPatch(dest);
     const avoidLasMaps = Array.isArray(extra?.avoidLasMaps) && extra.avoidLasMaps.length ? extra.avoidLasMaps : null;
+    const avoidMaps = Array.isArray(extra?.avoidMaps) && extra.avoidMaps.length ? extra.avoidMaps : null;
+    const avoidDeathZones = Array.isArray(extra?.avoidDeathZones) && extra.avoidDeathZones.length ? extra.avoidDeathZones : null;
+    const avoidWarpIds = Array.isArray(extra?.avoidWarpIds) && extra.avoidWarpIds.length ? extra.avoidWarpIds : null;
     const onBackupRoute = !!extra?.onBackupRoute;
+    const routePolicy = spotRuntime.normalizeRoutePolicy(extra?.routePolicy);
+    const primaryRouteOnly = !!extra?.primaryRouteOnly && !onBackupRoute;
+    const isAnchorMode = extra?.driftMode === 'anchor' && !extra?.freeHunt;
+    const isFreeHunt = !!extra?.freeHunt;
     return {
       spotRun: true, routeAttempt: Math.min(8, attempt), noAntiStack: true,
       mapId: dest.mapId, x: dest.x, y: dest.y, teleportId: dest.teleportId || 0,
       toiFloor: dest.toiFloor || ((dest.mapId >= 101 && dest.mapId <= 200) ? dest.mapId - 100 : 0),
       spotName: dest.spotName, autoMode: dest.autoMode === 'path' ? 'none' : dest.autoMode,
-      patrolRadius: dest.patrolRadius, arriveRadius: dest.arriveRadius, tightPack: !!dest.tightPack,
+      patrolRadius: isAnchorMode ? 0 : (isFreeHunt ? Math.max(16, dest.patrolRadius || 16) : dest.patrolRadius),
+      inPlaceAuto: isAnchorMode ? true : undefined,
+      freeHunt: isFreeHunt ? true : undefined,
+      arriveRadius: dest.arriveRadius, tightPack: !!dest.tightPack,
       autoRevive: false,
       reviveDelaySec: monitorAutoReviveState.delaySec, reviveMaxRetries: monitorAutoReviveState.maxRetries,
+      routePolicy,
+      ...(primaryRouteOnly ? { primaryRouteOnly: true } : {}),
       ...(avoidLasMaps ? { avoidLasMaps } : {}),
-      ...(onBackupRoute ? { onBackupRoute: true } : {}),
+      ...(avoidMaps ? { avoidMaps } : {}),
+      ...(avoidDeathZones ? { avoidDeathZones } : {}),
+      ...(avoidWarpIds ? { avoidWarpIds } : {}),
+      ...(onBackupRoute ? { onBackupRoute: true, altRoute: true } : {}),
       ...(nativeAutoPatch ? { nativeAutoPatch } : {})
     };
   };
@@ -2653,6 +3419,7 @@ function startServer(opts = {}) {
       if (c.dead || (c.maxHp > 0 && c.hp != null && c.hp <= 0) || spotRuntime.busy(c) || spotRuntime.held(c) ||
           (prof.scheduleEnabled && !isWithinActiveHours(prof.activeHours, now)) ||
           (c.zoneKind === 'safe' && c.hpPct != null && c.hpPct < prof.minHpToReturnPct) ||
+          (c.zoneKind === 'safe' && prof.minMpToReturnPct > 0 && c.mpPct != null && c.mpPct < prof.minMpToReturnPct) ||
           monitorSustainedMode.mode !== 'off') {
         deferred++;
         spotEvent('info', 'deferred', '等待排程、回復或其他任務完成', c, trk, prof.primary);
@@ -2661,14 +3428,15 @@ function startServer(opts = {}) {
       if (slotOverride === 'backup' && prof.backup && prof.backup.enabled) trk.activeSlot = 'backup';
       else if (slotOverride === 'primary') trk.activeSlot = 'primary';
       const dest = getActiveCharSpotDest(prof, trk) || prof.primary;
+      const driftMode = prof.driftMode || cfg.defaultDriftMode || 'leash';
       const driftRad = prof.driftRadius != null ? prof.driftRadius : cfg.defaultDriftRadius;
-      if (onlyIfNotAtSpot && spotRuntime.position(c, dest, trk, driftRad).reached &&
+      if (onlyIfNotAtSpot && spotRuntime.position(c, dest, trk, driftRad, driftMode, now).reached &&
           (dest.autoMode === 'none' || spotRuntime.autoOn(c, dest.autoMode))) {
         skippedAtSpot++;
         continue;
       }
       trk.batchPending = ++trk.generation;
-      readyItems.push({ c, ck, prof, trk, dest, generation: trk.generation });
+      readyItems.push({ c, ck, prof, trk, dest, driftMode, generation: trk.generation });
     }
 
     if (!readyItems.length) {
@@ -2739,7 +3507,11 @@ function startServer(opts = {}) {
       const slots = tabIds.map(tid => assignedDelays.get(tid) || 0);
       const sentAt = Date.now();
       const r = await dispatchMonitorControl({
-        action: 'group-hunt', targets: tabIds, payload: spotPayload(d), skipPk,
+        action: 'group-hunt', targets: tabIds, payload: spotPayload(d, 0, {
+          driftMode: first.driftMode,
+          routePolicy: first.prof?.routePolicy || 'retry-2-switch',
+          primaryRouteOnly: first.prof?.routePolicy === 'retry-3-pause'
+        }), skipPk,
         staggerMs: 0, humanStagger: useStagger, _staggerSlots: slots
       });
       const dispMap = new Map((r?.dispatched || []).map(x => [x.tabId, x]));
@@ -2755,6 +3527,8 @@ function startServer(opts = {}) {
         if (dm < minD) minD = dm;
         if (dm > maxD) maxD = dm;
         it.trk.consecutiveFails = 0;
+        it.trk.deathRestMode = '';
+        it.trk.lastDeathCmdId = '';
         spotRuntime.beginTrip(it.trk, hit, sentAt);
         spotEvent('info', 'depart', '出發前往「' + it.dest.spotName + '」', it.c, it.trk, it.dest, { delayMs: dm, via: hit.via });
         it.trk.restedAt = 0;
@@ -2769,6 +3543,19 @@ function startServer(opts = {}) {
           autoMode: it.dest.autoMode,
           delayMs: dm
         });
+      }
+    }
+    if (dispatchedCount > 0 && monitorMoveAll.active && monitorMoveAll.members?.size) {
+      const movedKeys = new Set(details.map(d => d.charKey).filter(Boolean));
+      const movedTabs = new Set(readyItems.filter(it => movedKeys.has(it.ck)).map(it => it.c.tabId).filter(Boolean));
+      for (const [mk, rec] of [...monitorMoveAll.members.entries()]) {
+        if (movedKeys.has(mk) || (rec?.charKey && movedKeys.has(rec.charKey)) || (rec?.tabId && movedTabs.has(rec.tabId))) {
+          monitorMoveAll.members.delete(mk);
+        }
+      }
+      if (!monitorMoveAll.members.size) {
+        monitorMoveAll.active = false;
+        monitorMoveAll.updatedAt = Date.now();
       }
     }
     scheduleMonitorBroadcast(true);
@@ -3773,7 +4560,7 @@ function startServer(opts = {}) {
       });
     }
     // 10. Hungry active pets (<65% food)
-    const petRows = Array.isArray(curSnap?.petCatalog?.rows) ? curSnap.petCatalog.rows : [];
+    const petRows = Array.isArray(curSnap?.petCatalog?.pets) ? curSnap.petCatalog.pets : [];
     const hungryTabMap = new Map();
     for (const pr of petRows) {
       if (pr && pr.state === 1 && pr.food != null && Number(pr.food) < 65 && pr.tabId) {
@@ -4593,7 +5380,10 @@ function startServer(opts = {}) {
       const actor = monitorTabs.get(msg.tabId) || buildMonitorSnapshot._lastMergedChars?.chars?.find(c => c.tabId === msg.tabId) || { charName: msg.charName };
       const trk = monitorCharSpotTrack.get(actor.charKey);
       const routeAck = msg.action === 'group-hunt' && !!msg.cmdId && trk?.cmdId === msg.cmdId;
-      if (routeAck && !msg.ok) trk.rejected = msg.detail || '客戶端拒絕移動指令';
+      if (routeAck) {
+        if (!msg.ok) trk.rejected = msg.detail || '客戶端拒絕移動指令';
+        else { trk.ackAt = Date.now(); trk.rejected = ''; }
+      }
       const level = msg.ok && !msg.partial ? 'debug' : msg.partial || msg.aborted ? 'warn' : 'error';
       eventLog.add(level, 'control', 'ack', msg.action + (msg.ok ? ' 已回覆' : ' 執行失敗'), actor, {
         cmdId: msg.cmdId, action: msg.action, reason: routeAck || !msg.ok ? msg.detail : undefined
@@ -8612,7 +9402,7 @@ function startServer(opts = {}) {
       squadTraces: mergedTraces,
       huntBookmarks,
       huntTeleports: mergedTeleports,
-      customLocations: monitorCustomLocations,
+      customLocations: buildEnrichedCustomLocations(),
       recentLocations: monitorRecentLocations,
       groupAutoPresets,
       groupAutoActive,
@@ -9594,8 +10384,17 @@ function startServer(opts = {}) {
             : 1600;
           if (!dw) {
             const inMa = !!(monitorMoveAll.active && monitorMoveAll.members.has(ck));
-            dw = { deadSince: now, lastReviveAt: 0, tries: 0, wasInMoveAll: inMa, revivedAt: 0, resumedAt: 0, deathTimes: [now], onBackupRoute: false, avoidLasMaps: [], blocked: false, reviveWaitMs: makeRevWait(), resumeWaitMs: makeResWait() };
+            const firstResWait = inMa ? (spotRuntime.ENROUTE_DEATH_REST_SEC * 1000) : makeResWait();
+            dw = {
+              deadSince: now, lastReviveAt: 0, tries: 0, wasInMoveAll: inMa, revivedAt: 0, resumedAt: 0,
+              deathTimes: [now], onBackupRoute: false, avoidLasMaps: [], avoidMaps: [], avoidDeathZones: [], avoidWarpIds: [],
+              blocked: false, reviveWaitMs: makeRevWait(), resumeWaitMs: firstResWait
+            };
             monitorDeadWatch.set(ck, dw);
+            if (inMa) {
+              const mRec = monitorMoveAll.members?.get(ck);
+              if (mRec) { mRec.ackDetail = `🛌 路上陣亡（第 1/2 次），復活回城休息 ${spotRuntime.ENROUTE_DEATH_REST_SEC}s 後重試`; monitorMoveAll.updatedAt = now; scheduleMonitorBroadcast(true); }
+            }
           } else if (dw.revivedAt > 0) {
             const recentDeaths = (Array.isArray(dw.deathTimes) ? dw.deathTimes : []).filter(ts => (now - ts) < 600000);
             recentDeaths.push(now);
@@ -9604,7 +10403,11 @@ function startServer(opts = {}) {
             dw.reviveWaitMs = makeRevWait(); dw.resumeWaitMs = makeResWait();
             const maActive = !!(monitorMoveAll.active && monitorMoveAll.members.has(ck));
             const maTargetMap = monitorMoveAll?.mapId != null ? Math.round(Number(monitorMoveAll.mapId)) : null;
+            const maTargetX = monitorMoveAll?.x != null && Number(monitorMoveAll.x) > 0 ? Math.round(Number(monitorMoveAll.x)) : null;
+            const maTargetY = monitorMoveAll?.y != null && Number(monitorMoveAll.y) > 0 ? Math.round(Number(monitorMoveAll.y)) : null;
             const curDeadMap = c.mapId != null ? Math.round(Number(c.mapId)) : null;
+            const curDeadX = c.x != null && Number(c.x) > 0 ? Math.round(Number(c.x)) : null;
+            const curDeadY = c.y != null && Number(c.y) > 0 ? Math.round(Number(c.y)) : null;
             let stopNow = false;
             let stopMsg = '';
             if (dw.onBackupRoute) {
@@ -9613,17 +10416,32 @@ function startServer(opts = {}) {
             } else if (recentDeaths.length >= 2) {
               const canLasBackup = maTargetMap != null && curDeadMap != null && curDeadMap !== maTargetMap &&
                 spotRuntime.LAS_BACKUP_ROUTE_MAPS.has(maTargetMap) && spotRuntime.LAS_BACKUP_ROUTE_MAPS.has(curDeadMap);
-              if (canLasBackup) {
+              const canOumBackup = maTargetMap === 310 && curDeadMap != null && curDeadMap !== 310 && spotRuntime.OUM_BACKUP_ROUTE_MAPS.has(curDeadMap);
+              const canCav400Backup = maTargetMap === 400 && curDeadMap === 450;
+              const canToiBackup = maTargetMap != null && curDeadMap != null && curDeadMap !== maTargetMap &&
+                spotRuntime.isToiMap(maTargetMap) && spotRuntime.isToiMap(curDeadMap);
+              const canAntBackup = maTargetMap != null && spotRuntime.ANT_CAVE_MAPS.has(maTargetMap) && curDeadMap === 4;
+              const canSameMapDetour = maActive && curDeadMap != null && curDeadX != null && curDeadY != null &&
+                (curDeadMap !== maTargetMap || (maTargetX != null && maTargetY != null && Math.max(Math.abs(curDeadX - maTargetX), Math.abs(curDeadY - maTargetY)) > 4));
+              if (canLasBackup || canOumBackup || canCav400Backup || canToiBackup || canAntBackup || canSameMapDetour) {
                 dw.onBackupRoute = true;
-                dw.avoidLasMaps = [...new Set([...(dw.avoidLasMaps || []), curDeadMap])];
+                if (canLasBackup) dw.avoidLasMaps = [...new Set([...(dw.avoidLasMaps || []), curDeadMap])];
+                if (canLasBackup || canOumBackup || canCav400Backup || canToiBackup) dw.avoidMaps = [...new Set([...(dw.avoidMaps || []), curDeadMap])];
+                if ((canAntBackup || canSameMapDetour) && curDeadX != null && curDeadY != null) {
+                  dw.avoidDeathZones = [...(dw.avoidDeathZones || []), { mapId: curDeadMap, x: curDeadX, y: curDeadY, radius: 14 }].slice(-4);
+                }
+                if (c.groupHuntWarpId > 0) dw.avoidWarpIds = [...new Set([...(dw.avoidWarpIds || []), c.groupHuntWarpId])];
                 dw.deathTimes = [];
+                dw.resumeWaitMs = 12000;
                 const mRec = monitorMoveAll.members?.get(ck);
-                if (mRec) { mRec.ackDetail = `🔄 主路線陣亡 2 次（圖${curDeadMap}），改走備用路線`; monitorMoveAll.updatedAt = now; scheduleMonitorBroadcast(true); }
-                eventLog.add('warn', 'control', 'backup-route', `主路線陣亡 2 次（圖${curDeadMap}），改走備用路線（備用再死 1 次即停止）`, c);
+                if (mRec) { mRec.ackDetail = `🔄 主路線陣亡 2 次（圖${curDeadMap}），改走替代路徑`; monitorMoveAll.updatedAt = now; scheduleMonitorBroadcast(true); }
+                eventLog.add('warn', 'control', 'backup-route', `主路線陣亡 2 次（圖${curDeadMap}），改走替代路徑（替代路線再死 1 次即停止）`, c);
               } else {
                 stopNow = true;
                 stopMsg = '🛑 主路線連續陣亡 2 次且無備用路線，已自動熔斷停止送死';
               }
+            } else if (maActive) {
+              dw.resumeWaitMs = spotRuntime.ENROUTE_DEATH_REST_SEC * 1000;
             }
             dw.blocked = stopNow;
             dw.wasInMoveAll = !stopNow && maActive;
@@ -9677,7 +10495,10 @@ function startServer(opts = {}) {
                   patrolRadius: ma.patrolRadius || 0, arriveRadius: ma.arriveRadius || 2,
                   autoRevive: true, reviveDelaySec: monitorAutoReviveState.delaySec, reviveMaxRetries: monitorAutoReviveState.maxRetries,
                   ...(Array.isArray(dw.avoidLasMaps) && dw.avoidLasMaps.length ? { avoidLasMaps: dw.avoidLasMaps } : {}),
-                  ...(dw.onBackupRoute ? { onBackupRoute: true } : {}),
+                  ...(Array.isArray(dw.avoidMaps) && dw.avoidMaps.length ? { avoidMaps: dw.avoidMaps } : {}),
+                  ...(Array.isArray(dw.avoidDeathZones) && dw.avoidDeathZones.length ? { avoidDeathZones: dw.avoidDeathZones } : {}),
+                  ...(Array.isArray(dw.avoidWarpIds) && dw.avoidWarpIds.length ? { avoidWarpIds: dw.avoidWarpIds } : {}),
+                  ...(dw.onBackupRoute ? { onBackupRoute: true, altRoute: true } : {}),
                   ...(ma.targetCharId ? { followLeaderId: ma.targetCharId } : {}),
                   ...(ma.targetCharName ? { followLeaderName: ma.targetCharName } : {}),
                   ...(ma.nativeAutoPatch ? { nativeAutoPatch: ma.nativeAutoPatch } : {})
@@ -10067,6 +10888,7 @@ function startServer(opts = {}) {
 
   let charSpotGuardRunning = false;
   const charSpotLastDeployByIp = new Map();
+  const charSpotAutoPartyLastAt = new Map();
   const runCharSpotCoordinator = async (now = Date.now()) => {
     if (charSpotGuardRunning || monitorSustainedMode.mode !== 'off' || !monitorCharSpotsState.config.guardEnabled) return;
     charSpotGuardRunning = true;
@@ -10100,16 +10922,28 @@ function startServer(opts = {}) {
         const trk = getCharSpotTrack(ck);
         if (trk.batchPending === trk.generation) return;
         const dest = getActiveCharSpotDest(prof, trk) || prof.primary;
+        const driftMode = prof.driftMode || cfg.defaultDriftMode || 'leash';
         const driftRad = prof.driftRadius != null ? prof.driftRadius : cfg.defaultDriftRadius;
+        const freeHuntReturnMin = Math.max(1, Math.min(720, Number(prof.freeHuntReturnMin ?? 10) || 10));
+        if (driftMode !== 'guard-free' && trk.freeHuntUntil > 0) {
+          trk.freeHuntUntil = 0; trk.freeHuntStartedAt = 0; trk.freeHuntReason = ''; trk.freeHuntAutoSentAt = 0;
+        }
+        const prevPos = trk.prevPos;
         const maxRet = prof.maxReturns != null ? prof.maxReturns : cfg.defaultMaxReturns;
         const retrySec = prof.retryDelaySec != null ? prof.retryDelaySec : cfg.defaultRetryDelaySec;
         const ensureAuto = prof.autoEnsureAutoOn != null ? prof.autoEnsureAutoOn : cfg.autoEnsureAutoOn;
         const curMap = c.mapId != null ? Math.round(Number(c.mapId)) : null;
+        if (curMap != null && c.x > 0 && c.y > 0) trk.prevPos = { mapId: curMap, x: c.x, y: c.y, at: now };
         const isSafe = c.zoneKind === 'safe';
         const isDead = !!(c.dead || (c.hp != null && c.maxHp > 0 && c.hp <= 0));
         const isMovingGh = !!spotRuntime.active(c.groupHuntStage);
-        const pos = spotRuntime.position(c, dest, trk, driftRad);
+        const pos = spotRuntime.position(c, dest, trk, driftRad, driftMode, now);
         const { sameMap, distance: dist } = pos;
+        const freeHuntActive = driftMode === 'guard-free' && trk.freeHuntUntil > now;
+        const freeHuntExpired = driftMode === 'guard-free' && trk.freeHuntUntil > 0 && now >= trk.freeHuntUntil;
+        const jumpDist = (prevPos && curMap != null && prevPos.mapId === curMap && c.x > 0 && c.y > 0 && prevPos.x > 0 && prevPos.y > 0)
+          ? Math.max(Math.abs(c.x - prevPos.x), Math.abs(c.y - prevPos.y))
+          : 0;
         const generation = trk.generation;
         const current = () => trk.generation === generation && prof.enabled &&
           resolveCharSpotProfile(ck) === prof && guardApplies(ck);
@@ -10117,6 +10951,22 @@ function startServer(opts = {}) {
         const recover = async failure => {
           if (!current()) return;
           const elapsedMs = Math.max(0, now - (trk.dueAt || now));
+          // Smart portal-jam avoidance: if the same intermediate map jams twice, route around it on next retry.
+          if (failure?.portalFail && curMap != null && dest.mapId != null && curMap !== dest.mapId) {
+            trk.portalFailMap = trk.portalFailMap === curMap ? curMap : curMap;
+            trk.portalFailStreak = trk._lastPortalFailMap === curMap ? ((trk.portalFailStreak || 0) + 1) : 1;
+            trk._lastPortalFailMap = curMap;
+            if (trk.portalFailStreak >= 2) {
+              if (spotRuntime.LAS_BACKUP_ROUTE_MAPS.has(curMap)) {
+                trk.avoidLasMaps = [...new Set([...(Array.isArray(trk.avoidLasMaps) ? trk.avoidLasMaps : []), curMap])];
+              }
+              if (spotRuntime.LAS_BACKUP_ROUTE_MAPS.has(curMap) || spotRuntime.OUM_BACKUP_ROUTE_MAPS.has(curMap) || spotRuntime.isToiMap(curMap)) {
+                trk.avoidMaps = [...new Set([...(Array.isArray(trk.avoidMaps) ? trk.avoidMaps : []), curMap])];
+              }
+            }
+          } else if (failure?.code !== 'portal-enter-fail') {
+            trk.portalFailStreak = 0;
+          }
           const outcome = spotRuntime.recovery(trk, prof, failure, maxFails, now);
           log(outcome === 'blocked' ? 'error' : 'warn', failure.code, trk.diagnosis, {
             limit: maxFails, delayMs: Math.max(0, trk.returnAt - now), elapsedMs,
@@ -10124,6 +10974,8 @@ function startServer(opts = {}) {
           });
           if (outcome === 'fallback') log('warn', 'fallback', '主點無法抵達，改往「' + prof.backup.spotName + '」');
           dirty = true;
+          // If already at the spot and only waiting for AUTO confirmation, never kill an in-flight AUTO activation.
+          if (failure?.code === 'auto-failed' && pos.reached && !isMovingGh) return;
           await stopSpotTasks([c]);
         };
 
@@ -10146,6 +10998,183 @@ function startServer(opts = {}) {
         trk.lastInWorldAt = now;
         trk.lastTabId = c.tabId;
         if (sessAt > 0) trk.lastSessionStartedAt = sessAt;
+
+        // Track player attacks received while on Spot 1 (primary) so returning to town auto-switches to Backup Spot.
+        const PVP_TOWN_WINDOW_MS = 120000;
+        const pe = c.pvpHitEvent;
+        if (pe && pe.id > (trk.lastPvpHitId || 0) && (now - (pe.at || 0)) <= 90000) {
+          trk.lastPvpHitId = pe.id;
+          if (!Array.isArray(trk.pvpHitTimes)) trk.pvpHitTimes = [];
+          trk.pvpHitTimes = trk.pvpHitTimes.filter(ts => (now - ts) <= 3600000);
+          trk.pvpHitTimes.push(now);
+          const atkNm = pe.attackerName || (pe.attackerId ? ('玩家#' + pe.attackerId) : '玩家');
+          const hitAtPrimaryMap = pe.mapId != null && (prof.primary?.mapId == null || Number(pe.mapId) === Number(prof.primary.mapId));
+          const hitOnPrimary = trk.activeSlot !== 'backup' && (hitAtPrimaryMap || (!isSafe && trk.everAtSpot));
+          const hitAtBackupMap = pe.mapId != null && prof.backup?.mapId != null && Number(pe.mapId) === Number(prof.backup.mapId);
+          const hitOnBackup = trk.activeSlot === 'backup' && (hitAtBackupMap || (!isSafe && trk.everAtSpot));
+          if (hitOnPrimary) {
+            trk.lastPvpHitAt = now;
+            trk.lastPvpHitMapId = pe.mapId ?? curMap;
+            trk.lastPvpAttacker = atkNm;
+            trk.pvpHitPendingSwitch = true;
+            log('warn', 'pvp-hit', `練功點1遭玩家「${atkNm}」攻擊${pe.dmg != null ? `（傷 ${pe.dmg}）` : ''}，若回村將自動切換備用點`, {
+              attacker: atkNm, mapId: trk.lastPvpHitMapId
+            });
+            // R13: Coordinated Danger Zone Evacuation (>=2 distinct fleet chars attacked on same spot within 10m)
+            const pSpotKey = `${prof.primary?.spotName || ('圖' + (prof.primary?.mapId ?? '?'))}|${prof.primary?.mapId ?? ''}`;
+            let hitMap = spotPvpFleetHits.get(pSpotKey);
+            if (!hitMap) { hitMap = new Map(); spotPvpFleetHits.set(pSpotKey, hitMap); }
+            hitMap.set(ck, now);
+            for (const [kH, tsH] of hitMap.entries()) { if ((now - tsH) > 600000) hitMap.delete(kH); }
+            if (hitMap.size >= 2 && !spotDangerZones.has(pSpotKey)) {
+              const evacUntil = now + 20 * 60000;
+              spotDangerZones.set(pSpotKey, {
+                key: pSpotKey,
+                spotName: prof.primary?.spotName || ('圖' + (prof.primary?.mapId ?? '?')),
+                mapId: prof.primary?.mapId ?? null,
+                until: evacUntil,
+                reason: `10 分鐘內 ${hitMap.size} 名隊友於此點遭玩家攻擊（含 ${atkNm}），啟動全隊避險撤離 20 分鐘`,
+                markedAt: now,
+                manual: false
+              });
+              pushSpotTimeline('error', 'danger-evac', `🚨「${prof.primary?.spotName || pSpotKey}」觸發全隊避險撤離（${hitMap.size} 人遭襲，冷卻 20 分鐘）`, c, prof.primary?.spotName || '', prof.primary?.mapId ?? null);
+            }
+            dirty = true;
+          } else if (hitOnBackup) {
+            trk.lastBackupPvpHitAt = now;
+            trk.lastPvpAttacker = atkNm;
+            trk.backupPvpPendingAction = true;
+            log('warn', 'backup-pvp-hit', `備用練功點遭玩家「${atkNm}」攻擊${pe.dmg != null ? `（傷 ${pe.dmg}）` : ''}`, {
+              attacker: atkNm, mapId: pe.mapId ?? curMap
+            });
+            dirty = true;
+          }
+        }
+        const kePeek = c.knockoutEvent;
+        if (kePeek && kePeek.id > (trk.lastKnockoutId || 0) && (now - (kePeek.at || 0)) <= 25000 &&
+            (/pvp|pk|player/i.test(kePeek.kind || '') || /玩家|PK|偷襲|仇人|紅人|被攻擊|遭.+攻擊/i.test(kePeek.reason || ''))) {
+          if (!Array.isArray(trk.pvpHitTimes)) trk.pvpHitTimes = [];
+          trk.pvpHitTimes = trk.pvpHitTimes.filter(ts => (now - ts) <= 3600000);
+          if (!trk.pvpHitTimes.length || (now - trk.pvpHitTimes[trk.pvpHitTimes.length - 1]) > 5000) {
+            trk.pvpHitTimes.push(now);
+          }
+          const mAtk = /遭\s*([^\s的]+)(?:的召喚|的寵物)?\s*攻擊/.exec(kePeek.reason || '');
+          const atkNmKe = (mAtk && mAtk[1]) ? mAtk[1] : (trk.lastPvpAttacker || '玩家');
+          if (trk.activeSlot !== 'backup') {
+            trk.lastPvpHitAt = now;
+            trk.lastPvpHitMapId = kePeek.fromMap ?? curMap;
+            trk.lastPvpAttacker = atkNmKe;
+            trk.pvpHitPendingSwitch = true;
+            const pSpotKey = `${prof.primary?.spotName || ('圖' + (prof.primary?.mapId ?? '?'))}|${prof.primary?.mapId ?? ''}`;
+            let hitMap = spotPvpFleetHits.get(pSpotKey);
+            if (!hitMap) { hitMap = new Map(); spotPvpFleetHits.set(pSpotKey, hitMap); }
+            hitMap.set(ck, now);
+            for (const [kH, tsH] of hitMap.entries()) { if ((now - tsH) > 600000) hitMap.delete(kH); }
+            if (hitMap.size >= 2 && !spotDangerZones.has(pSpotKey)) {
+              spotDangerZones.set(pSpotKey, {
+                key: pSpotKey,
+                spotName: prof.primary?.spotName || ('圖' + (prof.primary?.mapId ?? '?')),
+                mapId: prof.primary?.mapId ?? null,
+                until: now + 20 * 60000,
+                reason: `10 分鐘內 ${hitMap.size} 名隊友遭玩家攻擊急飛（含 ${atkNmKe}），啟動全隊避險撤離 20 分鐘`,
+                markedAt: now,
+                manual: false
+              });
+              pushSpotTimeline('error', 'danger-evac', `🚨「${prof.primary?.spotName || pSpotKey}」觸發全隊避險撤離（${hitMap.size} 人遭襲，冷卻 20 分鐘）`, c, prof.primary?.spotName || '', prof.primary?.mapId ?? null);
+            }
+          } else {
+            trk.lastBackupPvpHitAt = now;
+            trk.lastPvpAttacker = atkNmKe;
+            trk.backupPvpPendingAction = true;
+          }
+        }
+        if (trk.pvpHitPendingSwitch && (now - (trk.lastPvpHitAt || 0)) > PVP_TOWN_WINDOW_MS) {
+          trk.pvpHitPendingSwitch = false;
+        }
+        if (trk.backupPvpPendingAction && (now - (trk.lastBackupPvpHitAt || 0)) > PVP_TOWN_WINDOW_MS) {
+          trk.backupPvpPendingAction = false;
+        }
+        const hasBackupSpot = !!(prof.backup && prof.backup.enabled && (prof.backup.mapId != null || prof.backup.teleportId > 0));
+        const canPvpBackupSwitch = () => prof.switchBackupOnPvpTown !== false && trk.activeSlot !== 'backup' && hasBackupSpot &&
+          trk.pvpHitPendingSwitch && (now - (trk.lastPvpHitAt || 0)) <= PVP_TOWN_WINDOW_MS;
+        const canBackupPvpProtect = () => trk.activeSlot === 'backup' && trk.backupPvpPendingAction &&
+          (now - (trk.lastBackupPvpHitAt || 0)) <= PVP_TOWN_WINDOW_MS && (prof.backupPvpAction || 'rest') !== 'keep';
+        const triggerBackupPvpAction = async (reasonTag = '回村') => {
+          const act = prof.backupPvpAction || 'rest';
+          const atkLbl = trk.lastPvpAttacker || '玩家';
+          trk.backupPvpPendingAction = false;
+          if (act === 'next-favorite' && Array.isArray(prof.favorites) && prof.favorites.length > 0) {
+            const [nextFav, ...restFavs] = prof.favorites;
+            const prevBk = prof.backup ? { ...prof.backup } : null;
+            const { id: _fid, ...favDest } = nextFav;
+            prof.backup = { enabled: true, ...sanitizeCharSpotDest(favDest) };
+            prof.favorites = prevBk ? [...restFavs, { id: 'fav_' + now.toString(36), ...sanitizeCharSpotDest(prevBk) }].slice(0, 6) : restFavs;
+            prof.updatedAt = now;
+            saveMonitorCharSpots();
+            trk.activeSlot = 'backup';
+            trk.switchedToBackupAt = now;
+            trk.landingMap = null;
+            trk.everAtSpot = false;
+            trk.returnTimes = [];
+            trk.consecutiveFails = 0;
+            trk.lastDriftAt = now;
+            trk.lastDriftReason = `備用點遭「${atkLbl}」攻擊並${reasonTag}，自動接力常用點「${prof.backup.spotName}」`;
+            trk.diagnosis = trk.lastDriftReason;
+            trk.stage = 'boot-wait';
+            trk.returnAt = now + Math.max(1800, townReturnSec * 1000);
+            log('warn', 'backup-pvp-cascade', trk.lastDriftReason, { attacker: atkLbl, nextSpot: prof.backup.spotName });
+            dirty = true;
+            return;
+          }
+          if (act === 'swap-primary') {
+            trk.activeSlot = 'primary';
+            trk.switchedToBackupAt = 0;
+            trk.landingMap = null;
+            trk.everAtSpot = false;
+            trk.returnTimes = [];
+            trk.consecutiveFails = 0;
+            trk.lastDriftAt = now;
+            trk.lastDriftReason = `備用點遭「${atkLbl}」攻擊並${reasonTag}，切回練功點1「${prof.primary.spotName}」`;
+            trk.diagnosis = trk.lastDriftReason;
+            trk.stage = 'boot-wait';
+            trk.returnAt = now + Math.max(1800, townReturnSec * 1000);
+            log('warn', 'backup-pvp-swap', trk.lastDriftReason, { attacker: atkLbl });
+            dirty = true;
+            return;
+          }
+          // Default 'rest': stop safely in town to avoid feeding kills
+          trk.stage = 'resting';
+          trk.restedAt = now;
+          trk.restReason = `備用點也遭玩家「${atkLbl}」攻擊並${reasonTag}，已安全休息防止送頭`;
+          trk.diagnosis = trk.restReason;
+          trk.lastDriftAt = now;
+          trk.lastDriftReason = trk.restReason;
+          log('warn', 'backup-pvp-rest', trk.restReason, { attacker: atkLbl });
+          dirty = true;
+          await stopSpotTasks([c]);
+        };
+        const triggerPvpBackupSwitch = (reasonTag = '回村') => {
+          const atkLbl = trk.lastPvpAttacker || '玩家';
+          trk.pvpHitPendingSwitch = false;
+          trk.activeSlot = 'backup';
+          trk.switchedToBackupAt = now;
+          trk.landingMap = null;
+          trk.everAtSpot = false;
+          trk.returnTimes = [];
+          trk.consecutiveFails = 0;
+          trk.watch = null;
+          trk.idleProbe = null;
+          trk.failoverCount = (trk.failoverCount || 0) + 1;
+          trk.lastDriftAt = now;
+          trk.lastDriftReason = `練功點1遭「${atkLbl}」攻擊並${reasonTag}，切換備用點「${prof.backup.spotName}」`;
+          trk.diagnosis = trk.lastDriftReason;
+          trk.stage = 'boot-wait';
+          const persona = humanLoopOn ? getMonitorTabPersona(c.tabId, now, c.charKey) : 1;
+          const waitMs = humanLoopOn ? Math.round(townReturnSec * 1000 * (0.85 + Math.random() * 0.35) * persona) : (townReturnSec * 1000);
+          trk.returnAt = now + Math.max(1800, waitMs);
+          log('warn', 'pvp-fallback', trk.lastDriftReason, { attacker: atkLbl, backupSpot: prof.backup.spotName });
+          dirty = true;
+        };
 
         const otherMove = moveAllActive && monitorMoveAll.members && (monitorMoveAll.members.has(ck) ||
           [...monitorMoveAll.members.values()].some(m => m && (m.tabId === c.tabId || m.charKey === ck)));
@@ -10211,36 +11240,81 @@ function startServer(opts = {}) {
           return;
         }
 
+        const routePolicy = spotRuntime.normalizeRoutePolicy(prof.routePolicy);
+        const handleSpotDeath = async (deathOpts, alreadyAlive = false) => {
+          const tripKey = trk.cmdId || ('spot_' + now);
+          if (trk.cmdId && trk.lastDeathCmdId === trk.cmdId) return false;
+          trk.lastDeathCmdId = tripKey;
+          const outcome = spotRuntime.recordDeath(trk, prof, now, { ...deathOpts, routePolicy, windowMs: 600000 });
+          dirty = true;
+          if (outcome.action === 'blocked') {
+            log('error', 'death-loop-stop', outcome.reason, { deaths: outcome.count, policy: outcome.policy, kind: outcome.kind, onBackup: !!outcome.onBackup });
+            await stopSpotTasks([c]);
+            if (!alreadyAlive && cfg.autoRevive && !monitorAutoReviveState.enabled && (now - trk.lastReviveAt) >= 12000) {
+              trk.lastReviveAt = now;
+              await dispatchMonitorControl({ action: 'revive-char', targets: [c.tabId], payload: { spotRun: false, resumeMoveAll: false }, skipPk: false, humanStagger: false });
+            }
+            return true;
+          }
+          if (outcome.action === 'backup-route') {
+            log('warn', 'backup-route', outcome.reason, {
+              deaths: outcome.count, policy: outcome.policy, kind: outcome.kind, routeKind: outcome.routeKind,
+              avoidLasMaps: outcome.avoidLasMaps, avoidMaps: outcome.avoidMaps,
+              avoidDeathZones: outcome.avoidDeathZones, avoidWarpIds: outcome.avoidWarpIds
+            });
+            trk.deathBackoffSec = outcome.backoffSec || 12;
+          } else if (outcome.action === 'fallback') {
+            log('warn', 'fallback', outcome.reason + ' → 「' + prof.backup.spotName + '」', { deaths: outcome.count, policy: outcome.policy, kind: outcome.kind });
+            trk.deathBackoffSec = outcome.backoffSec || 12;
+          } else {
+            trk.deathBackoffSec = outcome.backoffSec || (outcome.enRoute ? spotRuntime.ENROUTE_DEATH_REST_SEC : 10);
+            if (outcome.enRoute) {
+              log('warn', 'enroute-death-rest', outcome.reason, { deaths: outcome.count, policy: outcome.policy, kind: outcome.kind, restSec: trk.deathBackoffSec });
+            }
+          }
+          if (alreadyAlive) {
+            if (routePolicy !== 'retry-3-pause' && isSafe && canPvpBackupSwitch()) {
+              triggerPvpBackupSwitch('路上回村');
+              trk.townRecoverSince = now;
+              return true;
+            }
+            if (routePolicy !== 'retry-3-pause' && isSafe && canBackupPvpProtect()) {
+              await triggerBackupPvpAction('路上回村');
+              return true;
+            }
+            trk.stage = trk.everAtSpot ? 'waiting-return' : 'boot-wait';
+            const waitSec = Math.max(townReturnSec, Number(trk.deathBackoffSec) || 10);
+            trk.returnAt = now + waitSec * 1000;
+            trk.townRecoverSince = now;
+            const evTag = outcome.kind === 'town-recall' ? '路上回村' : '路上陣亡';
+            const waitMsg = trk.deathRestMode === 'enroute-rest'
+              ? `${evTag}休息 ${waitSec} 秒後原路重試（${outcome.count}/${outcome.limit || 2}）`
+              : (trk.onBackupRoute ? `${evTag}冷卻 ${waitSec} 秒後改走替代路徑` : `已恢復，等待回血與冷卻 ${waitSec} 秒後返場`);
+            log('info', 'revived', waitMsg, { waitSec, mode: trk.deathRestMode || 'normal', policy: outcome.policy, kind: outcome.kind });
+          } else {
+            trk.stage = 'reviving';
+          }
+          return true;
+        };
+
         if (isDead) {
           spotRuntime.suspend(trk, now);
           if (trk.stage !== 'reviving') {
-            const outcome = spotRuntime.recordDeath(trk, prof, now, { destMapId: dest.mapId, deathMapId: curMap, windowMs: 600000 });
-            dirty = true;
-            if (outcome.action === 'blocked') {
-              log('error', 'death-loop-stop', outcome.reason, { deaths: outcome.count, onBackup: !!outcome.onBackup });
-              await stopSpotTasks([c]);
-              if (cfg.autoRevive && !monitorAutoReviveState.enabled && (now - trk.lastReviveAt) >= 12000) {
-                trk.lastReviveAt = now;
-                await dispatchMonitorControl({ action: 'revive-char', targets: [c.tabId], payload: { spotRun: false, resumeMoveAll: false }, skipPk: false, humanStagger: false });
-              }
-              return;
-            }
-            if (outcome.action === 'backup-route') {
-              log('warn', 'backup-route', outcome.reason, { deaths: outcome.count, avoidLasMaps: outcome.avoidLasMaps });
-              trk.deathBackoffSec = outcome.backoffSec || 12;
-            } else if (outcome.action === 'fallback') {
-              log('warn', 'fallback', outcome.reason + ' → 「' + prof.backup.spotName + '」', { deaths: outcome.count });
-              trk.deathBackoffSec = outcome.backoffSec || 12;
-            } else {
-              trk.deathBackoffSec = outcome.backoffSec || 10;
-            }
-            trk.stage = 'reviving';
+            const deathMap = (pos.matches && c.groupHuntDeathMapId != null) ? c.groupHuntDeathMapId : curMap;
+            const deathX = (pos.matches && c.groupHuntDeathX != null && c.groupHuntDeathX > 0) ? c.groupHuntDeathX : c.x;
+            const deathY = (pos.matches && c.groupHuntDeathY != null && c.groupHuntDeathY > 0) ? c.groupHuntDeathY : c.y;
+            await handleSpotDeath({
+              enRoute: spotRuntime.travelling(trk.stage) || !pos.reached,
+              destMapId: dest.mapId, destX: dest.x, destY: dest.y, arriveRadius: dest.arriveRadius,
+              deathMapId: deathMap, deathX, deathY, lastWarpId: pos.matches ? (c.groupHuntWarpId || 0) : 0
+            }, false);
+            if (trk.stage === 'blocked') return;
           }
           if (cfg.autoRevive && (now - trk.lastReviveAt) >= 12000) {
             trk.lastReviveAt = now;
             trk.stage = 'reviving';
             dirty = true;
-            const roleTag = (trk.onBackupRoute || trk.activeSlot === 'backup') ? '備用路線待命' : `主路線第 ${(trk.deathTimes || []).length || 1}/2 次`;
+            const roleTag = (trk.onBackupRoute || trk.activeSlot === 'backup') ? '替代/備用路線待命' : `主路線第 ${(trk.deathTimes || []).length || 1}/2 次`;
             log('warn', 'reviving', `角色陣亡（${roleTag}），等待復活回血後返場`);
             // The global watchdog already issues revive when enabled.
             if (!monitorAutoReviveState.enabled) {
@@ -10250,11 +11324,23 @@ function startServer(opts = {}) {
           return;
         }
         if (trk.stage === 'reviving') {
+          if (isSafe && canPvpBackupSwitch()) {
+            triggerPvpBackupSwitch('陣亡復活回村');
+            trk.townRecoverSince = now;
+            return;
+          }
+          if (isSafe && canBackupPvpProtect()) {
+            await triggerBackupPvpAction('陣亡復活回村');
+            return;
+          }
           trk.stage = trk.everAtSpot ? 'waiting-return' : 'boot-wait';
           const waitSec = Math.max(townReturnSec, Number(trk.deathBackoffSec) || 10);
           trk.returnAt = now + waitSec * 1000;
           trk.townRecoverSince = now;
-          log('info', 'revived', `已復活，等待回血與冷卻 ${waitSec} 秒後返場`);
+          const revMsg = trk.deathRestMode === 'enroute-rest'
+            ? `已復活，路上陣亡休息 ${waitSec} 秒後再執行一次`
+            : (trk.onBackupRoute ? `已復活，等待回血與冷卻 ${waitSec} 秒後改走替代路徑` : `已復活，等待回血與冷卻 ${waitSec} 秒後返場`);
+          log('info', 'revived', revMsg, { waitSec, mode: trk.deathRestMode || 'normal' });
           dirty = true;
           return;
         }
@@ -10277,6 +11363,8 @@ function startServer(opts = {}) {
             trk.arrivedAt = now;
             trk.watch = null;
             trk.diagnosis = '';
+            trk.deathRestMode = '';
+            trk.lastDeathCmdId = '';
             if (dest.mapId == null) trk.landingMap = curMap;
             log('info', 'arrived', '已抵達「' + dest.spotName + '」', { elapsedMs: trk.dueAt ? Math.max(0, now - trk.dueAt) : 0 });
             dirty = true;
@@ -10291,22 +11379,223 @@ function startServer(opts = {}) {
             if (on) trk.autoConfirmed = true;
             trk.autoAttempts = 0;
             if (!trk.idleProbe && (want === 'none' || now - trk.arrivedAt >= 15000)) trk.consecutiveFails = 0;
-            if (!trk.idleProbe && now - trk.arrivedAt >= 30000) { trk.consecutiveDeaths = 0; trk.deathBackoffSec = 0; trk.onBackupRoute = false; trk.avoidLasMaps = []; }
+            if (!trk.idleProbe && now - trk.arrivedAt >= 30000) {
+              trk.consecutiveDeaths = 0; trk.deathBackoffSec = 0; trk.deathRestMode = '';
+              trk.onBackupRoute = false; trk.avoidLasMaps = []; trk.avoidMaps = [];
+              trk.avoidDeathZones = []; trk.avoidWarpIds = []; trk.lastDeathCmdId = '';
+              trk.portalFailStreak = 0; trk._lastPortalFailMap = null;
+            }
+            if (!trk.idleProbe && now - trk.arrivedAt >= 300000 && Array.isArray(trk.lossSpiralTimes) && trk.lossSpiralTimes.length) {
+              trk.lossSpiralTimes = [];
+            }
             if (on || want === 'none') trk.diagnosis = '';
-          } else if (now - trk.arrivedAt >= 2500 && now - trk.autoEnsureAt >= 6000) {
-            trk.idleProbe = null;
-            if (trk.autoAttempts >= 3) {
-              await recover({ code: 'auto-failed', reason: '多次啟動指定 AUTO 後未收到運作回報' });
+            // R13: If current primary spot is marked as an active Danger Evacuation Zone -> evacuate immediately to Backup Spot
+            const curSpotKey = `${dest.spotName}|${dest.mapId ?? ''}`;
+            if (trk.activeSlot !== 'backup' && spotDangerZones.has(curSpotKey) && !isSafe) {
+              const dz = spotDangerZones.get(curSpotKey);
+              if (hasBackupSpot) {
+                trk.activeSlot = 'backup';
+                trk.switchedToBackupAt = now;
+                trk.landingMap = null;
+                trk.everAtSpot = false;
+                trk.returnTimes = [];
+                trk.failoverCount = (trk.failoverCount || 0) + 1;
+                trk.lastDriftReason = `🚨 聯防撤離：${dz?.reason || '此點高危'} → 改往備用點「${prof.backup.spotName}」`;
+                trk.diagnosis = trk.lastDriftReason;
+                trk.stage = 'boot-wait';
+                trk.returnAt = now + 2000;
+                log('warn', 'danger-evac-switch', trk.lastDriftReason);
+                dirty = true;
+                return;
+              }
+            }
+            // R12: Hostile nearby preemptive evade (evadeHostilesCount)
+            const nearHostiles = Math.max(0, Number(c.spotTelemetry?.nearbyHostiles) || 0);
+            if (trk.activeSlot !== 'backup' && hasBackupSpot && prof.evadeHostilesCount > 0 && !isSafe && nearHostiles >= prof.evadeHostilesCount) {
+              trk.activeSlot = 'backup';
+              trk.switchedToBackupAt = now;
+              trk.landingMap = null;
+              trk.everAtSpot = false;
+              trk.returnTimes = [];
+              trk.failoverCount = (trk.failoverCount || 0) + 1;
+              trk.lastDriftReason = `⚠ 偵測周邊敵對玩家 ${nearHostiles} 人（門檻 ${prof.evadeHostilesCount}），預警撤離至備用點「${prof.backup.spotName}」`;
+              trk.diagnosis = trk.lastDriftReason;
+              trk.stage = 'boot-wait';
+              trk.returnAt = now + 2500;
+              log('warn', 'hostile-evade', trk.lastDriftReason, { nearbyHostiles: nearHostiles });
+              dirty = true;
+              await stopSpotTasks([c]);
+              if (current() && !isSafe && !isDead) {
+                await dispatchMonitorControl({ action: 'town-recall', targets: [c.tabId], payload: { spotRun: true }, skipPk: true, humanStagger: false });
+              }
               return;
             }
-            trk.autoAttempts++;
-            trk.autoEnsureAt = now;
-            trk.diagnosis = '等待 ' + want + ' AUTO 回報（' + trk.autoAttempts + '/3）';
-            const action = want === 'path' ? 'path-hunt-start' : want + '-auto';
-            const payload = { spotRun: true, on: true, ...(want === 'edison' ? { closeGameAuto: true, inPlace: true } : {}) };
-            log('info', 'auto-start', trk.diagnosis, { action });
-            await dispatchMonitorControl({ action, targets: [c.tabId], payload, skipPk: true, humanStagger: false });
-            dirty = true;
+            // R11: Crowd overcrowding auto-failover (maxCrowdPlayers + crowdFailoverMin)
+            const nearCrowd = Math.max(0, Number(c.spotTelemetry?.nearbyPlayers ?? c.nearbyPlayers) || 0);
+            if (trk.activeSlot !== 'backup' && hasBackupSpot && prof.maxCrowdPlayers > 0 && !isSafe && on && (now - trk.arrivedAt) >= 30000) {
+              if (nearCrowd >= prof.maxCrowdPlayers) {
+                if (!trk.crowdSince) trk.crowdSince = now;
+                const needMs = Math.max(1, Number(prof.crowdFailoverMin) || 5) * 60000;
+                if ((now - trk.crowdSince) >= needMs) {
+                  trk.crowdSince = 0;
+                  trk.activeSlot = 'backup';
+                  trk.switchedToBackupAt = now;
+                  trk.landingMap = null;
+                  trk.everAtSpot = false;
+                  trk.returnTimes = [];
+                  trk.failoverCount = (trk.failoverCount || 0) + 1;
+                  trk.lastDriftReason = `👥 練功點人潮過密（周邊 ${nearCrowd} ≥ ${prof.maxCrowdPlayers} 人達 ${prof.crowdFailoverMin || 5}分），切往備用點「${prof.backup.spotName}」`;
+                  trk.diagnosis = trk.lastDriftReason;
+                  trk.stage = 'boot-wait';
+                  trk.returnAt = now + 2000;
+                  log('warn', 'crowd-fallback', trk.lastDriftReason, { nearbyPlayers: nearCrowd, maxCrowdPlayers: prof.maxCrowdPlayers });
+                  dirty = true;
+                  return;
+                }
+              } else {
+                trk.crowdSince = 0;
+              }
+            } else {
+              trk.crowdSince = 0;
+            }
+            // R14: Timed multi-spot rotation (rotateIntervalMin)
+            if (prof.rotateIntervalMin > 0 && !isSafe && on && trk.arrivedAt > 0 && (now - trk.arrivedAt) >= prof.rotateIntervalMin * 60000) {
+              const hasFav = Array.isArray(prof.favorites) && prof.favorites.length > 0;
+              if (hasBackupSpot || hasFav) {
+                if (trk.activeSlot !== 'backup' && hasBackupSpot) {
+                  trk.activeSlot = 'backup';
+                  trk.switchedToBackupAt = now;
+                } else if (hasFav) {
+                  const [nextF, ...restF] = prof.favorites;
+                  const oldBk = prof.backup ? { ...prof.backup } : null;
+                  const { id: _fid, ...fDest } = nextF;
+                  prof.backup = { enabled: true, ...sanitizeCharSpotDest(fDest) };
+                  prof.favorites = oldBk ? [...restF, { id: 'fav_' + now.toString(36), ...sanitizeCharSpotDest(oldBk) }].slice(0, 6) : restF;
+                  saveMonitorCharSpots();
+                  trk.activeSlot = trk.activeSlot === 'backup' ? 'primary' : 'backup';
+                } else {
+                  trk.activeSlot = 'primary';
+                }
+                const nextDest = getActiveCharSpotDest(prof, trk) || prof.primary;
+                trk.landingMap = null;
+                trk.everAtSpot = false;
+                trk.returnTimes = [];
+                trk.lastRotatedAt = now;
+                trk.lastDriftReason = `🔄 定時輪換（滿 ${prof.rotateIntervalMin}分），切換至「${nextDest.spotName}」`;
+                trk.diagnosis = trk.lastDriftReason;
+                trk.stage = 'boot-wait';
+                trk.returnAt = now + 2000;
+                log('info', 'timed-rotation', trk.lastDriftReason, { nextSpot: nextDest.spotName });
+                dirty = true;
+                return;
+              }
+            }
+            // Low-yield / overcrowded spot auto-failover to Backup Spot
+            if (trk.activeSlot !== 'backup' && hasBackupSpot && prof.lowYieldFailoverMin > 0 && !isSafe && on && (now - trk.arrivedAt) >= 180000) {
+              const curK10 = Number(c.kills10m) || 0;
+              const minK = Math.max(0, Number(prof.minKillsPer10m) ?? 2);
+              if (curK10 < minK) {
+                if (!trk.lowYieldSince) trk.lowYieldSince = now;
+                if ((now - trk.lowYieldSince) >= prof.lowYieldFailoverMin * 60000) {
+                  trk.lowYieldSince = 0;
+                  trk.activeSlot = 'backup';
+                  trk.switchedToBackupAt = now;
+                  trk.landingMap = null;
+                  trk.everAtSpot = false;
+                  trk.returnTimes = [];
+                  trk.failoverCount = (trk.failoverCount || 0) + 1;
+                  trk.lastDriftReason = `主點低產（10分擊殺 ${curK10} < ${minK} 達 ${prof.lowYieldFailoverMin}分），切換備用點「${prof.backup.spotName}」`;
+                  trk.diagnosis = trk.lastDriftReason;
+                  trk.stage = 'boot-wait';
+                  trk.returnAt = now + 2000;
+                  log('warn', 'low-yield-fallback', trk.lastDriftReason, { kills10m: curK10, minKillsPer10m: minK });
+                  dirty = true;
+                  return;
+                }
+              } else {
+                trk.lowYieldSince = 0;
+              }
+            } else {
+              trk.lowYieldSince = 0;
+            }
+            // Auto-return to Spot 1 after peaceful cooldown on Backup Spot
+            if (trk.activeSlot === 'backup' && prof.autoReturnPrimaryMin > 0 && trk.switchedToBackupAt > 0 &&
+                (now - trk.switchedToBackupAt) >= prof.autoReturnPrimaryMin * 60000 &&
+                (now - (trk.lastBackupPvpHitAt || 0)) >= 60000 && !isSafe) {
+              trk.activeSlot = 'primary';
+              trk.switchedToBackupAt = 0;
+              trk.landingMap = null;
+              trk.everAtSpot = false;
+              trk.returnTimes = [];
+              trk.stage = 'boot-wait';
+              trk.returnAt = now + 2000;
+              trk.lastDriftReason = `備用點避險期滿（${prof.autoReturnPrimaryMin}分），自動切回練功點1「${prof.primary.spotName}」`;
+              trk.diagnosis = trk.lastDriftReason;
+              log('info', 'auto-return-primary', trk.lastDriftReason);
+              dirty = true;
+              return;
+            }
+            // Guard-Free mode: if 10-min Free Hunt expired while on same map, return to guarded spot!
+            if (freeHuntExpired && !isSafe) {
+              trk.freeHuntUntil = 0;
+              trk.freeHuntStartedAt = 0;
+              trk.freeHuntReason = '';
+              trk.freeHuntAutoSentAt = 0;
+              trk.stage = 'waiting-return';
+              trk.returnAt = now + 2000;
+              trk.lastDriftReason = `自由打期滿（${freeHuntReturnMin}分），自動返回守點「${dest.spotName}」`;
+              trk.diagnosis = trk.lastDriftReason;
+              log('info', 'guard-free-return', trk.lastDriftReason);
+              dirty = true;
+              return;
+            }
+            // Guard-Free mode: knocked away (random TP landing within driftRad on same map) -> switch to Free Hunt!
+            if (driftMode === 'guard-free' && !freeHuntActive && !isSafe) {
+              const keIn = c.knockoutEvent;
+              if (keIn && keIn.id > (trk.lastKnockoutId || 0) && (now - (keIn.at || 0)) <= 25000) {
+                trk.lastKnockoutId = keIn.id;
+                trk.pvpHitPendingSwitch = false;
+                trk.freeHuntStartedAt = now;
+                trk.freeHuntUntil = now + freeHuntReturnMin * 60000;
+                trk.freeHuntReason = `${keIn.reason || '被打飛'} → 先自由打 ${freeHuntReturnMin} 分鐘後回守點`;
+                trk.lastDriftAt = now;
+                trk.lastDriftReason = trk.freeHuntReason;
+                trk.diagnosis = trk.freeHuntReason;
+                log('warn', 'guard-free-hunt', trk.freeHuntReason, { freeHuntReturnMin });
+                if ((want === 'edison' || want === 'game') && (now - (trk.freeHuntAutoSentAt || 0)) >= 3000) {
+                  trk.freeHuntAutoSentAt = now;
+                  const fhAct = want + '-auto';
+                  const fhPl = { spotRun: true, on: true, freeHunt: true, ...(want === 'edison' ? { closeGameAuto: true } : {}) };
+                  await dispatchMonitorControl({ action: fhAct, targets: [c.tabId], payload: fhPl, skipPk: true, humanStagger: false });
+                }
+                dirty = true;
+                return;
+              }
+            }
+          } else {
+            const isRemoteAuto = !!(c.remoteNodeId || String(c.charKey || '').startsWith('remote:'));
+            const autoSettleGraceMs = isRemoteAuto ? 8000 : 2500;
+            const autoRetryGapMs = isRemoteAuto ? 12000 : 6000;
+            const autoMaxAttempts = isRemoteAuto ? 4 : 3;
+            if (now - trk.arrivedAt >= autoSettleGraceMs && now - trk.autoEnsureAt >= autoRetryGapMs) {
+              trk.idleProbe = null;
+              if (trk.autoAttempts >= autoMaxAttempts) {
+                await recover({ code: 'auto-failed', reason: '多次啟動指定 AUTO 後未收到運作回報' });
+                return;
+              }
+              trk.autoAttempts++;
+              trk.autoEnsureAt = now;
+              trk.diagnosis = '等待 ' + want + ' AUTO 回報（' + trk.autoAttempts + '/' + autoMaxAttempts + '）';
+              const action = want === 'path' ? 'path-hunt-start' : want + '-auto';
+              const payload = {
+                spotRun: true, on: true,
+                ...(freeHuntActive ? { freeHunt: true } : {}),
+                ...(want === 'edison' ? { closeGameAuto: true, ...(freeHuntActive ? {} : { inPlace: true }) } : {})
+              };
+              log('info', 'auto-start', trk.diagnosis, { action });
+              await dispatchMonitorControl({ action, targets: [c.tabId], payload, skipPk: true, humanStagger: false });
+              dirty = true;
+            }
           }
           return;
         }
@@ -10314,7 +11603,17 @@ function startServer(opts = {}) {
         if (transit) {
           const wasDetouring = trk.watch?.detouring;
           const failure = spotRuntime.inspectTrip(trk, c, pos, now);
-          if (failure) await recover(failure);
+          if (failure?.death || failure?.setback) {
+            const deathMap = c.groupHuntDeathMapId != null ? c.groupHuntDeathMapId : curMap;
+            const deathX = (c.groupHuntDeathX != null && c.groupHuntDeathX > 0) ? c.groupHuntDeathX : c.x;
+            const deathY = (c.groupHuntDeathY != null && c.groupHuntDeathY > 0) ? c.groupHuntDeathY : c.y;
+            await handleSpotDeath({
+              enRoute: true,
+              kind: failure.kind || 'death',
+              destMapId: dest.mapId, destX: dest.x, destY: dest.y, arriveRadius: dest.arriveRadius,
+              deathMapId: deathMap, deathX, deathY, lastWarpId: c.groupHuntWarpId || 0
+            }, true);
+          } else if (failure) await recover(failure);
           else if (!wasDetouring && trk.watch?.detouring) {
             log('debug', 'detour', '持續走向新位置，保留目前繞行路線');
             dirty = true;
@@ -10323,12 +11622,77 @@ function startServer(opts = {}) {
         }
 
         if (['boot-wait', 'waiting-return', 'town-recover'].includes(trk.stage)) {
+          if (isSafe && canPvpBackupSwitch()) {
+            triggerPvpBackupSwitch('回村');
+            return;
+          }
+          if (isSafe && canBackupPvpProtect()) {
+            await triggerBackupPvpAction('回村');
+            return;
+          }
+          if (prof.maxWeightToDepartPct > 0 && isSafe && c.weightPct != null && Number(c.weightPct) >= prof.maxWeightToDepartPct) {
+            const wDiag = `等待負重降低（${Math.round(c.weightPct)}% ≥ ${prof.maxWeightToDepartPct}%）`;
+            if (trk.stage !== 'town-recover' || trk.diagnosis !== wDiag) {
+              trk.stage = 'town-recover';
+              trk.diagnosis = wDiag;
+              log('info', 'town-weight', wDiag);
+              dirty = true;
+            }
+            return;
+          }
+          // R15: Pre-departure supply gate (HP potions & TP scrolls via aiBrief)
+          if (isSafe && c.aiBrief && typeof c.aiBrief === 'object') {
+            const potCnt = Number(c.aiBrief.pot);
+            const tpCnt = Number(c.aiBrief.tp);
+            if (prof.minHpPotsToDepart > 0 && Number.isFinite(potCnt) && potCnt < prof.minHpPotsToDepart) {
+              const sDiag = `等待城鎮補藥（紅水 ${potCnt} < ${prof.minHpPotsToDepart}）`;
+              if (trk.stage !== 'town-recover' || trk.diagnosis !== sDiag) {
+                trk.stage = 'town-recover';
+                trk.diagnosis = sDiag;
+                log('info', 'town-supply', sDiag);
+                dirty = true;
+              }
+              return;
+            }
+            if (prof.minTpScrollsToDepart > 0 && Number.isFinite(tpCnt) && tpCnt < prof.minTpScrollsToDepart) {
+              const sDiag = `等待城鎮補瞬卷（瞬卷 ${tpCnt} < ${prof.minTpScrollsToDepart}）`;
+              if (trk.stage !== 'town-recover' || trk.diagnosis !== sDiag) {
+                trk.stage = 'town-recover';
+                trk.diagnosis = sDiag;
+                log('info', 'town-supply', sDiag);
+                dirty = true;
+              }
+              return;
+            }
+          }
+          // R13: If primary destination is in active danger evacuation cooldown, divert to backup before departing
+          const depSpotKey = `${dest.spotName}|${dest.mapId ?? ''}`;
+          if (trk.activeSlot !== 'backup' && hasBackupSpot && spotDangerZones.has(depSpotKey)) {
+            trk.activeSlot = 'backup';
+            trk.switchedToBackupAt = now;
+            trk.lastDriftReason = `🚨 主點「${dest.spotName}」處於聯防避險冷卻中，直接改往備用點「${prof.backup.spotName}」`;
+            trk.diagnosis = trk.lastDriftReason;
+            log('warn', 'danger-divert', trk.lastDriftReason);
+            dirty = true;
+            return;
+          }
           if (now < trk.returnAt || (isMovingGh && !trk.recovering)) return;
           const effMinHp = Math.max(Number(prof.minHpToReturnPct) || 0, Number(trk.deathBackoffSec) > 0 ? 75 : 0);
           if ((isSafe || Number(trk.deathBackoffSec) > 0) && c.hpPct != null && c.hpPct < effMinHp) {
             if (trk.stage !== 'town-recover') {
               trk.stage = 'town-recover';
               log('info', 'town-recover', `等待生命值達到返場門檻（${Math.round(c.hpPct)}% < ${effMinHp}%）`);
+              dirty = true;
+            }
+            return;
+          }
+          const effMinMp = Number(prof.minMpToReturnPct) || 0;
+          if (isSafe && effMinMp > 0 && c.mpPct != null && c.mpPct < effMinMp) {
+            const mpDiag = `等待魔力達到返場門檻（${Math.round(c.mpPct)}% < ${effMinMp}%）`;
+            if (trk.stage !== 'town-recover' || trk.diagnosis !== mpDiag) {
+              trk.stage = 'town-recover';
+              trk.diagnosis = mpDiag;
+              log('info', 'town-recover-mp', mpDiag);
               dirty = true;
             }
             return;
@@ -10349,17 +11713,41 @@ function startServer(opts = {}) {
             charSpotLastDeployByIp.set(ipKey, now);
           }
           const sentAt = Date.now();
+          const inFreeHuntDeploy = driftMode === 'guard-free' && trk.freeHuntUntil > now;
+          const deployDest = (inFreeHuntDeploy && (dest.teleportId > 0 || (dest.mapId != null && dest.mapId !== 4)))
+            ? { ...dest, x: null, y: null, patrolRadius: Math.max(16, dest.patrolRadius || 16) }
+            : dest;
           const result = await dispatchMonitorControl({
-            action: 'group-hunt', targets: [c.tabId], payload: spotPayload(dest, trk.consecutiveFails, { avoidLasMaps: trk.avoidLasMaps, onBackupRoute: trk.onBackupRoute }),
+            action: 'group-hunt', targets: [c.tabId], payload: spotPayload(deployDest, trk.consecutiveFails, {
+              avoidLasMaps: trk.avoidLasMaps, avoidMaps: trk.avoidMaps,
+              avoidDeathZones: trk.avoidDeathZones, avoidWarpIds: trk.avoidWarpIds,
+              onBackupRoute: trk.onBackupRoute,
+              routePolicy,
+              primaryRouteOnly: !trk.onBackupRoute && (routePolicy === 'retry-3-pause' || (routePolicy === 'retry-2-switch' && (trk.consecutiveDeaths || 0) > 0)),
+              driftMode,
+              freeHunt: inFreeHuntDeploy
+            }),
             skipPk: cfg.skipPk, staggerMs: 0, humanStagger: cfg.respectHumanStagger
           });
           if (!current()) return;
           const hit = result?.dispatched?.find(d => d.tabId === c.tabId);
           if (!hit) {
+            trk.transientNotSent = (trk.transientNotSent || 0) + 1;
+            if (trk.transientNotSent <= 2) {
+              trk.returnAt = now + 6000;
+              trk.diagnosis = `連線暫時抖動未送達（${trk.transientNotSent}/2），6 秒後自動重試`;
+              log('warn', 'not-sent-retry', trk.diagnosis);
+              dirty = true;
+              return;
+            }
+            trk.transientNotSent = 0;
             await recover({ code: 'not-sent', reason: '無法送出練功指令，請檢查角色連線' });
             return;
           }
+          trk.transientNotSent = 0;
           spotRuntime.beginTrip(trk, hit, sentAt);
+          trk.deathRestMode = '';
+          trk.lastDeathCmdId = '';
           trk.totalDispatches++;
           if (trk.everAtSpot) { trk.totalReturns++; trk.lastReturnAt = now; }
           if (humanLoopOn) monitorHumanAudit.autoLoopHumanized++;
@@ -10376,6 +11764,27 @@ function startServer(opts = {}) {
           const persona = humanLoopOn ? getMonitorTabPersona(c.tabId, now, c.charKey) : 1;
           const jitterMs = humanLoopOn ? Math.round((bootDelaySec * 1000) * (0.75 + Math.random() * 0.45) * persona) : (bootDelaySec * 1000);
           const bootBase = trk.bootDetectedAt > 0 ? trk.bootDetectedAt : now;
+          if (isSafe && prof.maxWeightToDepartPct > 0 && c.weightPct != null && Number(c.weightPct) >= prof.maxWeightToDepartPct) {
+            trk.stage = 'town-recover';
+            trk.diagnosis = `等待負重降低（${Math.round(c.weightPct)}% ≥ ${prof.maxWeightToDepartPct}%）`;
+            trk.returnAt = now + 2000;
+            dirty = true;
+            return;
+          }
+          if (isSafe && c.aiBrief && typeof c.aiBrief === 'object') {
+            const potCnt = Number(c.aiBrief.pot);
+            const tpCnt = Number(c.aiBrief.tp);
+            if ((prof.minHpPotsToDepart > 0 && Number.isFinite(potCnt) && potCnt < prof.minHpPotsToDepart) ||
+                (prof.minTpScrollsToDepart > 0 && Number.isFinite(tpCnt) && tpCnt < prof.minTpScrollsToDepart)) {
+              trk.stage = 'town-recover';
+              trk.diagnosis = (prof.minHpPotsToDepart > 0 && potCnt < prof.minHpPotsToDepart)
+                ? `等待城鎮補藥（紅水 ${potCnt} < ${prof.minHpPotsToDepart}）`
+                : `等待城鎮補瞬卷（瞬卷 ${tpCnt} < ${prof.minTpScrollsToDepart}）`;
+              trk.returnAt = now + 2000;
+              dirty = true;
+              return;
+            }
+          }
           trk.stage = 'boot-wait';
           trk.returnAt = Math.max(now + 1200, bootBase + jitterMs + prioOffsetMs);
           trk.lastDriftReason = isSafe ? '啟動進圖自動前往練功點' : '主動出發前往練功點';
@@ -10384,8 +11793,23 @@ function startServer(opts = {}) {
         }
 
         // 6. Post-Arrival Deviation / Knockout / Town-Return Guard (已進場掛機後的偏離守衛)
+        if (driftMode === 'once') return;
+        if (freeHuntExpired) {
+          trk.freeHuntUntil = 0;
+          trk.freeHuntStartedAt = 0;
+          trk.freeHuntReason = '';
+          trk.freeHuntAutoSentAt = 0;
+          trk.stage = 'waiting-return';
+          trk.returnAt = now + 2000;
+          trk.lastDriftReason = `自由打期滿（${freeHuntReturnMin}分），自動返回守點「${dest.spotName}」`;
+          trk.diagnosis = trk.lastDriftReason;
+          log('info', 'guard-free-return', trk.lastDriftReason);
+          dirty = true;
+          return;
+        }
         let driftReason = '';
         let isHostileKnockout = false;
+        let isCoordLeash = false;
         const ke = c.knockoutEvent;
         if (ke && ke.id > (trk.lastKnockoutId || 0) && (now - (ke.at || 0)) <= 25000) {
           trk.lastKnockoutId = ke.id;
@@ -10395,23 +11819,89 @@ function startServer(opts = {}) {
           driftReason = isSafe
             ? ('回到安全區（' + (c.mapName || ('圖' + curMap)) + '）')
             : ('地圖偏離（目標圖' + dest.mapId + '→現圖' + curMap + '）');
-        } else if (sameMap && dest.x != null && dest.y != null && dist > driftRad) {
-          driftReason = `座標偏離 ${dist} 格（上限 ${driftRad}）`;
+        } else if (driftMode !== 'free-map' && driftRad > 0 && sameMap && dest.x != null && dest.y != null && dist > driftRad) {
+          driftReason = `座標偏離 ${dist} 格（上限 ${driftRad}，自動回點）`;
+          isCoordLeash = true;
+        }
+        const isSuddenTeleport = sameMap && !isSafe && jumpDist >= 15 && dist != null && driftRad > 0 && dist > driftRad;
+        const isPvpDisplaced = trk.pvpHitPendingSwitch && (!sameMap || isSafe || (dist != null && driftRad > 0 && dist > driftRad));
+        if (driftMode === 'guard-free' && !freeHuntActive && (isHostileKnockout || isPvpDisplaced || isSuddenTeleport || !sameMap || isSafe)) {
+          trk.pvpHitPendingSwitch = false;
+          trk.freeHuntStartedAt = now;
+          trk.freeHuntUntil = now + freeHuntReturnMin * 60000;
+          const koTag = driftReason || (isSuddenTeleport ? `瞬移偏離 ${dist} 格` : '被打飛');
+          trk.freeHuntReason = `${koTag} → 先自由打 ${freeHuntReturnMin} 分鐘後回守點`;
+          trk.lastDriftAt = now;
+          trk.lastDriftReason = trk.freeHuntReason;
+          trk.diagnosis = trk.freeHuntReason;
+          if (sameMap && !isSafe) {
+            trk.stage = 'watching';
+            trk.arrivedAt = now;
+            trk.watch = null;
+            trk.idleProbe = null;
+            log('warn', 'guard-free-hunt', trk.freeHuntReason, { freeHuntReturnMin, dist, jumpDist });
+            const wantFh = dest.autoMode;
+            if (wantFh === 'edison' || wantFh === 'game') {
+              trk.freeHuntAutoSentAt = now;
+              const fhAct = wantFh + '-auto';
+              const fhPl = { spotRun: true, on: true, freeHunt: true, ...(wantFh === 'edison' ? { closeGameAuto: true } : {}) };
+              await dispatchMonitorControl({ action: fhAct, targets: [c.tabId], payload: fhPl, skipPk: true, humanStagger: false });
+            }
+            dirty = true;
+            return;
+          }
+          // Knocked to town / another map: recover and return to hunting map in Free Hunt mode for 10 min, then return to spot
+          log('warn', 'guard-free-hunt', trk.freeHuntReason, { freeHuntReturnMin, curMap, isSafe });
+          trk.stage = 'waiting-return';
+          const effFhDelay = isSafe ? townReturnSec : retrySec;
+          const personaFh = humanLoopOn ? getMonitorTabPersona(c.tabId, now, c.charKey) : 1;
+          trk.returnAt = now + Math.max(1800, humanLoopOn ? Math.round(effFhDelay * 1000 * (0.85 + Math.random() * 0.35) * personaFh) : effFhDelay * 1000);
+          dirty = true;
+          return;
+        }
+        if (isSafe && canPvpBackupSwitch()) {
+          triggerPvpBackupSwitch('回村');
+          return;
+        }
+        if (isSafe && canBackupPvpProtect()) {
+          await triggerBackupPvpAction('回村');
+          return;
         }
         if (!driftReason) return;
         if ((now - (trk.lastDriftAt || 0)) < 12000) return;
 
-        log('warn', 'drift', driftReason);
+        log(isCoordLeash ? 'info' : 'warn', 'drift', driftReason);
         trk.lastDriftAt = now;
         trk.lastDriftReason = driftReason;
         const retCnt = pruneCharSpotReturns(trk, now);
         dirty = true;
 
+        // Anti-loss spiral protection: rapid low-HP/emergency town flee or forced safe-zone return within 90s of arrival
+        const isRapidLoss = !isCoordLeash && (
+          /低血量|危急回城|緊急瞬移|緊急回城/.test(driftReason) ||
+          (isSafe && trk.arrivedAt > 0 && (now - trk.arrivedAt) <= 90000)
+        );
+        if (isRapidLoss && prof.onLimitAction !== 'keep') {
+          const spiral = spotRuntime.recordLossSpiral(trk, prof, now, { reason: driftReason, threshold: 3, windowMs: 600000 });
+          if (spiral.triggered) {
+            log('warn', spiral.action === 'fallback' ? 'loss-spiral-fallback' : 'loss-spiral-rest', spiral.reason, { count: spiral.count });
+            if (spiral.action === 'rest') {
+              await stopSpotTasks([c]);
+              if (current() && !isSafe && !isDead) {
+                await dispatchMonitorControl({ action: 'town-recall', targets: [c.tabId], payload: { spotRun: true }, skipPk: false, humanStagger: false });
+              }
+            }
+            return;
+          }
+        }
+
         const effDelaySec = (isSafe && !isHostileKnockout) ? townReturnSec : retrySec;
-        if (maxRet > 0 && retCnt >= maxRet) {
+        const countThisReturn = !isCoordLeash || !!prof.countLeashAsDrift;
+        if (countThisReturn && maxRet > 0 && retCnt >= maxRet) {
           const limAct = prof.onLimitAction || 'rest';
           if (limAct === 'fallback' && trk.activeSlot !== 'backup' && prof.backup && prof.backup.enabled && (prof.backup.mapId != null || prof.backup.teleportId > 0)) {
             trk.activeSlot = 'backup';
+            trk.switchedToBackupAt = now;
             trk.landingMap = null;
             log('warn', 'fallback', '偏離達上限，改往備用點');
             trk.returnTimes = [];
@@ -10437,7 +11927,7 @@ function startServer(opts = {}) {
             }
           }
         } else {
-          trk.returnTimes.push(now);
+          if (countThisReturn) trk.returnTimes.push(now);
           trk.stage = 'waiting-return';
           const persona = humanLoopOn ? getMonitorTabPersona(c.tabId, now, c.charKey) : 1;
           trk.returnAt = now + Math.max(1800, humanLoopOn ? Math.round(effDelaySec * 1000 * (0.85 + Math.random() * 0.35) * persona) : effDelaySec * 1000);
@@ -10458,6 +11948,66 @@ function startServer(opts = {}) {
         if (pending.size >= 8) await Promise.race(pending);
       }
       await Promise.all(pending);
+      pruneExpiredDangerZones(now);
+      sampleSpotHistoryTick(chars, now, false);
+      // R18: Scheduled Fleet Plan Switcher (day/night automatic plan switching)
+      try {
+        const scheds = Array.isArray(monitorCharSpotsState.planSchedules) ? monitorCharSpotsState.planSchedules : [];
+        if (scheds.length) {
+          const dt = new Date(now);
+          const curHHMM = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+          const curDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+          for (const sc of scheds) {
+            if (!sc || !sc.enabled || sc.timeHHMM !== curHHMM || sc.lastTriggeredDate === curDate) continue;
+            const plan = (monitorCharSpotsState.plans || []).find(p => (sc.planId && p.id === sc.planId) || (sc.planName && p.name === sc.planName));
+            if (!plan) continue;
+            sc.lastTriggeredDate = curDate;
+            for (const [k, v] of Object.entries(plan.spots || {})) {
+              const sp = sanitizeCharSpotProfile(k, v, null, now);
+              if (sp) {
+                monitorCharSpotsState.spots[sp.charKey] = sp;
+                const trk = getCharSpotTrack(sp.charKey);
+                resetSpotTrip(trk, now);
+                trk.activeSlot = 'primary';
+              }
+            }
+            saveMonitorCharSpots();
+            pushSpotTimeline('info', 'plan-schedule', `⏰ 排程自動套用艦隊方案「${plan.name}」(${curHHMM})`, null, plan.name, null);
+            if (sc.dispatchAfter) dispatchCharSpotsBatch({ scope: 'enabled' }).catch(() => {});
+            dirty = true;
+          }
+        }
+      } catch (_) {}
+      // Enforce Spot Library autoPartyMode === 'stay-party' for active hunters on the same spot
+      try {
+        const partyBySpot = new Map();
+        const locByNameP = getCustomLocByNameMap();
+        for (const c of orderedChars) {
+          if (!c || !c.online || c.stale || !c.inWorld || !c.controlCapable || c.basicOnly) continue;
+          const ck = String(c.charKey || c.tabId || '').trim();
+          const prof = resolveCharSpotProfile(ck);
+          if (!prof || !prof.enabled) continue;
+          const trk = monitorCharSpotTrack.get(ck);
+          if (!trk || trk.stage !== 'watching') continue;
+          const dest = getActiveCharSpotDest(prof, trk);
+          if (!dest) continue;
+          const matchedLoc = locByNameP.get(String(dest.spotName || '').trim().toLowerCase());
+          if (!matchedLoc || matchedLoc.behavior?.autoPartyMode !== 'stay-party') continue;
+          const sKey = `${dest.spotName}|${dest.mapId ?? ''}`;
+          if (!partyBySpot.has(sKey)) partyBySpot.set(sKey, []);
+          partyBySpot.get(sKey).push(c);
+        }
+        for (const [sKey, members] of partyBySpot.entries()) {
+          if (members.length < 2) continue;
+          const hasUnpartied = members.some(m => (Number(m.partyCount) || 0) < 2);
+          if (!hasUnpartied) continue;
+          const lastAt = charSpotAutoPartyLastAt.get(sKey) || 0;
+          if ((now - lastAt) < 45000) continue;
+          charSpotAutoPartyLastAt.set(sKey, now);
+          const memberKeys = members.map(m => String(m.charKey || m.tabId || '').trim()).filter(Boolean);
+          runAutoPartyCoordinator({ forceNow: true, memberKeys }).catch(() => {});
+        }
+      } catch (_) {}
       if (dirty) scheduleMonitorBroadcast(true);
     } catch (err) { recordServerError('spot-coordinator', err); }
     finally { charSpotGuardRunning = false; }
@@ -11125,6 +12675,26 @@ function startServer(opts = {}) {
         fromX: raw.knockoutEvent.fromX != null && Number.isFinite(Number(raw.knockoutEvent.fromX)) ? Math.round(Number(raw.knockoutEvent.fromX)) : null,
         fromY: raw.knockoutEvent.fromY != null && Number.isFinite(Number(raw.knockoutEvent.fromY)) ? Math.round(Number(raw.knockoutEvent.fromY)) : null
       } : null,
+      pvpHitEvent: (raw.pvpHitEvent && typeof raw.pvpHitEvent === 'object' && !Array.isArray(raw.pvpHitEvent)) ? {
+        id: Math.max(0, Math.round(Number(raw.pvpHitEvent.id) || 0)),
+        at: Math.max(0, Math.round(Number(raw.pvpHitEvent.at) || 0)),
+        attackerId: Math.max(0, Math.round(Number(raw.pvpHitEvent.attackerId) || 0)),
+        attackerName: String(raw.pvpHitEvent.attackerName || '').slice(0, 40),
+        attackerClan: String(raw.pvpHitEvent.attackerClan || '').slice(0, 32),
+        mapId: raw.pvpHitEvent.mapId != null && Number.isFinite(Number(raw.pvpHitEvent.mapId)) ? Math.round(Number(raw.pvpHitEvent.mapId)) : null,
+        x: raw.pvpHitEvent.x != null && Number.isFinite(Number(raw.pvpHitEvent.x)) ? Math.round(Number(raw.pvpHitEvent.x)) : null,
+        y: raw.pvpHitEvent.y != null && Number.isFinite(Number(raw.pvpHitEvent.y)) ? Math.round(Number(raw.pvpHitEvent.y)) : null,
+        dmg: raw.pvpHitEvent.dmg != null && Number.isFinite(Number(raw.pvpHitEvent.dmg)) ? Math.round(Number(raw.pvpHitEvent.dmg)) : null,
+        source: String(raw.pvpHitEvent.source || 'attack').slice(0, 20),
+        isPet: raw.pvpHitEvent.isPet === true
+      } : null,
+      spotTelemetry: (raw.spotTelemetry && typeof raw.spotTelemetry === 'object' && !Array.isArray(raw.spotTelemetry)) ? {
+        nearbyPlayers: Math.max(0, Math.min(200, Math.round(Number(raw.spotTelemetry.nearbyPlayers) || 0))),
+        nearbyHostiles: Math.max(0, Math.min(200, Math.round(Number(raw.spotTelemetry.nearbyHostiles) || 0))),
+        stuckRecoveries: Math.max(0, Math.round(Number(raw.spotTelemetry.stuckRecoveries) || 0)),
+        lastArrivalMs: Math.max(0, Math.round(Number(raw.spotTelemetry.lastArrivalMs) || 0)),
+        at: Math.max(0, Math.round(Number(raw.spotTelemetry.at) || now))
+      } : (prev?.spotTelemetry && (now - (Number(prev.spotTelemetry.at) || 0)) < 120000 ? prev.spotTelemetry : null),
       groupHuntStage: String(raw.groupHuntStage || '').slice(0, 24),
       groupHuntTarget: String(raw.groupHuntTarget || '').slice(0, 64),
       groupHuntStatus: String(raw.groupHuntStatus || '').slice(0, 120),
@@ -11133,6 +12703,10 @@ function startServer(opts = {}) {
       groupHuntCode: String(raw.groupHuntCode || '').slice(0, 24),
       groupHuntCmdId: String(raw.groupHuntCmdId || '').slice(0, 64),
       groupHuntUpdatedAt: Math.max(0, Math.round(Number(raw.groupHuntUpdatedAt) || 0)),
+      groupHuntDeathMapId: raw.groupHuntDeathMapId != null && Number.isFinite(Number(raw.groupHuntDeathMapId)) ? Math.round(Number(raw.groupHuntDeathMapId)) : null,
+      groupHuntDeathX: raw.groupHuntDeathX != null && Number.isFinite(Number(raw.groupHuntDeathX)) && Number(raw.groupHuntDeathX) > 0 ? Math.round(Number(raw.groupHuntDeathX)) : null,
+      groupHuntDeathY: raw.groupHuntDeathY != null && Number.isFinite(Number(raw.groupHuntDeathY)) && Number(raw.groupHuntDeathY) > 0 ? Math.round(Number(raw.groupHuntDeathY)) : null,
+      groupHuntWarpId: Math.max(0, Math.round(Number(raw.groupHuntWarpId) || 0)),
       followCharStage: String(raw.followCharStage || '').slice(0, 24),
       followCharTarget: String(raw.followCharTarget || '').slice(0, 48),
       followCharMode: String(raw.followCharMode || '').slice(0, 16),
@@ -11399,6 +12973,7 @@ function startServer(opts = {}) {
     // Track per-tab heavy field revisions (zero stringify overhead when absent in raw telemetry)
     const lootArrCur = Array.isArray(rec.autoLootItems) ? rec.autoLootItems : [];
     const lootSigCur = String(rec.autoLootCount || 0) + ':' + lootArrCur.length + ':' + (lootArrCur[0]?.at || 0) + ':' + (lootArrCur[0]?.count || 0);
+    let petStateChanged = false;
     let hv = monitorHeavyRevs.get(tabId);
     if (!hv) {
       hv = {
@@ -11410,6 +12985,7 @@ function startServer(opts = {}) {
         lootSig: lootSigCur
       };
       monitorHeavyRevs.set(tabId, hv);
+      if (rec.petState) petStateChanged = true;
     } else {
       if (raw.bagInv !== undefined) {
         const bs = rec.bagInv ? JSON.stringify(rec.bagInv) : '';
@@ -11421,16 +12997,19 @@ function startServer(opts = {}) {
       }
       if (raw.petState !== undefined) {
         const ps = rec.petState ? JSON.stringify(rec.petState) : '';
-        if (ps !== hv.petStr) { hv.petStr = ps; hv.petRev++; }
+        if (ps !== hv.petStr) { hv.petStr = ps; hv.petRev++; petStateChanged = true; }
       }
       if (lootSigCur !== hv.lootSig) { hv.lootSig = lootSigCur; hv.lootRev = (hv.lootRev || 0) + 1; }
     }
     const anchorMovedUrgent = !!(prev && (rec.followAnchor || prev.followAnchor) && (prev.x !== rec.x || prev.y !== rec.y || prev.walking !== rec.walking || Number(prev.lastTransit?.at || 0) !== Number(rec.lastTransit?.at || 0)));
-    const urgentChange = anchorMovedUrgent || !prev || prev.inWorld !== rec.inWorld || prev.loginStage !== rec.loginStage || prev.reconnecting !== rec.reconnecting || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage || prev.groupHuntStage !== rec.groupHuntStage || prev.groupHuntOutcome !== rec.groupHuntOutcome || prev.groupHuntReason !== rec.groupHuntReason || prev.followCharStage !== rec.followCharStage || prev.groupFindStage !== rec.groupFindStage || prev.inParty !== rec.inParty || prev.partyCount !== rec.partyCount || prev.partyRecruitOpen !== rec.partyRecruitOpen || prev.autoPartyStage !== rec.autoPartyStage || prev.aiExecStage !== rec.aiExecStage || prev.aiExecStepIdx !== rec.aiExecStepIdx || prev.aiExecDoneSteps !== rec.aiExecDoneSteps || prev.aiExecFailedSteps !== rec.aiExecFailedSteps || prev.autoLootCount !== rec.autoLootCount || prev.devSpecKey !== rec.devSpecKey || prev.devFp !== rec.devFp || prev.rawPublicIp !== rec.rawPublicIp;
+    const urgentChange = petStateChanged || anchorMovedUrgent || !prev || prev.inWorld !== rec.inWorld || prev.loginStage !== rec.loginStage || prev.reconnecting !== rec.reconnecting || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage || prev.groupHuntStage !== rec.groupHuntStage || prev.groupHuntOutcome !== rec.groupHuntOutcome || prev.groupHuntReason !== rec.groupHuntReason || prev.followCharStage !== rec.followCharStage || prev.groupFindStage !== rec.groupFindStage || prev.inParty !== rec.inParty || prev.partyCount !== rec.partyCount || prev.partyRecruitOpen !== rec.partyRecruitOpen || prev.autoPartyStage !== rec.autoPartyStage || prev.aiExecStage !== rec.aiExecStage || prev.aiExecStepIdx !== rec.aiExecStepIdx || prev.aiExecDoneSteps !== rec.aiExecDoneSteps || prev.aiExecFailedSteps !== rec.aiExecFailedSteps || prev.autoLootCount !== rec.autoLootCount || prev.devSpecKey !== rec.devSpecKey || prev.devFp !== rec.devFp || prev.rawPublicIp !== rec.rawPublicIp;
     if (rec.aiExecStage && rec.aiExecTaskId) {
       syncCharTelemetryToAiRuns(rec, now);
     }
     monitorTabs.set(tabId, rec);
+    if (!prev || prev.dead !== rec.dead || prev.groupHuntOutcome !== rec.groupHuntOutcome || prev.groupHuntCode !== rec.groupHuntCode) {
+      buildMonitorSnapshot._lastMergedChars = null;
+    }
     if (monitorFollowChar.active && (tabId === monitorFollowChar.targetTabId || (monitorFollowChar.targetCharKey && charKey === monitorFollowChar.targetCharKey))) {
       try { syncFollowCharDirector(now, false); } catch (_) {}
     }
@@ -11439,7 +13018,21 @@ function startServer(opts = {}) {
     }
     scheduleMonitorBroadcast(urgentChange);
     const commands = via === 'http' ? drainMonitorCmds(tabId, now) : [];
-    return { ok: true, bootId: SERVER_BOOT_ID, charKey, count: monitorTabs.size, commands, wsCap: 1 };
+    const liveSpot = buildCharSpotLiveForChar(rec, now);
+    const charSpotState = liveSpot?.assigned ? {
+      assigned: true,
+      charKey,
+      spotName: liveSpot.spotName,
+      activeSlot: liveSpot.activeSlot,
+      stage: liveSpot.stage,
+      stageLabel: liveSpot.stageLabel,
+      backupEnabled: !!liveSpot.backupEnabled,
+      backupLabel: liveSpot.backupLabel || '',
+      pvpHits1h: liveSpot.pvpHits1h || 0,
+      returnPrimaryRemainSec: liveSpot.returnPrimaryRemainSec || 0,
+      running: liveSpot.runState === 'running'
+    } : null;
+    return { ok: true, bootId: SERVER_BOOT_ID, charKey, count: monitorTabs.size, commands, wsCap: 1, ...(charSpotState ? { charSpotState } : {}) };
   };
 
   const squadPortalSig = (lp) => lp ? [lp.fm ?? '', lp.tm ?? '', lp.x ?? '', lp.y ?? '', lp.dx ?? '', lp.dy ?? '', lp.at ?? ''].join(':') : '';
@@ -12187,7 +13780,9 @@ function startServer(opts = {}) {
       const urgentRemote = ns.characters.length !== prevCharCnt || ns.emptySnapStreak === 1 || fromHttp || incoming.some(rc => {
         const p = prevFlags.get(rc.tabId);
         return !p || p.dead !== rc.dead || p.pkEnabled !== rc.pkEnabled || p.loginStage !== rc.loginStage ||
-          p.reconnecting !== rc.reconnecting || p.inWorld !== rc.inWorld;
+          p.reconnecting !== rc.reconnecting || p.inWorld !== rc.inWorld ||
+          p.mapId !== rc.mapId || p.zoneKind !== rc.zoneKind || p.autoMode !== rc.autoMode ||
+          p.gameAutoOn !== rc.gameAutoOn || p.edisonAutoOn !== rc.edisonAutoOn;
       });
       buildMonitorSnapshot._lastMergedChars = null;
       scheduleMonitorBroadcast(urgentRemote, true);
@@ -14344,13 +15939,15 @@ function startServer(opts = {}) {
         '本機載入殼版本：<code>' + (lSnap ? lSnap.version : '未找到') + '</code></p>' +
         '<p>點擊下方按鈕即可由 Tampermonkey <b>一鍵安裝／更新</b>「本機自動載入殼」（完全免設定 <code>file://</code> 權限）：</p>' +
         '<a class="btn" href="/monitor" style="background:#3ee0cf;margin-right:10px">👑 開啟組隊指揮中心（Web 監控台）</a>' +
+        '<a class="btn" href="/monitor/3d" style="background:#38bdf8;margin-right:10px">🧊 開啟 3D 運行動態全景</a>' +
         '<a class="btn" href="/install/loader.user.js">⚡ 一鍵安裝／更新 Edison 本機自動載入殼</a>' +
         '<p style="margin-top:18px;color:#8aa4c2;font-size:13px">提示：若先前在 Tampermonkey 貼過舊版完整腳本，請直接安裝覆蓋同名「Edison修改器」，舊角色檔與密碼會自動保留並上傳到硬碟。</p>' +
         '</body></html>';
       return sendText(res, 200, 'text/html; charset=utf-8', html);
     }
 
-    if (req.method === 'GET' && (urlPath === '/monitor' || urlPath === '/monitor/')) {
+    if (req.method === 'GET' && (urlPath === '/monitor' || urlPath === '/monitor/' || urlPath === '/monitor/3d' || urlPath === '/monitor/3d/')) {
+      const is3dView = urlPath === '/monitor/3d' || urlPath === '/monitor/3d/';
       const localReq = isLoopbackRemote(req) && isLoopbackHostHeader(hostHdr);
       if (!localReq) {
         let qTk = '';
@@ -14369,30 +15966,31 @@ function startServer(opts = {}) {
             { 'Cache-Control': 'no-store' });
         }
       }
-      const htmlPath = path.join(ROOT_DIR, 'monitor-web.html');
+      const htmlPath = path.join(ROOT_DIR, is3dView ? 'monitor-3d.html' : 'monitor-web.html');
+      const cacheObj = is3dView ? monitor3dHtmlCache : monitorHtmlCache;
       const nowH = Date.now();
       const monTk = String(keys.monitorToken || keys.token || '');
-      if (!monitorHtmlCache.buf || monitorHtmlCache.token !== monTk || (nowH - (monitorHtmlCache.checkedAt || 0)) >= 1500) {
-        monitorHtmlCache.checkedAt = nowH;
+      if (!cacheObj.buf || cacheObj.token !== monTk || (nowH - (cacheObj.checkedAt || 0)) >= 1500) {
+        cacheObj.checkedAt = nowH;
         try {
           const st = fs.statSync(htmlPath);
-          if (!monitorHtmlCache.buf || monitorHtmlCache.mtimeMs !== st.mtimeMs || monitorHtmlCache.token !== monTk) {
+          if (!cacheObj.buf || cacheObj.mtimeMs !== st.mtimeMs || cacheObj.token !== monTk) {
             const rawHtml = fs.readFileSync(htmlPath, 'utf8');
             const rendered = rawHtml.replace('__EDISON_MONITOR_TOKEN__', JSON.stringify(monTk));
             const buf = Buffer.from(rendered, 'utf8');
             let gzBuf = null;
             try { gzBuf = zlib.gzipSync(buf, { level: 6 }); } catch (_) {}
-            monitorHtmlCache.mtimeMs = st.mtimeMs;
-            monitorHtmlCache.token = monTk;
-            monitorHtmlCache.buf = buf;
-            monitorHtmlCache.gzBuf = gzBuf;
+            cacheObj.mtimeMs = st.mtimeMs;
+            cacheObj.token = monTk;
+            cacheObj.buf = buf;
+            cacheObj.gzBuf = gzBuf;
           }
         } catch (_) {
-          if (!monitorHtmlCache.buf) return sendJson(res, 404, { ok: false, error: 'MONITOR_WEB_NOT_FOUND' });
+          if (!cacheObj.buf) return sendJson(res, 404, { ok: false, error: is3dView ? 'MONITOR_3D_NOT_FOUND' : 'MONITOR_WEB_NOT_FOUND' });
         }
       }
-      const wantsGz = monitorHtmlCache.gzBuf && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
-      const outBuf = wantsGz ? monitorHtmlCache.gzBuf : monitorHtmlCache.buf;
+      const wantsGz = cacheObj.gzBuf && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+      const outBuf = wantsGz ? cacheObj.gzBuf : cacheObj.buf;
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Length': outBuf.length,
@@ -14495,7 +16093,7 @@ function startServer(opts = {}) {
     }
 
     const isMonitorUiPath = urlPath === '/api/monitor/snapshot' || urlPath === '/api/monitor/control' || urlPath === '/api/monitor/debug-bundle' || urlPath === '/api/monitor/system/action' || urlPath === '/api/monitor/auto-presets' || urlPath === '/api/monitor/visible-accounts' || urlPath.startsWith('/api/monitor/human-profile') || urlPath === '/api/monitor/auto-revive' || urlPath === '/api/monitor/hit-return' || urlPath.startsWith('/api/monitor/sustained-mode') || urlPath.startsWith('/api/monitor/char-spots') || urlPath === '/api/monitor/auto-party' || urlPath === '/api/monitor/group-hunt-to-leader' || urlPath.startsWith('/api/monitor/move-all') || urlPath === '/api/monitor/locations' || urlPath.startsWith('/api/monitor/follow-char') || urlPath.startsWith('/api/monitor/treasure') || urlPath.startsWith('/api/monitor/attacker-blacklist') || urlPath.startsWith('/api/monitor/ai/') || urlPath === '/api/monitor/accounts' || urlPath.startsWith('/api/monitor/login/');
-    const isGameClientApiPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/find-spotted' || urlPath === '/api/monitor/treasure' || urlPath === '/api/monitor/attacker-blacklist' || urlPath === '/api/monitor/locations' || urlPath === '/api/rev' || urlPath === '/api/sync';
+    const isGameClientApiPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/find-spotted' || urlPath === '/api/monitor/treasure' || urlPath === '/api/monitor/attacker-blacklist' || urlPath === '/api/monitor/locations' || urlPath === '/api/monitor/char-spots/batch' || urlPath === '/api/rev' || urlPath === '/api/sync';
     const isQueryAuthAllowedPath = urlPath === '/api/squad/poll' || urlPath === '/api/squad/post' || urlPath === '/api/squad/delay' || urlPath === '/api/monitor/report' || urlPath === '/api/monitor/ack' || urlPath === '/api/monitor/trace' || urlPath === '/api/monitor/find-spotted' || urlPath === '/api/monitor/treasure' || urlPath === '/api/monitor/attacker-blacklist' || (req.method === 'GET' && isMonitorUiPath);
     if (originHdr) {
       const originOk = (isMonitorUiPath && isGameClientApiPath)
@@ -16016,7 +17614,7 @@ function startServer(opts = {}) {
     }
 
     if (req.method === 'GET' && urlPath === '/api/monitor/locations') {
-      return sendJson(res, 200, { ok: true, items: monitorCustomLocations, recent: monitorRecentLocations });
+      return sendJson(res, 200, { ok: true, items: buildEnrichedCustomLocations(), recent: monitorRecentLocations });
     }
 
     if (req.method === 'POST' && urlPath === '/api/monitor/locations') {
@@ -16033,7 +17631,7 @@ function startServer(opts = {}) {
           saveMonitorCustomLocations();
           scheduleMonitorBroadcast(true);
         }
-        return sendJson(res, 200, { ok: true, items: monitorCustomLocations, recent: monitorRecentLocations, msg: '🗑 已移除常用地點' });
+        return sendJson(res, 200, { ok: true, items: buildEnrichedCustomLocations(), recent: monitorRecentLocations, msg: '🗑 已移除常用地點' });
       }
       if (action === 'pin') {
         const id = String(body?.id || '').trim();
@@ -16043,13 +17641,48 @@ function startServer(opts = {}) {
         hit.updatedAt = Date.now();
         saveMonitorCustomLocations();
         scheduleMonitorBroadcast(true);
-        return sendJson(res, 200, { ok: true, item: hit, items: monitorCustomLocations, recent: monitorRecentLocations, msg: hit.pinned ? ('📌 已置頂「' + hit.name + '」') : ('已取消置頂「' + hit.name + '」') });
+        return sendJson(res, 200, { ok: true, item: hit, items: buildEnrichedCustomLocations(), recent: monitorRecentLocations, msg: hit.pinned ? ('📌 已置頂「' + hit.name + '」') : ('已取消置頂「' + hit.name + '」') });
       }
       if (action === 'clear-recent') {
         monitorRecentLocations = [];
         saveMonitorCustomLocations();
         scheduleMonitorBroadcast(true);
-        return sendJson(res, 200, { ok: true, items: monitorCustomLocations, recent: monitorRecentLocations, msg: '🧹 已清空最近前往紀錄' });
+        return sendJson(res, 200, { ok: true, items: buildEnrichedCustomLocations(), recent: monitorRecentLocations, msg: '🧹 已清空最近前往紀錄' });
+      }
+      if (action === 'clone') {
+        const id = String(body?.id || '').trim();
+        const src = monitorCustomLocations.find(it => it.id === id);
+        if (!src) return sendJson(res, 404, { ok: false, error: 'NOT_FOUND', msg: '找不到要複製的練功點' });
+        const nowLoc = Date.now();
+        const copyName = String(body?.name || (src.name + ' (複製)')).trim().slice(0, 40);
+        const cloned = sanitizeCustomLocation({ ...JSON.parse(JSON.stringify(src)), id: undefined, name: copyName, pinned: false, useCount: 0, lastUsedAt: 0, updatedAt: nowLoc }, nowLoc);
+        monitorCustomLocations.unshift(cloned);
+        sortCustomLocations(monitorCustomLocations);
+        if (monitorCustomLocations.length > 60) monitorCustomLocations = monitorCustomLocations.slice(0, 60);
+        saveMonitorCustomLocations();
+        scheduleMonitorBroadcast(true);
+        return sendJson(res, 200, { ok: true, item: cloned, items: buildEnrichedCustomLocations(), recent: monitorRecentLocations, msg: '📋 已複製練功點「' + cloned.name + '」' });
+      }
+      if (action === 'sync-remotes') {
+        forwardCharSpotsToRemotes('/api/monitor/locations', { action: 'import', merge: true, items: monitorCustomLocations });
+        return sendJson(res, 200, { ok: true, count: monitorCustomLocations.length, items: buildEnrichedCustomLocations(), recent: monitorRecentLocations, msg: '☁ 已推送 ' + monitorCustomLocations.length + ' 個練功點至遠端節點' });
+      }
+      if (action === 'import') {
+        const arr = Array.isArray(body?.items) ? body.items : [];
+        const merge = body?.merge !== false;
+        const cleanArr = arr.map(x => sanitizeCustomLocation(x)).filter(Boolean);
+        if (!cleanArr.length) return sendJson(res, 400, { ok: false, error: 'EMPTY_IMPORT', msg: '匯入清單為空或格式無效' });
+        if (!merge) monitorCustomLocations = [];
+        for (const it of cleanArr) {
+          const idx = monitorCustomLocations.findIndex(x => x.id === it.id || x.name === it.name);
+          if (idx >= 0) monitorCustomLocations[idx] = it;
+          else monitorCustomLocations.unshift(it);
+        }
+        sortCustomLocations(monitorCustomLocations);
+        if (monitorCustomLocations.length > 60) monitorCustomLocations = monitorCustomLocations.slice(0, 60);
+        saveMonitorCustomLocations();
+        scheduleMonitorBroadcast(true);
+        return sendJson(res, 200, { ok: true, count: cleanArr.length, items: buildEnrichedCustomLocations(), recent: monitorRecentLocations, msg: `📥 已匯入 ${cleanArr.length} 個練功點清單項目` });
       }
       const nowLoc = Date.now();
       const rawSrc = body?.item || body;
@@ -16064,6 +17697,14 @@ function startServer(opts = {}) {
         updatedAt: nowLoc
       }, nowLoc);
       if (!item) return sendJson(res, 400, { ok: false, error: 'INVALID_LOCATION', msg: '請提供有效的地點名稱與地圖 ID' });
+      let circularNote = '';
+      if (item.fallbackSpotId) {
+        const fbTarget = monitorCustomLocations.find(x => x.id === item.fallbackSpotId);
+        if (fbTarget && fbTarget.fallbackSpotId === item.id) {
+          delete item.fallbackSpotId;
+          circularNote = '（⚠ 已自動斷開循環連動備用點）';
+        }
+      }
       if (existIdx >= 0) {
         monitorCustomLocations[existIdx] = item;
       } else {
@@ -16073,7 +17714,7 @@ function startServer(opts = {}) {
       if (monitorCustomLocations.length > 60) monitorCustomLocations = monitorCustomLocations.slice(0, 60);
       saveMonitorCustomLocations();
       scheduleMonitorBroadcast(true);
-      return sendJson(res, 200, { ok: true, item, items: monitorCustomLocations, recent: monitorRecentLocations, msg: (existIdx >= 0 ? '💾 已更新常用地點「' : '⭐ 已記憶常用練功點「') + item.name + '」' });
+      return sendJson(res, 200, { ok: true, item, items: buildEnrichedCustomLocations(), recent: monitorRecentLocations, msg: (existIdx >= 0 ? '💾 已更新常用地點「' : '⭐ 已記憶常用練功點「') + item.name + '」' + circularNote });
     }
 
     if (req.method === 'GET' && urlPath === '/api/monitor/move-all') {
@@ -16952,8 +18593,30 @@ function startServer(opts = {}) {
             server: c.server || 's2',
             ...(body?.groupTag !== undefined ? { groupTag: body.groupTag } : {}),
             ...(body?.onLimitAction ? { onLimitAction: body.onLimitAction } : {}),
+            ...(body?.driftMode !== undefined ? { driftMode: body.driftMode } : {}),
             ...(body?.driftRadius !== undefined ? { driftRadius: body.driftRadius } : {}),
+            ...(body?.freeHuntReturnMin !== undefined ? { freeHuntReturnMin: body.freeHuntReturnMin } : {}),
+            ...(body?.countLeashAsDrift !== undefined ? { countLeashAsDrift: body.countLeashAsDrift } : {}),
             ...(body?.maxReturns !== undefined ? { maxReturns: body.maxReturns } : {}),
+            ...(body?.retryDelaySec !== undefined ? { retryDelaySec: body.retryDelaySec } : {}),
+            ...(body?.autoEnsureAutoOn !== undefined ? { autoEnsureAutoOn: body.autoEnsureAutoOn } : {}),
+            ...(body?.switchBackupOnPvpTown !== undefined ? { switchBackupOnPvpTown: body.switchBackupOnPvpTown } : {}),
+            ...(body?.autoReturnPrimaryMin !== undefined ? { autoReturnPrimaryMin: body.autoReturnPrimaryMin } : {}),
+            ...(body?.backupPvpAction ? { backupPvpAction: body.backupPvpAction } : {}),
+            ...(body?.minHpToReturnPct !== undefined ? { minHpToReturnPct: body.minHpToReturnPct } : {}),
+            ...(body?.minMpToReturnPct !== undefined ? { minMpToReturnPct: body.minMpToReturnPct } : {}),
+            ...(body?.maxWeightToDepartPct !== undefined ? { maxWeightToDepartPct: body.maxWeightToDepartPct } : {}),
+            ...(body?.minGoldToDepart !== undefined ? { minGoldToDepart: body.minGoldToDepart } : {}),
+            ...(body?.minHpPotsToDepart !== undefined ? { minHpPotsToDepart: body.minHpPotsToDepart } : {}),
+            ...(body?.minTpScrollsToDepart !== undefined ? { minTpScrollsToDepart: body.minTpScrollsToDepart } : {}),
+            ...(body?.lowYieldFailoverMin !== undefined ? { lowYieldFailoverMin: body.lowYieldFailoverMin } : {}),
+            ...(body?.minKillsPer10m !== undefined ? { minKillsPer10m: body.minKillsPer10m } : {}),
+            ...(body?.maxCrowdPlayers !== undefined ? { maxCrowdPlayers: body.maxCrowdPlayers } : {}),
+            ...(body?.crowdFailoverMin !== undefined ? { crowdFailoverMin: body.crowdFailoverMin } : {}),
+            ...(body?.evadeHostilesCount !== undefined ? { evadeHostilesCount: body.evadeHostilesCount } : {}),
+            ...(body?.rotateIntervalMin !== undefined ? { rotateIntervalMin: body.rotateIntervalMin } : {}),
+            ...(body?.scheduleEnabled !== undefined ? { scheduleEnabled: body.scheduleEnabled } : {}),
+            ...(body?.activeHours !== undefined ? { activeHours: body.activeHours } : {}),
             ...(slot === 'backup' ? { backup: { enabled: true, ...dest } } : { primary: dest }),
             ...(body.dispatchAfter ? { runState: 'running' } : {})
           };
@@ -16996,7 +18659,8 @@ function startServer(opts = {}) {
           affected++;
         }
       } else if (op === 'swap-backup' || op === 'switch-slot') {
-        const targetSlot = ['primary', 'backup'].includes(String(body?.slot || '')) ? String(body.slot) : '';
+        const rawSlot = String(body?.slot || body?.targetSlot || '');
+        const targetSlot = ['primary', 'backup'].includes(rawSlot) ? rawSlot : '';
         for (const c of pool) {
           const ck = String(c.charKey || c.tabId || '').trim();
           const prof = monitorCharSpotsState.spots[ck];
@@ -17081,11 +18745,28 @@ function startServer(opts = {}) {
           }
           if (copyGuard) {
             patch.onLimitAction = srcProf.onLimitAction;
+            patch.routePolicy = srcProf.routePolicy;
+            patch.switchBackupOnPvpTown = srcProf.switchBackupOnPvpTown;
+            patch.autoReturnPrimaryMin = srcProf.autoReturnPrimaryMin;
+            patch.backupPvpAction = srcProf.backupPvpAction;
+            patch.lowYieldFailoverMin = srcProf.lowYieldFailoverMin;
+            patch.minKillsPer10m = srcProf.minKillsPer10m;
+            patch.maxWeightToDepartPct = srcProf.maxWeightToDepartPct;
+            patch.maxCrowdPlayers = srcProf.maxCrowdPlayers;
+            patch.crowdFailoverMin = srcProf.crowdFailoverMin;
+            patch.evadeHostilesCount = srcProf.evadeHostilesCount;
+            patch.rotateIntervalMin = srcProf.rotateIntervalMin;
+            patch.minHpPotsToDepart = srcProf.minHpPotsToDepart;
+            patch.minTpScrollsToDepart = srcProf.minTpScrollsToDepart;
+            patch.driftMode = srcProf.driftMode;
             patch.driftRadius = srcProf.driftRadius;
+            patch.freeHuntReturnMin = srcProf.freeHuntReturnMin;
+            patch.countLeashAsDrift = srcProf.countLeashAsDrift;
             patch.maxReturns = srcProf.maxReturns;
             patch.retryDelaySec = srcProf.retryDelaySec;
             patch.autoEnsureAutoOn = srcProf.autoEnsureAutoOn;
             patch.minHpToReturnPct = srcProf.minHpToReturnPct;
+            patch.minMpToReturnPct = srcProf.minMpToReturnPct;
             patch.minGoldToDepart = srcProf.minGoldToDepart;
             patch.priority = srcProf.priority;
           }
@@ -17114,8 +18795,9 @@ function startServer(opts = {}) {
         }
       } else if (op === 'update-fields') {
         const f = (body?.fields && typeof body.fields === 'object') ? body.fields : body;
-        const metaKeys = ['groupTag', 'priority', 'note', 'onLimitAction', 'driftRadius', 'maxReturns', 'retryDelaySec', 'autoEnsureAutoOn', 'minHpToReturnPct', 'minGoldToDepart', 'scheduleEnabled', 'activeHours'];
-        const destKeys = ['autoMode', 'patrolRadius', 'arriveRadius', 'tightPack', 'nativeAutoPreset'];
+        const targetSlot = ['primary', 'backup', 'both'].includes(String(body?.slot || '')) ? String(body.slot) : 'primary';
+        const metaKeys = ['groupTag', 'priority', 'note', 'onLimitAction', 'routePolicy', 'switchBackupOnPvpTown', 'autoReturnPrimaryMin', 'backupPvpAction', 'lowYieldFailoverMin', 'minKillsPer10m', 'maxWeightToDepartPct', 'maxCrowdPlayers', 'crowdFailoverMin', 'evadeHostilesCount', 'rotateIntervalMin', 'minHpPotsToDepart', 'minTpScrollsToDepart', 'driftMode', 'driftRadius', 'freeHuntReturnMin', 'countLeashAsDrift', 'maxReturns', 'retryDelaySec', 'autoEnsureAutoOn', 'minHpToReturnPct', 'minMpToReturnPct', 'minGoldToDepart', 'scheduleEnabled', 'activeHours'];
+        const destKeys = ['autoMode', 'patrolRadius', 'arriveRadius', 'tightPack', 'nativeAutoPreset', 'nativeAutoConfig'];
         const hasAny = metaKeys.some(k => f[k] !== undefined) || destKeys.some(k => f[k] !== undefined);
         if (!hasAny) return sendJson(res, 400, { ok: false, error: 'NO_FIELDS_PROVIDED' });
         for (const c of pool) {
@@ -17131,12 +18813,21 @@ function startServer(opts = {}) {
           for (const k of metaKeys) {
             if (f[k] !== undefined) patch[k] = f[k];
           }
-          if (prev?.primary && destKeys.some(k => f[k] !== undefined)) {
-            const nextPrimary = { ...prev.primary };
-            for (const k of destKeys) {
-              if (f[k] !== undefined) nextPrimary[k] = f[k];
+          if (destKeys.some(k => f[k] !== undefined)) {
+            if (prev?.primary && (targetSlot === 'primary' || targetSlot === 'both')) {
+              const nextPrimary = { ...prev.primary };
+              for (const k of destKeys) {
+                if (f[k] !== undefined) nextPrimary[k] = f[k];
+              }
+              patch.primary = nextPrimary;
             }
-            patch.primary = nextPrimary;
+            if (prev?.backup && (targetSlot === 'backup' || targetSlot === 'both')) {
+              const nextBackup = { ...prev.backup };
+              for (const k of destKeys) {
+                if (f[k] !== undefined) nextBackup[k] = f[k];
+              }
+              patch.backup = nextBackup;
+            }
           }
           const clean = sanitizeCharSpotProfile(ck, patch, prev, now);
           if (clean) {
@@ -17145,6 +18836,530 @@ function startServer(opts = {}) {
             affected++;
           }
         }
+      } else if (op === 'distribute-spots') {
+        const rawSpots = Array.isArray(body?.spots) ? body.spots : [];
+        const cleanSpots = rawSpots.map(s => sanitizeCharSpotDest(s)).filter(Boolean);
+        if (!cleanSpots.length) return sendJson(res, 400, { ok: false, error: 'INVALID_SPOTS' });
+        const slot = body?.slot === 'backup' ? 'backup' : 'primary';
+        const spreadRad = Math.max(0, Math.min(8, Math.round(Number(body?.autoSpreadRadius) || 0)));
+        const seed = now % 997;
+        const perSpotCounts = new Array(cleanSpots.length).fill(0);
+        const assignments = [];
+        for (let idx = 0; idx < pool.length; idx++) {
+          const spotIdx = idx % cleanSpots.length;
+          const localIdx = perSpotCounts[spotIdx]++;
+          assignments.push({ c: pool[idx], spotIdx, localIdx });
+        }
+        for (const { c, spotIdx, localIdx } of assignments) {
+          const ck = String(c.charKey || c.tabId || '').trim();
+          if (!ck) continue;
+          const prev = monitorCharSpotsState.spots[ck] || null;
+          const dest = { ...cleanSpots[spotIdx] };
+          const groupTotal = perSpotCounts[spotIdx];
+          if (spreadRad > 0 && groupTotal >= 2 && dest.x != null && dest.y != null) {
+            const off = computeAntiStackOffset(localIdx, groupTotal, Math.min(4, spreadRad), seed + spotIdx * 31);
+            dest.x = Math.max(1, dest.x + off.dx);
+            dest.y = Math.max(1, dest.y + off.dy);
+          }
+          const patch = {
+            charName: stripRemoteCharTag(c.charName),
+            server: c.server || 's2',
+            ...(body?.groupTag !== undefined ? { groupTag: body.groupTag } : {}),
+            ...(body?.onLimitAction ? { onLimitAction: body.onLimitAction } : {}),
+            ...(body?.driftMode !== undefined ? { driftMode: body.driftMode } : {}),
+            ...(body?.driftRadius !== undefined ? { driftRadius: body.driftRadius } : {}),
+            ...(body?.freeHuntReturnMin !== undefined ? { freeHuntReturnMin: body.freeHuntReturnMin } : {}),
+            ...(body?.countLeashAsDrift !== undefined ? { countLeashAsDrift: body.countLeashAsDrift } : {}),
+            ...(body?.maxReturns !== undefined ? { maxReturns: body.maxReturns } : {}),
+            ...(body?.retryDelaySec !== undefined ? { retryDelaySec: body.retryDelaySec } : {}),
+            ...(body?.autoEnsureAutoOn !== undefined ? { autoEnsureAutoOn: body.autoEnsureAutoOn } : {}),
+            ...(body?.switchBackupOnPvpTown !== undefined ? { switchBackupOnPvpTown: body.switchBackupOnPvpTown } : {}),
+            ...(body?.autoReturnPrimaryMin !== undefined ? { autoReturnPrimaryMin: body.autoReturnPrimaryMin } : {}),
+            ...(body?.backupPvpAction ? { backupPvpAction: body.backupPvpAction } : {}),
+            ...(body?.minHpToReturnPct !== undefined ? { minHpToReturnPct: body.minHpToReturnPct } : {}),
+            ...(body?.minMpToReturnPct !== undefined ? { minMpToReturnPct: body.minMpToReturnPct } : {}),
+            ...(body?.maxWeightToDepartPct !== undefined ? { maxWeightToDepartPct: body.maxWeightToDepartPct } : {}),
+            ...(body?.minGoldToDepart !== undefined ? { minGoldToDepart: body.minGoldToDepart } : {}),
+            ...(body?.minHpPotsToDepart !== undefined ? { minHpPotsToDepart: body.minHpPotsToDepart } : {}),
+            ...(body?.minTpScrollsToDepart !== undefined ? { minTpScrollsToDepart: body.minTpScrollsToDepart } : {}),
+            ...(body?.lowYieldFailoverMin !== undefined ? { lowYieldFailoverMin: body.lowYieldFailoverMin } : {}),
+            ...(body?.minKillsPer10m !== undefined ? { minKillsPer10m: body.minKillsPer10m } : {}),
+            ...(body?.maxCrowdPlayers !== undefined ? { maxCrowdPlayers: body.maxCrowdPlayers } : {}),
+            ...(body?.crowdFailoverMin !== undefined ? { crowdFailoverMin: body.crowdFailoverMin } : {}),
+            ...(body?.evadeHostilesCount !== undefined ? { evadeHostilesCount: body.evadeHostilesCount } : {}),
+            ...(body?.rotateIntervalMin !== undefined ? { rotateIntervalMin: body.rotateIntervalMin } : {}),
+            ...(body?.scheduleEnabled !== undefined ? { scheduleEnabled: body.scheduleEnabled } : {}),
+            ...(body?.activeHours !== undefined ? { activeHours: body.activeHours } : {}),
+            ...(slot === 'backup' ? { backup: { enabled: true, ...dest } } : { primary: dest }),
+            ...(body.dispatchAfter ? { runState: 'running' } : {})
+          };
+          const clean = sanitizeCharSpotProfile(ck, patch, prev, now);
+          if (clean) {
+            monitorCharSpotsState.spots[ck] = clean;
+            const trk = getCharSpotTrack(ck);
+            if (slot === 'primary' || trk.activeSlot === slot || body.dispatchAfter) {
+              resetSpotTrip(trk, now);
+              trk.activeSlot = slot;
+            }
+            updatedProfiles.push(clean);
+            affected++;
+          }
+        }
+      } else if (op === 'apply-location') {
+        const locId = String(body?.locationId || '').trim();
+        const rawLoc = (body?.location && typeof body.location === 'object')
+          ? sanitizeCustomLocation(body.location, now)
+          : (monitorCustomLocations.find(x => x.id === locId) || null);
+        if (!rawLoc) return sendJson(res, 404, { ok: false, error: 'LOCATION_NOT_FOUND' });
+        const baseDest = buildDestFromCustomLocation(rawLoc);
+        if (!baseDest) return sendJson(res, 400, { ok: false, error: 'INVALID_LOCATION_DEST' });
+        const slot = body?.slot === 'backup' ? 'backup' : 'primary';
+        const beh = sanitizeSpotBehavior(rawLoc.behavior);
+        const gp = sanitizeSpotGuardPolicy(rawLoc.guardPolicy);
+        const applyLinkedFallback = body?.applyLinkedFallback !== false && slot === 'primary';
+        const applyGuardPolicy = body?.applyGuardPolicy !== false;
+        const fbLoc = (applyLinkedFallback && rawLoc.fallbackSpotId)
+          ? (monitorCustomLocations.find(x => x.id === rawLoc.fallbackSpotId) || null)
+          : null;
+        const fbBaseDest = fbLoc ? buildDestFromCustomLocation(fbLoc) : null;
+        const fbBeh = fbLoc ? sanitizeSpotBehavior(fbLoc.behavior) : null;
+        const spreadRad = beh.formation === 'tight' ? 0 : Math.max(0, Math.min(6, Number(beh.spreadRadius) || 0));
+        const fbSpreadRad = (fbBeh && fbBeh.formation === 'tight') ? 0 : Math.max(0, Math.min(6, Number(fbBeh?.spreadRadius) || 2));
+        const seed = now % 997;
+        for (let idx = 0; idx < pool.length; idx++) {
+          const c = pool[idx];
+          const ck = String(c.charKey || c.tabId || '').trim();
+          if (!ck) continue;
+          const prev = monitorCharSpotsState.spots[ck] || null;
+          const dest = { ...baseDest };
+          if (spreadRad > 0 && pool.length >= 2 && dest.x != null && dest.y != null) {
+            const off = computeAntiStackOffset(idx, pool.length, Math.min(4, spreadRad), seed);
+            dest.x = Math.max(1, dest.x + off.dx);
+            dest.y = Math.max(1, dest.y + off.dy);
+          }
+          const patch = {
+            charName: stripRemoteCharTag(c.charName || prev?.charName || ''),
+            server: c.server || prev?.server || 's2',
+            ...(slot === 'backup' ? { backup: { enabled: true, ...dest } } : { primary: dest }),
+            ...(body?.dispatchAfter ? { runState: 'running' } : {})
+          };
+          if (fbBaseDest) {
+            const fbDest = { ...fbBaseDest };
+            if (fbSpreadRad > 0 && pool.length >= 2 && fbDest.x != null && fbDest.y != null) {
+              const offB = computeAntiStackOffset(idx, pool.length, Math.min(4, fbSpreadRad), seed + 47);
+              fbDest.x = Math.max(1, fbDest.x + offB.dx);
+              fbDest.y = Math.max(1, fbDest.y + offB.dy);
+            }
+            patch.backup = { enabled: true, ...fbDest };
+          }
+          if (applyGuardPolicy) {
+            if (gp.driftMode) patch.driftMode = gp.driftMode;
+            if (gp.driftRadius != null) patch.driftRadius = gp.driftRadius;
+            if (gp.freeHuntReturnMin != null) patch.freeHuntReturnMin = gp.freeHuntReturnMin;
+            if (gp.countLeashAsDrift !== undefined) patch.countLeashAsDrift = gp.countLeashAsDrift;
+            if (gp.maxReturns != null) patch.maxReturns = gp.maxReturns;
+            if (gp.retryDelaySec != null) patch.retryDelaySec = gp.retryDelaySec;
+            patch.onLimitAction = beh.pvpPolicy === 'peaceful' ? 'rest' : gp.onLimitAction;
+            patch.minHpToReturnPct = gp.minHpToReturnPct;
+            patch.minMpToReturnPct = gp.minMpToReturnPct || 0;
+            patch.maxWeightToDepartPct = gp.maxWeightToDepartPct || 0;
+            patch.minGoldToDepart = gp.minGoldToDepart;
+            patch.switchBackupOnPvpTown = beh.pvpPolicy === 'evade-backup' ? true : gp.switchBackupOnPvpTown;
+            patch.autoReturnPrimaryMin = gp.autoReturnPrimaryMin || 0;
+            patch.backupPvpAction = gp.backupPvpAction || 'rest';
+            patch.lowYieldFailoverMin = gp.lowYieldFailoverMin || 0;
+            patch.minKillsPer10m = gp.minKillsPer10m ?? 2;
+            patch.maxCrowdPlayers = gp.maxCrowdPlayers || 0;
+            patch.crowdFailoverMin = gp.crowdFailoverMin || 5;
+            patch.evadeHostilesCount = gp.evadeHostilesCount || 0;
+            patch.rotateIntervalMin = gp.rotateIntervalMin || 0;
+            patch.minHpPotsToDepart = gp.minHpPotsToDepart || 0;
+            patch.minTpScrollsToDepart = gp.minTpScrollsToDepart || 0;
+            patch.scheduleEnabled = gp.scheduleEnabled;
+            patch.activeHours = gp.activeHours;
+            patch.priority = rawLoc.priority || 5;
+            if (rawLoc.groupTag) patch.groupTag = rawLoc.groupTag;
+          }
+          const clean = sanitizeCharSpotProfile(ck, patch, prev, now);
+          if (clean) {
+            monitorCharSpotsState.spots[ck] = clean;
+            const trk = getCharSpotTrack(ck);
+            if (slot === 'primary' || trk.activeSlot === slot || body?.dispatchAfter) {
+              resetSpotTrip(trk, now);
+              trk.activeSlot = slot;
+            }
+            updatedProfiles.push(clean);
+            affected++;
+          }
+        }
+        const storedLoc = monitorCustomLocations.find(x => x.id === rawLoc.id);
+        if (storedLoc) {
+          storedLoc.useCount = (storedLoc.useCount || 0) + 1;
+          storedLoc.lastUsedAt = now;
+          saveMonitorCustomLocations();
+        }
+      } else if (op === 'distribute-locations') {
+        const rawIds = Array.isArray(body?.locationIds) ? body.locationIds.map(x => String(x || '').trim()).filter(Boolean) : [];
+        const locs = rawIds.map(id => monitorCustomLocations.find(x => x.id === id)).filter(Boolean);
+        if (!locs.length) return sendJson(res, 400, { ok: false, error: 'LOCATIONS_REQUIRED' });
+        const slot = body?.slot === 'backup' ? 'backup' : 'primary';
+        const applyLinkedFallback = body?.applyLinkedFallback !== false && slot === 'primary';
+        const applyGuardPolicy = body?.applyGuardPolicy !== false;
+        const isRangedChar = (c) => /妖精|法師|幻術/.test(String(c?.className || '')) && !/黑暗妖精/.test(String(c?.className || ''));
+        const matchesPref = (c, pref) => {
+          if (!pref || pref === 'all') return true;
+          const r = isRangedChar(c);
+          return pref === 'ranged' ? r : !r;
+        };
+        const perLocCount = new Array(locs.length).fill(0);
+        const picks = [];
+        for (const c of pool) {
+          // 1) Prefer class-matched spot under maxCharsPerSpot cap; 2) any spot under cap; 3) class-matched lowest; 4) overall lowest
+          const hasCap = (i) => { const m = Number(locs[i].behavior?.maxCharsPerSpot) || 0; return m <= 0 || perLocCount[i] < m; };
+          let bestIdx = -1;
+          for (let i = 0; i < locs.length; i++) {
+            if (!hasCap(i) || !matchesPref(c, locs[i].behavior?.preferredClasses || 'all')) continue;
+            if (bestIdx < 0 || perLocCount[i] < perLocCount[bestIdx]) bestIdx = i;
+          }
+          if (bestIdx < 0) {
+            for (let i = 0; i < locs.length; i++) {
+              if (!hasCap(i)) continue;
+              if (bestIdx < 0 || perLocCount[i] < perLocCount[bestIdx]) bestIdx = i;
+            }
+          }
+          if (bestIdx < 0) {
+            for (let i = 0; i < locs.length; i++) {
+              if (!matchesPref(c, locs[i].behavior?.preferredClasses || 'all')) continue;
+              if (bestIdx < 0 || perLocCount[i] < perLocCount[bestIdx]) bestIdx = i;
+            }
+          }
+          if (bestIdx < 0) {
+            bestIdx = 0;
+            for (let i = 1; i < locs.length; i++) if (perLocCount[i] < perLocCount[bestIdx]) bestIdx = i;
+          }
+          const localIdx = perLocCount[bestIdx]++;
+          picks.push({ c, locIdx: bestIdx, localIdx });
+        }
+        const seed = now % 997;
+        for (const { c, locIdx, localIdx } of picks) {
+          const ck = String(c.charKey || c.tabId || '').trim();
+          if (!ck) continue;
+          const rawLoc = locs[locIdx];
+          const baseDest = buildDestFromCustomLocation(rawLoc);
+          if (!baseDest) continue;
+          const beh = sanitizeSpotBehavior(rawLoc.behavior);
+          const gp = sanitizeSpotGuardPolicy(rawLoc.guardPolicy);
+          const groupTotal = perLocCount[locIdx];
+          const spreadRad = beh.formation === 'tight' ? 0 : Math.max(0, Math.min(6, Number(beh.spreadRadius) || 0));
+          const dest = { ...baseDest };
+          if (spreadRad > 0 && groupTotal >= 2 && dest.x != null && dest.y != null) {
+            const off = computeAntiStackOffset(localIdx, groupTotal, Math.min(4, spreadRad), seed + locIdx * 31);
+            dest.x = Math.max(1, dest.x + off.dx);
+            dest.y = Math.max(1, dest.y + off.dy);
+          }
+          const prev = monitorCharSpotsState.spots[ck] || null;
+          const patch = {
+            charName: stripRemoteCharTag(c.charName || prev?.charName || ''),
+            server: c.server || prev?.server || 's2',
+            ...(slot === 'backup' ? { backup: { enabled: true, ...dest } } : { primary: dest }),
+            ...(body?.dispatchAfter ? { runState: 'running' } : {})
+          };
+          if (applyLinkedFallback && rawLoc.fallbackSpotId) {
+            const fbLoc = monitorCustomLocations.find(x => x.id === rawLoc.fallbackSpotId);
+            const fbBase = fbLoc ? buildDestFromCustomLocation(fbLoc) : null;
+            if (fbBase) {
+              const fbBeh = sanitizeSpotBehavior(fbLoc.behavior);
+              const fbSpread = fbBeh.formation === 'tight' ? 0 : Math.max(0, Math.min(6, Number(fbBeh.spreadRadius) || 2));
+              const fbDest = { ...fbBase };
+              if (fbSpread > 0 && groupTotal >= 2 && fbDest.x != null && fbDest.y != null) {
+                const offB = computeAntiStackOffset(localIdx, groupTotal, Math.min(4, fbSpread), seed + locIdx * 31 + 47);
+                fbDest.x = Math.max(1, fbDest.x + offB.dx);
+                fbDest.y = Math.max(1, fbDest.y + offB.dy);
+              }
+              patch.backup = { enabled: true, ...fbDest };
+            }
+          }
+          if (applyGuardPolicy) {
+            if (gp.driftMode) patch.driftMode = gp.driftMode;
+            if (gp.driftRadius != null) patch.driftRadius = gp.driftRadius;
+            if (gp.freeHuntReturnMin != null) patch.freeHuntReturnMin = gp.freeHuntReturnMin;
+            if (gp.countLeashAsDrift !== undefined) patch.countLeashAsDrift = gp.countLeashAsDrift;
+            if (gp.maxReturns != null) patch.maxReturns = gp.maxReturns;
+            if (gp.retryDelaySec != null) patch.retryDelaySec = gp.retryDelaySec;
+            patch.onLimitAction = beh.pvpPolicy === 'peaceful' ? 'rest' : gp.onLimitAction;
+            patch.minHpToReturnPct = gp.minHpToReturnPct;
+            patch.minMpToReturnPct = gp.minMpToReturnPct || 0;
+            patch.maxWeightToDepartPct = gp.maxWeightToDepartPct || 0;
+            patch.minGoldToDepart = gp.minGoldToDepart;
+            patch.switchBackupOnPvpTown = beh.pvpPolicy === 'evade-backup' ? true : gp.switchBackupOnPvpTown;
+            patch.autoReturnPrimaryMin = gp.autoReturnPrimaryMin || 0;
+            patch.backupPvpAction = gp.backupPvpAction || 'rest';
+            patch.lowYieldFailoverMin = gp.lowYieldFailoverMin || 0;
+            patch.minKillsPer10m = gp.minKillsPer10m ?? 2;
+            patch.maxCrowdPlayers = gp.maxCrowdPlayers || 0;
+            patch.crowdFailoverMin = gp.crowdFailoverMin || 5;
+            patch.evadeHostilesCount = gp.evadeHostilesCount || 0;
+            patch.rotateIntervalMin = gp.rotateIntervalMin || 0;
+            patch.minHpPotsToDepart = gp.minHpPotsToDepart || 0;
+            patch.minTpScrollsToDepart = gp.minTpScrollsToDepart || 0;
+            patch.scheduleEnabled = gp.scheduleEnabled;
+            patch.activeHours = gp.activeHours;
+            patch.priority = rawLoc.priority || 5;
+            if (rawLoc.groupTag) patch.groupTag = rawLoc.groupTag;
+          }
+          const clean = sanitizeCharSpotProfile(ck, patch, prev, now);
+          if (clean) {
+            monitorCharSpotsState.spots[ck] = clean;
+            const trk = getCharSpotTrack(ck);
+            if (slot === 'primary' || trk.activeSlot === slot || body?.dispatchAfter) {
+              resetSpotTrip(trk, now);
+              trk.activeSlot = slot;
+            }
+            updatedProfiles.push(clean);
+            affected++;
+          }
+        }
+        for (const l of locs) { l.useCount = (l.useCount || 0) + 1; l.lastUsedAt = now; }
+        saveMonitorCustomLocations();
+      } else if (op === 'rebalance-spots') {
+        const candidateLocs = (Array.isArray(body?.locationIds) && body.locationIds.length)
+          ? body.locationIds.map(id => monitorCustomLocations.find(x => x.id === String(id).trim())).filter(Boolean)
+          : monitorCustomLocations.filter(l => l.category !== '備用安全');
+        if (!candidateLocs.length) return sendJson(res, 400, { ok: false, error: 'NO_CANDIDATE_LOCATIONS' });
+        const curView = buildCharSpotsView(allChars, now);
+        const dangerSpotKeys = new Set((curView.spotStats || []).filter(s => s.riskLevel === 'danger').map(s => s.key));
+        const safeLocs = candidateLocs.filter(l => !dangerSpotKeys.has(`${l.name}|${l.mapId ?? ''}`));
+        const activeLocs = safeLocs.length ? safeLocs : candidateLocs;
+        const isRangedChar = (c) => /妖精|法師|幻術/.test(String(c?.className || '')) && !/黑暗妖精/.test(String(c?.className || ''));
+        const matchesPref = (c, pref) => !pref || pref === 'all' || (pref === 'ranged' ? isRangedChar(c) : !isRangedChar(c));
+        const perLocCount = new Array(activeLocs.length).fill(0);
+        const seed = now % 997;
+        const picks = [];
+        for (const c of pool) {
+          const hasCap = (i) => { const m = Number(activeLocs[i].behavior?.maxCharsPerSpot) || 0; return m <= 0 || perLocCount[i] < m; };
+          let bestIdx = -1;
+          for (let i = 0; i < activeLocs.length; i++) {
+            if (!hasCap(i) || !matchesPref(c, activeLocs[i].behavior?.preferredClasses || 'all')) continue;
+            if (bestIdx < 0 || perLocCount[i] < perLocCount[bestIdx]) bestIdx = i;
+          }
+          if (bestIdx < 0) {
+            for (let i = 0; i < activeLocs.length; i++) {
+              if (!hasCap(i)) continue;
+              if (bestIdx < 0 || perLocCount[i] < perLocCount[bestIdx]) bestIdx = i;
+            }
+          }
+          if (bestIdx < 0) { bestIdx = 0; for (let i = 1; i < activeLocs.length; i++) if (perLocCount[i] < perLocCount[bestIdx]) bestIdx = i; }
+          picks.push({ c, locIdx: bestIdx, localIdx: perLocCount[bestIdx]++ });
+        }
+        for (const { c, locIdx, localIdx } of picks) {
+          const ck = String(c.charKey || c.tabId || '').trim();
+          if (!ck) continue;
+          const rawLoc = activeLocs[locIdx];
+          const baseDest = buildDestFromCustomLocation(rawLoc);
+          if (!baseDest) continue;
+          const beh = sanitizeSpotBehavior(rawLoc.behavior);
+          const gp = sanitizeSpotGuardPolicy(rawLoc.guardPolicy);
+          const groupTotal = perLocCount[locIdx];
+          const spreadRad = beh.formation === 'tight' ? 0 : Math.max(0, Math.min(6, Number(beh.spreadRadius) || 0));
+          const dest = { ...baseDest };
+          if (spreadRad > 0 && groupTotal >= 2 && dest.x != null && dest.y != null) {
+            const off = computeAntiStackOffset(localIdx, groupTotal, Math.min(4, spreadRad), seed + locIdx * 31);
+            dest.x = Math.max(1, dest.x + off.dx);
+            dest.y = Math.max(1, dest.y + off.dy);
+          }
+          const prev = monitorCharSpotsState.spots[ck] || null;
+          const patch = {
+            charName: stripRemoteCharTag(c.charName || prev?.charName || ''),
+            server: c.server || prev?.server || 's2',
+            primary: dest,
+            ...(body?.dispatchAfter ? { runState: 'running' } : {}),
+            minHpToReturnPct: gp.minHpToReturnPct,
+            maxWeightToDepartPct: gp.maxWeightToDepartPct || 0,
+            minGoldToDepart: gp.minGoldToDepart,
+            switchBackupOnPvpTown: beh.pvpPolicy === 'evade-backup' ? true : gp.switchBackupOnPvpTown,
+            autoReturnPrimaryMin: gp.autoReturnPrimaryMin || 0,
+            backupPvpAction: gp.backupPvpAction || 'rest',
+            lowYieldFailoverMin: gp.lowYieldFailoverMin || 0,
+            minKillsPer10m: gp.minKillsPer10m ?? 2
+          };
+          if (rawLoc.fallbackSpotId) {
+            const fbLoc = monitorCustomLocations.find(x => x.id === rawLoc.fallbackSpotId);
+            const fbBase = fbLoc ? buildDestFromCustomLocation(fbLoc) : null;
+            if (fbBase) patch.backup = { enabled: true, ...fbBase };
+          }
+          const clean = sanitizeCharSpotProfile(ck, patch, prev, now);
+          if (clean) {
+            monitorCharSpotsState.spots[ck] = clean;
+            const trk = getCharSpotTrack(ck);
+            resetSpotTrip(trk, now);
+            trk.activeSlot = 'primary';
+            updatedProfiles.push(clean);
+            affected++;
+          }
+        }
+      } else if (op === 'adjust-coords') {
+        const slotMode = ['primary', 'backup', 'active'].includes(String(body?.slot || '')) ? String(body.slot) : 'active';
+        const mode = ['set', 'shift', 're-scatter'].includes(String(body?.mode || '')) ? String(body.mode) : 'set';
+        const dx = Math.max(-200, Math.min(200, Math.round(Number(body?.dx) || 0)));
+        const dy = Math.max(-200, Math.min(200, Math.round(Number(body?.dy) || 0)));
+        const spreadRad = Math.max(0, Math.min(6, Math.round(Number(body?.autoSpreadRadius) || 0)));
+        const clearXY = body?.clearXY === true;
+        const setMapId = body?.mapId != null && body.mapId !== '' && Number.isFinite(Number(body.mapId)) ? Math.round(Number(body.mapId)) : null;
+        const setX = !clearXY && body?.x != null && body.x !== '' && Number.isFinite(Number(body.x)) && Number(body.x) > 0 ? Math.round(Number(body.x)) : null;
+        const setY = !clearXY && body?.y != null && body.y !== '' && Number.isFinite(Number(body.y)) && Number(body.y) > 0 ? Math.round(Number(body.y)) : null;
+        if (mode === 'set' && !clearXY && (setX == null || setY == null)) {
+          return sendJson(res, 400, { ok: false, error: 'INVALID_COORDS' });
+        }
+        const seed = now % 997;
+        const eligible = [];
+        for (const c of pool) {
+          const ck = String(c.charKey || c.tabId || '').trim();
+          const prof = monitorCharSpotsState.spots[ck];
+          if (!prof || !prof.primary) continue;
+          const trk = getCharSpotTrack(ck);
+          const effSlot = slotMode === 'active'
+            ? ((trk.activeSlot === 'backup' && prof.backup && prof.backup.enabled) ? 'backup' : 'primary')
+            : slotMode;
+          if (effSlot === 'backup' && !prof.backup) continue;
+          eligible.push({ c, ck, prof, trk, effSlot });
+        }
+        let cx = 0, cy = 0, cCnt = 0;
+        if (mode === 're-scatter') {
+          for (const e of eligible) {
+            const d = e.effSlot === 'backup' ? e.prof.backup : e.prof.primary;
+            if (d && d.x > 0 && d.y > 0) { cx += d.x; cy += d.y; cCnt++; }
+          }
+          if (cCnt > 0) { cx = Math.round(cx / cCnt); cy = Math.round(cy / cCnt); }
+        }
+        for (let i = 0; i < eligible.length; i++) {
+          const { ck, prof, trk, effSlot } = eligible[i];
+          const curDest = effSlot === 'backup' ? prof.backup : prof.primary;
+          if (!curDest) continue;
+          const nextDest = { ...curDest };
+          if (mode === 'set') {
+            if (setMapId != null && setMapId >= 0) {
+              nextDest.mapId = setMapId;
+              nextDest.mapName = resolveKnownMapName(setMapId) || nextDest.mapName;
+              nextDest.toiFloor = (setMapId >= 101 && setMapId <= 200) ? (setMapId - 100) : 0;
+            }
+            if (clearXY) {
+              nextDest.x = null;
+              nextDest.y = null;
+            } else {
+              let nx = setX, ny = setY;
+              if (spreadRad > 0 && eligible.length >= 2) {
+                const off = computeAntiStackOffset(i, eligible.length, Math.min(4, spreadRad), seed);
+                nx = Math.max(1, nx + off.dx);
+                ny = Math.max(1, ny + off.dy);
+              }
+              nextDest.x = nx;
+              nextDest.y = ny;
+            }
+          } else if (mode === 'shift') {
+            if (nextDest.x == null || nextDest.y == null) continue;
+            nextDest.x = Math.max(1, nextDest.x + dx);
+            nextDest.y = Math.max(1, nextDest.y + dy);
+          } else if (mode === 're-scatter') {
+            if (cCnt <= 0) continue;
+            const effSpread = Math.max(1, Math.min(4, spreadRad || 2));
+            const off = computeAntiStackOffset(i, eligible.length, effSpread, seed);
+            nextDest.x = Math.max(1, cx + off.dx);
+            nextDest.y = Math.max(1, cy + off.dy);
+          }
+          const sanitized = sanitizeCharSpotDest(nextDest);
+          if (!sanitized) continue;
+          const patch = effSlot === 'backup'
+            ? { backup: { enabled: curDest.enabled !== false, ...sanitized } }
+            : { primary: sanitized };
+          const clean = sanitizeCharSpotProfile(ck, patch, prof, now);
+          if (clean) {
+            monitorCharSpotsState.spots[ck] = clean;
+            if (body?.dispatchAfter || trk.activeSlot === effSlot) {
+              resetSpotTrip(trk, now);
+              trk.activeSlot = effSlot;
+            }
+            updatedProfiles.push(clean);
+            affected++;
+          }
+        }
+      } else if (op === 'migrate-low-yield') {
+        const thresholdPct = Math.max(20, Math.min(95, Math.round(Number(body?.thresholdPct) || 65)));
+        const report = buildSpotAnalyticsReport(allChars, now);
+        const medianGph = Math.max(10000, Number(report.fleetMedianGoldPerHour) || 60000);
+        const cutoff = Math.round(medianGph * (thresholdPct / 100));
+        const enrichedLocs = buildEnrichedCustomLocations();
+        const curView = buildCharSpotsView(allChars, now);
+        const countByLocId = new Map();
+        for (const s of (curView.spotStats || [])) {
+          if (s.locationId) countByLocId.set(s.locationId, s.assignedCount);
+        }
+        const safeTopLocs = enrichedLocs
+          .filter(l => l.category !== '備用安全' && !spotDangerZones.has(`${l.name}|${l.mapId ?? ''}`))
+          .sort((a, b) => (Number(b.analytics?.efficiencyScore) || 50) - (Number(a.analytics?.efficiencyScore) || 50));
+        if (!safeTopLocs.length) return sendJson(res, 400, { ok: false, error: 'NO_CANDIDATE_LOCATIONS' });
+        const isRangedChar = (c) => /妖精|法師|幻術/.test(String(c?.className || '')) && !/黑暗妖精/.test(String(c?.className || ''));
+        const matchesPref = (c, pref) => !pref || pref === 'all' || (pref === 'ranged' ? isRangedChar(c) : !isRangedChar(c));
+        const seed = now % 997;
+        for (const c of pool) {
+          const ck = String(c.charKey || c.tabId || '').trim();
+          const prof = monitorCharSpotsState.spots[ck];
+          if (!prof || !prof.primary || prof.runState !== 'running') continue;
+          const gph = Math.max(0, Math.round(Number(c.goldPerHour) || 0));
+          if (gph >= cutoff) continue;
+          const best = safeTopLocs.find(l => {
+            const cap = Number(l.behavior?.maxCharsPerSpot) || 0;
+            const used = countByLocId.get(l.id) || 0;
+            return (cap <= 0 || used < cap) && matchesPref(c, l.behavior?.preferredClasses || 'all') && l.name !== prof.primary.spotName;
+          }) || safeTopLocs.find(l => {
+            const cap = Number(l.behavior?.maxCharsPerSpot) || 0;
+            const used = countByLocId.get(l.id) || 0;
+            return (cap <= 0 || used < cap) && l.name !== prof.primary.spotName;
+          });
+          if (!best) continue;
+          const baseDest = buildDestFromCustomLocation(best);
+          if (!baseDest) continue;
+          const used = countByLocId.get(best.id) || 0;
+          countByLocId.set(best.id, used + 1);
+          const beh = sanitizeSpotBehavior(best.behavior);
+          const dest = { ...baseDest };
+          if (beh.formation !== 'tight' && beh.spreadRadius > 0 && dest.x != null && dest.y != null) {
+            const off = computeAntiStackOffset(used, used + 1, Math.min(4, beh.spreadRadius), seed);
+            dest.x = Math.max(1, dest.x + off.dx);
+            dest.y = Math.max(1, dest.y + off.dy);
+          }
+          const clean = sanitizeCharSpotProfile(ck, { ...prof, primary: dest }, prof, now);
+          if (clean) {
+            monitorCharSpotsState.spots[ck] = clean;
+            const trk = getCharSpotTrack(ck);
+            resetSpotTrip(trk, now);
+            trk.activeSlot = 'primary';
+            pushSpotTimeline('info', 'migrate-low-yield', `📈 低產遷移（${gph}/h < ${cutoff}/h）→「${best.name}」`, c, best.name, best.mapId);
+            updatedProfiles.push(clean);
+            affected++;
+          }
+        }
+      } else if (op === 'heal-issues') {
+        const switchBlockedToBackup = body?.switchBlockedToBackup !== false;
+        for (const c of pool) {
+          const ck = String(c.charKey || c.tabId || '').trim();
+          const prof = monitorCharSpotsState.spots[ck];
+          if (!prof || !prof.primary || prof.runState !== 'running') continue;
+          const live = c.charSpot || buildCharSpotLiveForChar(c, now);
+          if (!['blocked', 'resting', 'recovering', 'drifted'].includes(live.stage)) continue;
+          const trk = getCharSpotTrack(ck);
+          const wasBlockedOnPrimary = live.stage === 'blocked' && trk.activeSlot !== 'backup' && switchBlockedToBackup && prof.backup && prof.backup.enabled;
+          resetSpotTrip(trk, now);
+          trk.activeSlot = wasBlockedOnPrimary ? 'backup' : trk.activeSlot;
+          trk.stage = 'boot-wait';
+          trk.returnAt = now + 1500;
+          updatedProfiles.push(prof);
+          affected++;
+        }
+      } else if (op === 'party-spot') {
+        const memberKeys = pool.map(c => String(c.charKey || c.tabId || '').trim()).filter(Boolean);
+        if (!memberKeys.length) return sendJson(res, 400, { ok: false, error: 'NO_TARGETS' });
+        const runRes = await runAutoPartyCoordinator({ forceNow: true, memberKeys });
+        return sendJson(res, 200, { ok: true, op, affected: memberKeys.length, partyRun: runRes, charSpots: buildCharSpotsView(buildMonitorSnapshot(Date.now()).characters || []) });
       } else if (op === 'clear') {
         for (const c of pool) {
           const ck = String(c.charKey || c.tabId || '').trim();
@@ -17159,7 +19374,7 @@ function startServer(opts = {}) {
         return sendJson(res, 400, { ok: false, error: 'INVALID_BATCH_OP' });
       }
 
-      if (affected && (op === 'start-auto-hunt' || ((op === 'assign-spot' || op === 'copy-from') && body.dispatchAfter))) {
+      if (affected && (op === 'start-auto-hunt' || ((op === 'assign-spot' || op === 'distribute-spots' || op === 'copy-from' || op === 'apply-location' || op === 'distribute-locations' || op === 'rebalance-spots' || op === 'migrate-low-yield' || op === 'adjust-coords') && body.dispatchAfter))) {
         armSpotTargets(updatedProfiles.map(p => p.charKey), now);
       }
       const saved = saveMonitorCharSpots();
@@ -17187,6 +19402,147 @@ function startServer(opts = {}) {
       const r = await dispatchCharSpotsBatch(body || {});
       const chars = buildMonitorSnapshot(Date.now()).characters || [];
       return sendJson(res, 200, { ...r, charSpots: buildCharSpotsView(chars) });
+    }
+
+    if (urlPath === '/api/monitor/char-spots/analytics' && (req.method === 'GET' || req.method === 'POST')) {
+      const now = Date.now();
+      if (req.method === 'POST') {
+        let body = {};
+        try { body = await readJsonBody(req, 32768); }
+        catch (err) { return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message }); }
+        const op = String(body?.op || 'sample-now').trim();
+        const chars = buildMonitorSnapshot(now).characters || [];
+        if (op === 'sample-now') {
+          sampleSpotHistoryTick(chars, now, true);
+          saveMonitorSpotHistory(true);
+        } else if (op === 'reset-spot') {
+          const k = String(body?.key || '').trim();
+          if (k && monitorSpotHistoryState.spots[k]) { delete monitorSpotHistoryState.spots[k]; spotHistoryRev++; spotHistoryDirty = true; saveMonitorSpotHistory(true); }
+        } else if (op === 'reset-all') {
+          monitorSpotHistoryState.spots = {};
+          spotHistoryRev++;
+          spotHistoryDirty = true;
+          saveMonitorSpotHistory(true);
+        } else {
+          return sendJson(res, 400, { ok: false, error: 'INVALID_ANALYTICS_OP' });
+        }
+        scheduleMonitorBroadcast(true);
+        return sendJson(res, 200, { ok: true, analytics: buildSpotAnalyticsReport(chars, now) });
+      }
+      const chars = buildMonitorSnapshot(now).characters || [];
+      return sendJson(res, 200, { ok: true, analytics: buildSpotAnalyticsReport(chars, now) });
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/monitor/char-spots/diagnostics') {
+      const now = Date.now();
+      const chars = buildMonitorSnapshot(now).characters || [];
+      const view = buildCharSpotsView(chars, now);
+      const overCapacitySpots = (view.spotStats || []).filter(s => s.overCapacity);
+      const dangerSpots = (view.spotStats || []).filter(s => s.riskLevel === 'danger');
+      const issueChars = chars.filter(c => c.charSpot?.assigned && ['blocked', 'resting', 'recovering', 'drifted'].includes(c.charSpot.stage))
+        .map(c => ({ charKey: c.charKey || c.tabId, charName: c.charName, spotName: c.charSpot.spotName, stage: c.charSpot.stage, diagnosis: c.charSpot.diagnosis || c.charSpot.stageLabel }));
+      const overweightChars = chars.filter(c => c.charSpot?.assigned && c.charSpot.stage === 'town-recover' && /負重/.test(c.charSpot.diagnosis || ''))
+        .map(c => ({ charKey: c.charKey || c.tabId, charName: c.charName, weightPct: c.weightPct, maxWeightToDepartPct: c.charSpot.maxWeightToDepartPct }));
+      const zeroYieldHunters = chars.filter(c => c.charSpot?.assigned && (c.charSpot.stage === 'hunting' || c.charSpot.stage === 'fallback-active') && (Number(c.kills10m) || 0) === 0 && (Number(c.sessionMs) || 0) >= 300000)
+        .map(c => ({ charKey: c.charKey || c.tabId, charName: c.charName, spotName: c.charSpot.spotName }));
+      const recommendations = [];
+      if (dangerSpots.length) recommendations.push({ level: 'danger', code: 'danger-spots', action: 'rebalance-spots', text: `${dangerSpots.length} 個練功點處於高危狀態（${dangerSpots.map(s => s.spotName).join('、')}），建議一鍵智慧重配避開` });
+      if (overCapacitySpots.length) recommendations.push({ level: 'warn', code: 'over-capacity', action: 'rebalance-spots', text: `${overCapacitySpots.length} 個練功點超出人數上限，建議智慧分流平衡` });
+      if (issueChars.length) recommendations.push({ level: 'warn', code: 'issue-chars', action: 'heal-issues', text: `${issueChars.length} 隻角色處於異常/受阻/休息狀態，可一鍵修復重派` });
+      if (zeroYieldHunters.length) recommendations.push({ level: 'info', code: 'zero-yield', action: 'switch-backup', text: `${zeroYieldHunters.length} 隻掛機中角色近 10 分 0 擊殺，建議檢查點位或切換備用點` });
+      return sendJson(res, 200, {
+        ok: true,
+        updatedAt: now,
+        healthScore: Math.max(0, 100 - dangerSpots.length * 20 - overCapacitySpots.length * 10 - issueChars.length * 8 - zeroYieldHunters.length * 5),
+        overCapacitySpots,
+        dangerSpots,
+        issueChars,
+        overweightChars,
+        zeroYieldHunters,
+        unassignedOnline: view.summary.unassignedCount,
+        recommendations
+      });
+    }
+
+    if (urlPath === '/api/monitor/char-spots/danger-zones' && (req.method === 'GET' || req.method === 'POST')) {
+      const now = Date.now();
+      if (req.method === 'POST') {
+        let body = {};
+        try { body = await readJsonBody(req, 32768); }
+        catch (err) { return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message }); }
+        const op = String(body?.op || 'mark').trim();
+        if (op === 'mark') {
+          const spotName = String(body?.spotName || '').trim().slice(0, 48);
+          const mapId = body?.mapId != null && Number.isFinite(Number(body.mapId)) ? Math.round(Number(body.mapId)) : null;
+          const key = String(body?.key || `${spotName}|${mapId ?? ''}`).trim();
+          if (!key || key === '|') return sendJson(res, 400, { ok: false, error: 'INVALID_SPOT_KEY' });
+          const mins = Math.max(1, Math.min(240, Math.round(Number(body?.durationMin) || 20)));
+          const reason = String(body?.reason || `手動標記高危避險 ${mins} 分鐘`).slice(0, 120);
+          spotDangerZones.set(key, { key, spotName: spotName || key.split('|')[0], mapId, until: now + mins * 60000, reason, markedAt: now, manual: true });
+          pushSpotTimeline('warn', 'danger-mark', `🚨 ${reason}（${spotName || key}）`, null, spotName || key.split('|')[0], mapId);
+        } else if (op === 'clear') {
+          const key = String(body?.key || '').trim();
+          if (key) spotDangerZones.delete(key);
+        } else if (op === 'clear-all') {
+          spotDangerZones.clear();
+          spotPvpFleetHits.clear();
+        } else {
+          return sendJson(res, 400, { ok: false, error: 'INVALID_DANGER_OP' });
+        }
+        scheduleMonitorBroadcast(true);
+        return sendJson(res, 200, { ok: true, dangerZones: listActiveDangerZones(now) });
+      }
+      return sendJson(res, 200, { ok: true, dangerZones: listActiveDangerZones(now) });
+    }
+
+    if (urlPath === '/api/monitor/char-spots/plan-schedules' && (req.method === 'GET' || req.method === 'POST')) {
+      if (req.method === 'POST') {
+        let body = {};
+        try { body = await readJsonBody(req, 32768); }
+        catch (err) { return sendJson(res, err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { ok: false, error: err.message }); }
+        const op = String(body?.op || 'save').trim();
+        if (!Array.isArray(monitorCharSpotsState.planSchedules)) monitorCharSpotsState.planSchedules = [];
+        if (op === 'save') {
+          const sc = sanitizePlanSchedule(body?.schedule || body);
+          if (!sc) return sendJson(res, 400, { ok: false, error: 'INVALID_PLAN_SCHEDULE' });
+          const idx = monitorCharSpotsState.planSchedules.findIndex(x => x.id === sc.id);
+          if (idx >= 0) monitorCharSpotsState.planSchedules[idx] = sc;
+          else monitorCharSpotsState.planSchedules.push(sc);
+          if (monitorCharSpotsState.planSchedules.length > 12) monitorCharSpotsState.planSchedules.length = 12;
+          saveMonitorCharSpots();
+          scheduleMonitorBroadcast(true);
+        } else if (op === 'delete') {
+          const id = String(body?.id || '').trim();
+          monitorCharSpotsState.planSchedules = monitorCharSpotsState.planSchedules.filter(x => x.id !== id);
+          saveMonitorCharSpots();
+          scheduleMonitorBroadcast(true);
+        } else if (op === 'toggle') {
+          const id = String(body?.id || '').trim();
+          const hit = monitorCharSpotsState.planSchedules.find(x => x.id === id);
+          if (hit) { hit.enabled = body?.enabled !== undefined ? !!body.enabled : !hit.enabled; saveMonitorCharSpots(); scheduleMonitorBroadcast(true); }
+        } else {
+          return sendJson(res, 400, { ok: false, error: 'INVALID_SCHEDULE_OP' });
+        }
+        return sendJson(res, 200, { ok: true, planSchedules: monitorCharSpotsState.planSchedules });
+      }
+      return sendJson(res, 200, { ok: true, planSchedules: monitorCharSpotsState.planSchedules || [] });
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/monitor/char-spots/timeline') {
+      const spQ = new URL(req.url, activeUrl).searchParams;
+      const spFilter = String(spQ.get('spotName') || '').trim().toLowerCase();
+      const ckFilter = String(spQ.get('charKey') || '').trim();
+      const codeFilter = String(spQ.get('code') || '').trim();
+      const lim = Math.max(1, Math.min(200, Math.round(Number(spQ.get('limit')) || 80)));
+      const out = [];
+      for (const ev of spotTimeline) {
+        if (spFilter && !String(ev.spotName || '').toLowerCase().includes(spFilter)) continue;
+        if (ckFilter && ev.charKey !== ckFilter) continue;
+        if (codeFilter && ev.code !== codeFilter) continue;
+        out.push(ev);
+        if (out.length >= lim) break;
+      }
+      return sendJson(res, 200, { ok: true, total: spotTimeline.length, items: out });
     }
 
     if (req.method === 'POST' && urlPath === '/api/monitor/char-spots/plans') {
@@ -17243,7 +19599,11 @@ function startServer(opts = {}) {
       if (op === 'delete') {
         const id = String(body?.id || '').trim();
         const before = monitorCharSpotsState.plans.length;
+        const delPlan = monitorCharSpotsState.plans.find(p => p.id === id);
         monitorCharSpotsState.plans = monitorCharSpotsState.plans.filter(p => p.id !== id);
+        if (Array.isArray(monitorCharSpotsState.planSchedules) && delPlan) {
+          monitorCharSpotsState.planSchedules = monitorCharSpotsState.planSchedules.filter(s => s.planId !== id && s.planName !== delPlan.name);
+        }
         if (monitorCharSpotsState.plans.length !== before) {
           saveMonitorCharSpots();
           if (!body?._fromHub) forwardCharSpotsToRemotes('/api/monitor/char-spots/import', { plans: monitorCharSpotsState.plans, merge: false });
@@ -17837,6 +20197,24 @@ function startServer(opts = {}) {
           memory: aiMemoryRules.slice(0, 20)
         };
         return sendJson(res, 200, { ok: true, bundle, msg: `📤 已匯出 ${bundle.playbooks.length} 個自訂劇本與 ${bundle.memory.length} 條長期記憶規則` });
+      }
+      if (action === 'clone') {
+        const id = String(body?.id || '').trim();
+        const src = monitorCustomLocations.find(it => it.id === id);
+        if (!src) return sendJson(res, 404, { ok: false, error: 'NOT_FOUND', msg: '找不到要複製的練功點' });
+        const nowLoc = Date.now();
+        const copyName = String(body?.name || (src.name + ' (複製)')).trim().slice(0, 40);
+        const cloned = sanitizeCustomLocation({ ...JSON.parse(JSON.stringify(src)), id: undefined, name: copyName, pinned: false, useCount: 0, lastUsedAt: 0, updatedAt: nowLoc }, nowLoc);
+        monitorCustomLocations.unshift(cloned);
+        sortCustomLocations(monitorCustomLocations);
+        if (monitorCustomLocations.length > 60) monitorCustomLocations = monitorCustomLocations.slice(0, 60);
+        saveMonitorCustomLocations();
+        scheduleMonitorBroadcast(true);
+        return sendJson(res, 200, { ok: true, item: cloned, items: buildEnrichedCustomLocations(), recent: monitorRecentLocations, msg: '📋 已複製練功點「' + cloned.name + '」' });
+      }
+      if (action === 'sync-remotes') {
+        forwardCharSpotsToRemotes('/api/monitor/locations', { action: 'import', merge: true, items: monitorCustomLocations });
+        return sendJson(res, 200, { ok: true, count: monitorCustomLocations.length, items: buildEnrichedCustomLocations(), recent: monitorRecentLocations, msg: '☁ 已推送 ' + monitorCustomLocations.length + ' 個練功點至遠端節點' });
       }
       if (action === 'import') {
         const rawB = (body?.bundle && typeof body.bundle === 'object') ? body.bundle : body;
@@ -18899,7 +21277,9 @@ function startServer(opts = {}) {
       if (tabId) { evictTabFromOtherChannels(tabId, chan.key); cancelPeerGraceTimer(chan, tabId); }
       const waitStr = parsedUrl.searchParams.get('wait');
       const waitRaw = (waitStr !== null && waitStr.trim() !== '') ? Number(waitStr) : NaN;
-      const waitMs = Number.isFinite(waitRaw) ? Math.max(0, Math.min(25000, Math.floor(waitRaw))) : 18000;
+      // Cap HTTP long-poll hold time so Tampermonkey MV3 serialized GM_xmlhttpRequest queues
+      // never starve /api/monitor/report (4.5s client timeout) even for older tabs.
+      const waitMs = Number.isFinite(waitRaw) ? Math.max(0, Math.min(2200, Math.floor(waitRaw))) : 1800;
       const now = Date.now();
       pruneSquadChannel(chan, now);
 

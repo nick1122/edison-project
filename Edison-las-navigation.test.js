@@ -609,6 +609,23 @@ test('groupHunt reviving waits for 75% HP, switches to backup LAS route on 2nd d
   assert.equal(a.hunt.stage,'reviving','must wait while HP is only 25%');
   assert.match(a.hunt.status,/75%/);
 
+  // 1st death on primary transit map 530 -> enters reviving with 60s rest before retrying primary
+  a.hunt.stage='las-walk';
+  a.hunt.recentDeaths=[];
+  a.hunt.onBackupRoute=false;
+  a.In.mapId=530; a.In.dead=true; a.In.st={hp:0,maxHp:400,level:80,gold:50000};
+  a.groupTick(a.context.now+=240);
+  assert.equal(a.hunt.active,true);
+  assert.equal(a.hunt.stage,'reviving');
+  assert.equal(a.hunt.reviveRestMs,60000,'1st en-route death must rest 60s before retrying primary');
+  assert.equal(a.hunt.onBackupRoute,false);
+  // Revives to full HP in town -> still waits for full 60s rest before retrying
+  a.In.dead=false; a.me.dead=false; a.In.mapId=4; a.In.st={hp:400,maxHp:400,level:80,gold:50000};
+  a.groupTick(a.context.now+=240);
+  a.groupTick(a.context.now+=30000);
+  assert.equal(a.hunt.stage,'reviving','must keep resting at 30s even at 100% HP');
+  assert.match(a.hunt.status,/休息/);
+
   // 2nd death on primary transit map 530 -> switches to backup route (avoidLasMaps=[530], onBackupRoute=true)
   a.hunt.recentDeaths=[a.context.now-30000];
   a.hunt.stage='las-walk';
@@ -619,6 +636,7 @@ test('groupHunt reviving waits for 75% HP, switches to backup LAS route on 2nd d
   assert.equal(a.hunt.onBackupRoute,true);
   assert.deepEqual([...a.hunt.resumeOpts.avoidLasMaps],[530]);
   assert.equal(a.hunt.resumeOpts.onBackupRoute,true);
+  assert.equal(a.hunt.reviveRestMs,12000,'backup route switch uses short recovery cooldown');
 
   // 1st death while on backup route -> immediate hard stop + safe town revive
   a.hunt.stage='las-walk';
@@ -627,6 +645,27 @@ test('groupHunt reviving waits for 75% HP, switches to backup LAS route on 2nd d
   assert.equal(a.hunt.active,false);
   assert.equal(a.hunt.lastCode,'death-loop-stop');
   assert.equal(reviveCalls,1,'still triggers safe town revive before stopping');
+});
+
+test('LAS Dijkstra and current hop route around intermediate danger maps inside the graph',()=>{
+  const a=createGate();
+  a.context.huntRawTeleports=()=>[
+    {id:269,map:530,cost:5900,name:'格蘭肯神殿'},
+    {id:267,map:461,cost:4900,name:'黑魔法研究室'}
+  ];
+  a.In.mapId=4;
+  a.In.st={hp:400,maxHp:400,level:80,gold:50000};
+  // Normally 530→536→467→472. Mark intermediate map 536 (NOT warp 530!) as dangerous.
+  a.nav.markDanger(536,'primary-2-deaths',600000,a.context.now);
+  const plan=a.nav.plan(472,a.In);
+  assert.equal(plan.ok,true);
+  assert.equal(plan.avoidedDanger,true);
+  assert.ok(!plan.route.path.includes(536),'alternative LAS route must bypass dangerous intermediate map 536');
+  assert.equal(plan.warp.id,267,'must switch from 530→536 route to 267 (461→462→463→467→472)');
+  // Mid-journey hop while standing on 461 also avoids any marked intermediate danger map
+  a.In.mapId=461; a.me.x=32740; a.me.y=32840;
+  const hop=a.nav.hop(a.In,472,a.hunt);
+  assert.equal(hop.to,462);
 });
 
 test('LAS cross-map transit proactively consumes class-matched Stage-2 speed items and respects active buff/priority',()=>{

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -16,15 +17,28 @@ public sealed class SpotCatalogChoice
     public override string ToString() => Label;
 }
 
+public sealed class SpotProfileCopyChoice
+{
+    public string CharKey { get; init; } = "";
+    public string Label { get; init; } = "";
+    public CharSpotProfile Profile { get; init; } = new();
+    public override string ToString() => Label;
+}
+
 public partial class CharSpotEditorWindow : Window
 {
     private readonly CharacterTelemetry _char;
+    private readonly List<CharacterTelemetry> _liveChars;
     private readonly List<SpotCatalogChoice> _catalog;
     private readonly List<string> _nativePresets;
     private readonly Func<Dictionary<string, object?>, Task<bool>> _onSaveAsync;
     private readonly Func<string, Task<bool>> _onResetTrackAsync;
     private readonly Func<string, Task<bool>>? _onCopyToCheckedAsync;
+    private readonly Func<CharSpotDest, Task<bool>>? _onSaveGlobalCustomAsync;
+    private readonly Func<string, JsonElement?, string?, (bool Accepted, bool Cleared, JsonElement? Patch)>? _onEditSpotAuto;
     private readonly List<CharSpotDest> _favs = new();
+    private JsonElement? _primaryAutoCfg;
+    private JsonElement? _backupAutoCfg;
     private bool _hydrating;
 
     public CharSpotEditorWindow(
@@ -35,15 +49,23 @@ public partial class CharSpotEditorWindow : Window
         Func<Dictionary<string, object?>, Task<bool>> onSaveAsync,
         Func<string, Task<bool>> onResetTrackAsync,
         int otherCheckedCount = 0,
-        Func<string, Task<bool>>? onCopyToCheckedAsync = null)
+        Func<string, Task<bool>>? onCopyToCheckedAsync = null,
+        Func<CharSpotDest, Task<bool>>? onSaveGlobalCustomAsync = null,
+        Dictionary<string, CharSpotProfile>? allProfiles = null,
+        Func<string, JsonElement?, string?, (bool Accepted, bool Cleared, JsonElement? Patch)>? onEditSpotAuto = null,
+        List<CharacterTelemetry>? liveChars = null)
     {
         InitializeComponent();
         _char = ch;
+        _liveChars = liveChars ?? new List<CharacterTelemetry> { ch };
         _catalog = catalog;
         _nativePresets = nativePresets;
         _onSaveAsync = onSaveAsync;
         _onResetTrackAsync = onResetTrackAsync;
         _onCopyToCheckedAsync = onCopyToCheckedAsync;
+        _onSaveGlobalCustomAsync = onSaveGlobalCustomAsync;
+        _onEditSpotAuto = onEditSpotAuto;
+        if (SaveGlobalFavBtn != null) SaveGlobalFavBtn.Visibility = _onSaveGlobalCustomAsync != null ? Visibility.Visible : Visibility.Collapsed;
         if (otherCheckedCount > 0 && _onCopyToCheckedAsync != null && SaveApplyCheckedBtn != null)
         {
             SaveApplyCheckedBtn.Content = $"📋 存並套用到已勾選 ({otherCheckedCount}隻)";
@@ -75,9 +97,10 @@ public partial class CharSpotEditorWindow : Window
                 ToiFloor = ch.MapId is >= 101 and <= 200 ? ch.MapId.Value - 100 : 0,
                 AutoMode = ch.EdisonAutoOn ? "edison" : "game",
                 PatrolRadius = 16,
-                ArriveRadius = 2
+                ArriveRadius = 2,
+                NativeAutoPreset = "__active__"
             }
-            : new CharSpotDest());
+            : new CharSpotDest { NativeAutoPreset = "__active__" });
         FillPrimary(initP);
 
         var hasBk = existing?.Backup != null && existing.Backup.Enabled;
@@ -85,11 +108,26 @@ public partial class CharSpotEditorWindow : Window
         if (existing?.Backup != null) FillBackup(existing.Backup);
         BackupFieldsPanel.Opacity = hasBk ? 1.0 : 0.52;
 
-        SelectComboTag(OnLimitCombo, existing?.OnLimitAction ?? "rest");
+        SelectComboTag(DriftModeCombo, existing?.DriftMode ?? "");
+        SelectComboTag(RoutePolicyCombo, string.IsNullOrWhiteSpace(existing?.RoutePolicy) ? "retry-2-switch" : existing.RoutePolicy);
         DriftBox.Text = existing?.DriftRadius?.ToString() ?? "";
+        ChkCountLeashAsDrift.IsChecked = existing?.CountLeashAsDrift ?? false;
+        SelectComboTag(OnLimitCombo, existing?.OnLimitAction ?? "rest");
+        ChkPvpSwitchBackup.IsChecked = existing?.SwitchBackupOnPvpTown ?? true;
+        AutoReturnMinBox.Text = (existing?.AutoReturnPrimaryMin ?? 0).ToString();
+        SelectComboTag(BackupPvpCombo, existing?.BackupPvpAction ?? "rest");
         MaxRetBox.Text = existing?.MaxReturns?.ToString() ?? "";
         DelayBox.Text = existing?.RetryDelaySec?.ToString() ?? "";
         MinHpBox.Text = (existing?.MinHpToReturnPct ?? 60).ToString();
+        MinMpBox.Text = (existing?.MinMpToReturnPct ?? 0).ToString();
+        MaxWeightBox.Text = (existing?.MaxWeightToDepartPct ?? 0).ToString();
+        LowYieldMinBox.Text = (existing?.LowYieldFailoverMin ?? 0).ToString();
+        MaxCrowdBox.Text = (existing?.MaxCrowdPlayers ?? 0).ToString();
+        CrowdMinBox.Text = Math.Max(1, existing?.CrowdFailoverMin ?? 5).ToString();
+        EvadeHostilesBox.Text = (existing?.EvadeHostilesCount ?? 0).ToString();
+        RotateMinBox.Text = (existing?.RotateIntervalMin ?? 0).ToString();
+        MinHpPotsBox.Text = (existing?.MinHpPotsToDepart ?? 0).ToString();
+        MinTpScrollsBox.Text = (existing?.MinTpScrollsToDepart ?? 0).ToString();
         MinGoldBox.Text = (existing?.MinGoldToDepart ?? 0).ToString();
         ChkSched.IsChecked = existing?.ScheduleEnabled ?? false;
         HoursBox.Text = string.IsNullOrWhiteSpace(existing?.ActiveHours) ? "00:00-24:00" : existing.ActiveHours;
@@ -98,8 +136,33 @@ public partial class CharSpotEditorWindow : Window
         NoteBox.Text = existing?.Note ?? "";
 
         if (existing?.Favorites != null) _favs.AddRange(existing.Favorites);
+        PopulateCopyFromProfiles(allProfiles);
         RenderFavs();
+        RenderAutoBadges(PrimaryAutoBadgesWrap, ClearPrimaryAutoBtn, _primaryAutoCfg);
+        RenderAutoBadges(BackupAutoBadgesWrap, ClearBackupAutoBtn, _backupAutoCfg);
         _hydrating = false;
+    }
+
+    private void PopulateCopyFromProfiles(Dictionary<string, CharSpotProfile>? allProfiles)
+    {
+        if (CopyFromCharCombo == null) return;
+        var selfKey = string.IsNullOrWhiteSpace(_char.CharKey) ? _char.TabId : _char.CharKey;
+        var items = new List<object> { "📋 套用他角範本…" };
+        if (allProfiles != null)
+        {
+            foreach (var kv in allProfiles.OrderBy(k => k.Value.CharName ?? k.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (string.Equals(kv.Key, selfKey, StringComparison.Ordinal)) continue;
+                var p = kv.Value;
+                if (p?.Primary == null) continue;
+                var nm = string.IsNullOrWhiteSpace(p.CharName) ? kv.Key : Fmt.CleanCharName(p.CharName);
+                var sp = string.IsNullOrWhiteSpace(p.Primary.SpotName) ? $"圖{p.Primary.MapId}" : p.Primary.SpotName;
+                items.Add(new SpotProfileCopyChoice { CharKey = kv.Key, Label = $"{nm} → {sp}", Profile = p });
+            }
+        }
+        CopyFromCharCombo.ItemsSource = items;
+        CopyFromCharCombo.SelectedIndex = 0;
+        CopyFromCharCombo.Visibility = items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void PopulateCatalog(ComboBox cb, string filter)
@@ -116,12 +179,27 @@ public partial class CharSpotEditorWindow : Window
         cb.SelectedIndex = 0;
     }
 
+    private const string FollowActivePresetLabel = "⚙ 按照內建AUTO設置";
+    private const string NoPresetLabel = "（不套用預設）";
+
     private void PopulatePresets(ComboBox cb)
     {
-        var items = new List<string> { "（不套用預設）" };
+        var items = new List<string> { FollowActivePresetLabel, NoPresetLabel };
         items.AddRange(_nativePresets);
         cb.ItemsSource = items;
         cb.SelectedIndex = 0;
+    }
+
+    private static string PresetValueToLabel(string? raw) =>
+        string.Equals(raw, "__active__", StringComparison.Ordinal) ? FollowActivePresetLabel
+        : (string.IsNullOrWhiteSpace(raw) ? NoPresetLabel : raw);
+
+    private static string PresetComboToValue(ComboBox cb)
+    {
+        var s = cb.SelectedItem?.ToString() ?? "";
+        if (s == FollowActivePresetLabel) return "__active__";
+        if (string.IsNullOrWhiteSpace(s) || s == NoPresetLabel) return "";
+        return s;
     }
 
     private static void SelectComboTag(ComboBox cb, string tag)
@@ -151,8 +229,10 @@ public partial class CharSpotEditorWindow : Window
         PPatrolBox.Text = d.PatrolRadius.ToString();
         PArriveBox.Text = d.ArriveRadius.ToString();
         PTightChk.IsChecked = d.TightPack;
-        PPresetCombo.SelectedItem = string.IsNullOrWhiteSpace(d.NativeAutoPreset) ? "（不套用預設）" : d.NativeAutoPreset;
+        PPresetCombo.SelectedItem = PresetValueToLabel(d.NativeAutoPreset);
         if (PPresetCombo.SelectedIndex < 0) PPresetCombo.SelectedIndex = 0;
+        _primaryAutoCfg = d.NativeAutoConfig.HasValue && d.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object ? d.NativeAutoConfig.Value.Clone() : null;
+        RenderAutoBadges(PrimaryAutoBadgesWrap, ClearPrimaryAutoBtn, _primaryAutoCfg);
     }
 
     private void FillBackup(CharSpotDest d)
@@ -164,8 +244,42 @@ public partial class CharSpotEditorWindow : Window
         BTpBox.Text = d.TeleportId.ToString();
         SelectComboTag(BAutoCombo, d.AutoMode ?? "game");
         BPatrolBox.Text = d.PatrolRadius.ToString();
-        BPresetCombo.SelectedItem = string.IsNullOrWhiteSpace(d.NativeAutoPreset) ? "（不套用預設）" : d.NativeAutoPreset;
+        BPresetCombo.SelectedItem = PresetValueToLabel(d.NativeAutoPreset);
         if (BPresetCombo.SelectedIndex < 0) BPresetCombo.SelectedIndex = 0;
+        _backupAutoCfg = d.NativeAutoConfig.HasValue && d.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object ? d.NativeAutoConfig.Value.Clone() : null;
+        RenderAutoBadges(BackupAutoBadgesWrap, ClearBackupAutoBtn, _backupAutoCfg);
+    }
+
+    private static void RenderAutoBadges(WrapPanel? panel, Button? clearBtn, JsonElement? cfg)
+    {
+        if (panel == null) return;
+        panel.Children.Clear();
+        var badges = GroupAutoSettingsWindow.BuildPatchBadges(cfg);
+        if (clearBtn != null) clearBtn.Visibility = badges.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (badges.Count == 0)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = "尚未設定此點專屬 AUTO（抵達時套用上方預設檔或維持角色原本遊戲設定）",
+                Foreground = Fmt.BrushOf("#7E8DA6"),
+                FontSize = 10.5
+            });
+            return;
+        }
+        foreach (var (lbl, bg, fg) in badges)
+        {
+            var pill = new Border
+            {
+                Background = Fmt.BrushOf(bg),
+                BorderBrush = Fmt.BrushOf(fg),
+                BorderThickness = new Thickness(0.7),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(6, 1.5, 6, 1.5),
+                Margin = new Thickness(0, 1, 4, 1)
+            };
+            pill.Child = new TextBlock { Text = lbl, Foreground = Fmt.BrushOf(fg), FontSize = 10.5, FontWeight = FontWeights.SemiBold };
+            panel.Children.Add(pill);
+        }
     }
 
     private CharSpotDest? ReadPrimary()
@@ -175,7 +289,7 @@ public partial class CharSpotEditorWindow : Window
         int tp = int.TryParse(PTpBox.Text.Trim(), out var t) ? Math.Max(0, t) : 0;
         if (!mapId.HasValue && toi > 0) mapId = 100 + toi;
         if (!mapId.HasValue && tp <= 0) return null;
-        var preset = PPresetCombo.SelectedIndex > 0 ? (PPresetCombo.SelectedItem?.ToString() ?? "") : "";
+        var preset = PresetComboToValue(PPresetCombo);
         return new CharSpotDest
         {
             SpotName = PNameBox.Text.Trim(),
@@ -188,7 +302,8 @@ public partial class CharSpotEditorWindow : Window
             PatrolRadius = int.TryParse(PPatrolBox.Text.Trim(), out var pr) ? Math.Clamp(pr, 0, 60) : 16,
             ArriveRadius = int.TryParse(PArriveBox.Text.Trim(), out var ar) ? Math.Clamp(ar, 1, 20) : 2,
             TightPack = PTightChk.IsChecked == true,
-            NativeAutoPreset = preset
+            NativeAutoPreset = preset,
+            NativeAutoConfig = _primaryAutoCfg
         };
     }
 
@@ -197,7 +312,7 @@ public partial class CharSpotEditorWindow : Window
         int? mapId = int.TryParse(BMapBox.Text.Trim(), out var m) ? m : null;
         int tp = int.TryParse(BTpBox.Text.Trim(), out var t) ? Math.Max(0, t) : 0;
         if (!mapId.HasValue && tp <= 0) return null;
-        var preset = BPresetCombo.SelectedIndex > 0 ? (BPresetCombo.SelectedItem?.ToString() ?? "") : "";
+        var preset = PresetComboToValue(BPresetCombo);
         return new CharSpotDest
         {
             Enabled = ChkBackupEn.IsChecked == true,
@@ -210,7 +325,8 @@ public partial class CharSpotEditorWindow : Window
             AutoMode = GetComboTag(BAutoCombo, "game"),
             PatrolRadius = int.TryParse(BPatrolBox.Text.Trim(), out var pr) ? Math.Clamp(pr, 0, 60) : 16,
             ArriveRadius = 2,
-            NativeAutoPreset = preset
+            NativeAutoPreset = preset,
+            NativeAutoConfig = _backupAutoCfg
         };
     }
 
@@ -321,6 +437,204 @@ public partial class CharSpotEditorWindow : Window
         RenderFavs();
     }
 
+    private async void SaveGlobalFavBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_onSaveGlobalCustomAsync == null) return;
+        var p = ReadPrimary();
+        if (p == null) { MessageBox.Show("請先填寫有效的主練功點。", "提示"); return; }
+        SaveGlobalFavBtn.IsEnabled = false;
+        try
+        {
+            if (await _onSaveGlobalCustomAsync(p))
+            {
+                SaveGlobalFavBtn.Content = "✓ 已存全域";
+                await Task.Delay(1200);
+                SaveGlobalFavBtn.Content = "⭐ 存全域常用";
+            }
+        }
+        finally { SaveGlobalFavBtn.IsEnabled = true; }
+    }
+
+    private void CopyFromCharCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_hydrating) return;
+        if (CopyFromCharCombo.SelectedItem is not SpotProfileCopyChoice choice) return;
+        var src = choice.Profile;
+        _hydrating = true;
+        try
+        {
+            if (src.Primary != null) FillPrimary(src.Primary);
+            if (src.Backup != null && src.Backup.Enabled)
+            {
+                FillBackup(src.Backup);
+                ChkBackupEn.IsChecked = true;
+                BackupFieldsPanel.Opacity = 1.0;
+            }
+            SelectComboTag(OnLimitCombo, src.OnLimitAction ?? "rest");
+            SelectComboTag(RoutePolicyCombo, string.IsNullOrWhiteSpace(src.RoutePolicy) ? "retry-2-switch" : src.RoutePolicy);
+            ChkPvpSwitchBackup.IsChecked = src.SwitchBackupOnPvpTown;
+            AutoReturnMinBox.Text = src.AutoReturnPrimaryMin.ToString();
+            SelectComboTag(BackupPvpCombo, src.BackupPvpAction ?? "rest");
+            DriftBox.Text = src.DriftRadius?.ToString() ?? "";
+            MaxRetBox.Text = src.MaxReturns?.ToString() ?? "";
+            DelayBox.Text = src.RetryDelaySec?.ToString() ?? "";
+            MinHpBox.Text = src.MinHpToReturnPct.ToString();
+            MinGoldBox.Text = src.MinGoldToDepart.ToString();
+            ChkSched.IsChecked = src.ScheduleEnabled;
+            HoursBox.Text = string.IsNullOrWhiteSpace(src.ActiveHours) ? "00:00-24:00" : src.ActiveHours;
+            if (!string.IsNullOrWhiteSpace(src.GroupTag)) GroupBox.Text = src.GroupTag;
+            CopyFromCharCombo.SelectedIndex = 0;
+        }
+        finally { _hydrating = false; }
+    }
+
+    private void NudgePrimaryCoord_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string raw) return;
+        var parts = raw.Split(',');
+        if (parts.Length != 2 || !int.TryParse(parts[0], out var dx) || !int.TryParse(parts[1], out var dy)) return;
+        var curX = int.TryParse(PXBox.Text.Trim(), out var x) && x > 0 ? x : (_char.X ?? 0);
+        var curY = int.TryParse(PYBox.Text.Trim(), out var y) && y > 0 ? y : (_char.Y ?? 0);
+        if (curX <= 0 && curY <= 0) { MessageBox.Show("請先填入或帶入有效座標才能微調。", "提示"); return; }
+        PXBox.Text = Math.Max(1, curX + dx).ToString();
+        PYBox.Text = Math.Max(1, curY + dy).ToString();
+    }
+
+    private void GuardPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string preset) return;
+        if (preset == "freemap")
+        {
+            SelectComboTag(DriftModeCombo, "free-map");
+            DriftBox.Text = "0";
+            ChkCountLeashAsDrift.IsChecked = false;
+            MaxRetBox.Text = "3";
+            DelayBox.Text = "8";
+            MinHpBox.Text = "60";
+            MinMpBox.Text = "0";
+            SelectComboTag(OnLimitCombo, "fallback");
+        }
+        else if (preset == "caster")
+        {
+            SelectComboTag(DriftModeCombo, "free-map");
+            DriftBox.Text = "0";
+            ChkCountLeashAsDrift.IsChecked = false;
+            MaxRetBox.Text = "3";
+            DelayBox.Text = "8";
+            MinHpBox.Text = "70";
+            MinMpBox.Text = "65";
+            MaxWeightBox.Text = "75";
+            SelectComboTag(OnLimitCombo, "fallback");
+        }
+        else if (preset == "safe")
+        {
+            DriftBox.Text = "24";
+            MaxRetBox.Text = "2";
+            DelayBox.Text = "10";
+            MinHpBox.Text = "70";
+            SelectComboTag(OnLimitCombo, "fallback");
+        }
+        else if (preset == "aggro")
+        {
+            DriftBox.Text = "32";
+            MaxRetBox.Text = "5";
+            DelayBox.Text = "6";
+            MinHpBox.Text = "55";
+            SelectComboTag(OnLimitCombo, "keep");
+        }
+        else if (preset == "steady")
+        {
+            DriftBox.Text = "28";
+            MaxRetBox.Text = "3";
+            DelayBox.Text = "8";
+            MinHpBox.Text = "65";
+            SelectComboTag(OnLimitCombo, "rest");
+        }
+    }
+
+    private void SchedPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string hrs) return;
+        HoursBox.Text = hrs;
+        ChkSched.IsChecked = hrs != "00:00-24:00";
+    }
+
+    private void EditPrimaryAuto_Click(object sender, RoutedEventArgs e)
+    {
+        if (_onEditSpotAuto == null) return;
+        var spotTitle = $"主點：{(string.IsNullOrWhiteSpace(PNameBox.Text) ? $"圖{PMapBox.Text}" : PNameBox.Text.Trim())}（{Fmt.CleanCharName(_char.CharName)}）";
+        var res = _onEditSpotAuto(spotTitle, _primaryAutoCfg, _char.TabId);
+        if (!res.Accepted) return;
+        _primaryAutoCfg = res.Cleared ? null : res.Patch;
+        RenderAutoBadges(PrimaryAutoBadgesWrap, ClearPrimaryAutoBtn, _primaryAutoCfg);
+    }
+
+    private void EditBackupAuto_Click(object sender, RoutedEventArgs e)
+    {
+        if (_onEditSpotAuto == null) return;
+        var spotTitle = $"備用點：{(string.IsNullOrWhiteSpace(BNameBox.Text) ? $"圖{BMapBox.Text}" : BNameBox.Text.Trim())}（{Fmt.CleanCharName(_char.CharName)}）";
+        var res = _onEditSpotAuto(spotTitle, _backupAutoCfg ?? _primaryAutoCfg, _char.TabId);
+        if (!res.Accepted) return;
+        _backupAutoCfg = res.Cleared ? null : res.Patch;
+        if (_backupAutoCfg != null) { ChkBackupEn.IsChecked = true; BackupFieldsPanel.Opacity = 1.0; }
+        RenderAutoBadges(BackupAutoBadgesWrap, ClearBackupAutoBtn, _backupAutoCfg);
+    }
+
+    private void QuickPrimaryAutoScenario_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string key) return;
+        _primaryAutoCfg = GroupAutoSettingsWindow.ToJsonElement(GroupAutoSettingsWindow.BuildScenarioPatch(key));
+        RenderAutoBadges(PrimaryAutoBadgesWrap, ClearPrimaryAutoBtn, _primaryAutoCfg);
+    }
+
+    private void QuickBackupAutoScenario_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string key) return;
+        _backupAutoCfg = GroupAutoSettingsWindow.ToJsonElement(GroupAutoSettingsWindow.BuildScenarioPatch(key));
+        ChkBackupEn.IsChecked = true;
+        BackupFieldsPanel.Opacity = 1.0;
+        RenderAutoBadges(BackupAutoBadgesWrap, ClearBackupAutoBtn, _backupAutoCfg);
+    }
+
+    private void GrabLivePrimaryAuto_Click(object sender, RoutedEventArgs e)
+    {
+        var live = GroupAutoSettingsWindow.ExtractPatchFromCharLive(_char);
+        if (live == null) { MessageBox.Show("此角色尚未回報遊戲內建 AUTO 設定，請確認角色已進遊戲。", "提示"); return; }
+        _primaryAutoCfg = GroupAutoSettingsWindow.ToJsonElement(live);
+        RenderAutoBadges(PrimaryAutoBadgesWrap, ClearPrimaryAutoBtn, _primaryAutoCfg);
+    }
+
+    private void GrabLiveBackupAuto_Click(object sender, RoutedEventArgs e)
+    {
+        var live = GroupAutoSettingsWindow.ExtractPatchFromCharLive(_char);
+        if (live == null) { MessageBox.Show("此角色尚未回報遊戲內建 AUTO 設定，請確認角色已進遊戲。", "提示"); return; }
+        _backupAutoCfg = GroupAutoSettingsWindow.ToJsonElement(live);
+        ChkBackupEn.IsChecked = true;
+        BackupFieldsPanel.Opacity = 1.0;
+        RenderAutoBadges(BackupAutoBadgesWrap, ClearBackupAutoBtn, _backupAutoCfg);
+    }
+
+    private void CopyPrimaryAutoToBackup_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_primaryAutoCfg.HasValue) { MessageBox.Show("主點尚未設定專屬 AUTO。", "提示"); return; }
+        _backupAutoCfg = _primaryAutoCfg.Value.Clone();
+        ChkBackupEn.IsChecked = true;
+        BackupFieldsPanel.Opacity = 1.0;
+        RenderAutoBadges(BackupAutoBadgesWrap, ClearBackupAutoBtn, _backupAutoCfg);
+    }
+
+    private void ClearPrimaryAuto_Click(object sender, RoutedEventArgs e)
+    {
+        _primaryAutoCfg = null;
+        RenderAutoBadges(PrimaryAutoBadgesWrap, ClearPrimaryAutoBtn, _primaryAutoCfg);
+    }
+
+    private void ClearBackupAuto_Click(object sender, RoutedEventArgs e)
+    {
+        _backupAutoCfg = null;
+        RenderAutoBadges(BackupAutoBadgesWrap, ClearBackupAutoBtn, _backupAutoCfg);
+    }
+
     private async Task SubmitAsync(bool dispatchNow, bool alsoCopyToChecked = false)
     {
         var p = ReadPrimary();
@@ -343,11 +657,26 @@ public partial class CharSpotEditorWindow : Window
                 ["primary"] = p,
                 ["backup"] = ReadBackup(),
                 ["favorites"] = _favs,
-                ["driftRadius"] = int.TryParse(DriftBox.Text.Trim(), out var dr) ? (object)Math.Clamp(dr, 6, 150) : null,
+                ["driftMode"] = GetComboTag(DriftModeCombo, ""),
+                ["driftRadius"] = int.TryParse(DriftBox.Text.Trim(), out var dr) ? (object)(dr <= 0 ? 0 : Math.Clamp(dr, 6, 300)) : null,
+                ["countLeashAsDrift"] = ChkCountLeashAsDrift.IsChecked == true,
                 ["maxReturns"] = int.TryParse(MaxRetBox.Text.Trim(), out var mr) ? (object)Math.Clamp(mr, 0, 50) : null,
                 ["retryDelaySec"] = int.TryParse(DelayBox.Text.Trim(), out var dl) ? (object)Math.Clamp(dl, 2, 120) : null,
                 ["onLimitAction"] = GetComboTag(OnLimitCombo, "rest"),
+                ["routePolicy"] = GetComboTag(RoutePolicyCombo, "retry-2-switch"),
+                ["switchBackupOnPvpTown"] = ChkPvpSwitchBackup.IsChecked == true,
+                ["autoReturnPrimaryMin"] = int.TryParse(AutoReturnMinBox.Text.Trim(), out var arm) ? Math.Clamp(arm, 0, 720) : 0,
+                ["backupPvpAction"] = GetComboTag(BackupPvpCombo, "rest"),
                 ["minHpToReturnPct"] = int.TryParse(MinHpBox.Text.Trim(), out var mh) ? Math.Clamp(mh, 0, 95) : 60,
+                ["minMpToReturnPct"] = int.TryParse(MinMpBox.Text.Trim(), out var mmp) ? Math.Clamp(mmp, 0, 95) : 0,
+                ["maxWeightToDepartPct"] = int.TryParse(MaxWeightBox.Text.Trim(), out var mw) ? Math.Clamp(mw, 0, 98) : 0,
+                ["lowYieldFailoverMin"] = int.TryParse(LowYieldMinBox.Text.Trim(), out var ly) ? Math.Clamp(ly, 0, 120) : 0,
+                ["maxCrowdPlayers"] = int.TryParse(MaxCrowdBox.Text.Trim(), out var mcr) ? Math.Clamp(mcr, 0, 50) : 0,
+                ["crowdFailoverMin"] = int.TryParse(CrowdMinBox.Text.Trim(), out var crm) ? Math.Clamp(crm, 1, 60) : 5,
+                ["evadeHostilesCount"] = int.TryParse(EvadeHostilesBox.Text.Trim(), out var evh) ? Math.Clamp(evh, 0, 20) : 0,
+                ["rotateIntervalMin"] = int.TryParse(RotateMinBox.Text.Trim(), out var rtm) ? Math.Clamp(rtm, 0, 720) : 0,
+                ["minHpPotsToDepart"] = int.TryParse(MinHpPotsBox.Text.Trim(), out var mhp) ? Math.Clamp(mhp, 0, 1000) : 0,
+                ["minTpScrollsToDepart"] = int.TryParse(MinTpScrollsBox.Text.Trim(), out var mtp) ? Math.Clamp(mtp, 0, 1000) : 0,
                 ["minGoldToDepart"] = long.TryParse(MinGoldBox.Text.Trim(), out var mg) ? Math.Max(0, mg) : 0,
                 ["scheduleEnabled"] = ChkSched.IsChecked == true,
                 ["activeHours"] = HoursBox.Text.Trim(),
@@ -404,6 +733,55 @@ public partial class CharSpotEditorWindow : Window
     {
         var ck = string.IsNullOrWhiteSpace(_char.CharKey) ? _char.TabId : _char.CharKey;
         await _onResetTrackAsync(ck);
+    }
+
+    private void NudgeBackupCoord_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string tag) return;
+        var parts = tag.Split(',');
+        if (parts.Length != 2 || !int.TryParse(parts[0], out var dx) || !int.TryParse(parts[1], out var dy)) return;
+        var curX = int.TryParse(BXBox.Text.Trim(), out var x) && x > 0 ? x : (_char.X ?? 0);
+        var curY = int.TryParse(BYBox.Text.Trim(), out var y) && y > 0 ? y : (_char.Y ?? 0);
+        if (curX <= 0 || curY <= 0) return;
+        BXBox.Text = Math.Max(1, curX + dx).ToString();
+        BYBox.Text = Math.Max(1, curY + dy).ToString();
+        ChkBackupEn.IsChecked = true;
+        BackupFieldsPanel.Opacity = 1.0;
+    }
+
+    private void OpenPrimaryCoordEditor_Click(object sender, RoutedEventArgs e)
+    {
+        int? m = int.TryParse(PMapBox.Text.Trim(), out var mv) && mv >= 0 ? mv : _char.MapId;
+        int? x = int.TryParse(PXBox.Text.Trim(), out var xv) && xv > 0 ? xv : null;
+        int? y = int.TryParse(PYBox.Text.Trim(), out var yv) && yv > 0 ? yv : null;
+        int patrol = int.TryParse(PPatrolBox.Text.Trim(), out var pr) ? pr : 16;
+        int arrive = int.TryParse(PArriveBox.Text.Trim(), out var ar) ? ar : 2;
+        int drift = int.TryParse(DriftBox.Text.Trim(), out var dr) ? dr : 28;
+        var dlg = new SpotCoordEditorWindow($"主點：{Fmt.CleanCharName(_char.CharName)}", m, x, y, _liveChars, patrol, arrive, drift, 2, showApplyGoButton: false) { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.Result.Accepted)
+        {
+            if (dlg.Result.MapId.HasValue) PMapBox.Text = dlg.Result.MapId.Value.ToString();
+            PXBox.Text = dlg.Result.X?.ToString() ?? "";
+            PYBox.Text = dlg.Result.Y?.ToString() ?? "";
+        }
+    }
+
+    private void OpenBackupCoordEditor_Click(object sender, RoutedEventArgs e)
+    {
+        int? m = int.TryParse(BMapBox.Text.Trim(), out var mv) && mv >= 0 ? mv : _char.MapId;
+        int? x = int.TryParse(BXBox.Text.Trim(), out var xv) && xv > 0 ? xv : null;
+        int? y = int.TryParse(BYBox.Text.Trim(), out var yv) && yv > 0 ? yv : null;
+        int patrol = int.TryParse(BPatrolBox.Text.Trim(), out var pr) ? pr : 16;
+        int drift = int.TryParse(DriftBox.Text.Trim(), out var dr) ? dr : 28;
+        var dlg = new SpotCoordEditorWindow($"備用點：{Fmt.CleanCharName(_char.CharName)}", m, x, y, _liveChars, patrol, 2, drift, 2, showApplyGoButton: false) { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.Result.Accepted)
+        {
+            if (dlg.Result.MapId.HasValue) BMapBox.Text = dlg.Result.MapId.Value.ToString();
+            BXBox.Text = dlg.Result.X?.ToString() ?? "";
+            BYBox.Text = dlg.Result.Y?.ToString() ?? "";
+            ChkBackupEn.IsChecked = true;
+            BackupFieldsPanel.Opacity = 1.0;
+        }
     }
 
     private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();

@@ -85,9 +85,14 @@ test('fp/diag hardening eliminates toString own-property leaks, WebGPU/UA mismat
   assert.match(source,/for\(const reqFile of GUARD_WATCH_FILES\)\{if\(!urlMap\[reqFile\]\)urlMap\[reqFile\]=location\.origin\+'\/js\/'\+reqFile;\}/);
 });
 
-test('S3 20261229kt core, protocol, and guard baselines are updated with prior hashes preserved',()=>{
-  assert.match(source,/__CORE_BASE_S3=Object\.freeze\(\{ver:"20261229kt",byteLen:196266,sha1:"2dd2b06a6ba7"/);
-  assert.match(source,/CORE_AUDITED_SHA1S=new Set\([^\n]{0,260}'ca54c6f5116e'[^\n]{0,260}'35b39715d88d'/);
+test('S3 20261231qa core, protocol, and guard baselines are updated with prior hashes preserved',()=>{
+  assert.match(source,/__CORE_BASE_S3=Object\.freeze\(\{ver:"20261231qa",byteLen:196345,sha1:"2a8d574e91b5"/);
+  assert.match(source,/"hud\.js":"20261231cl"/);
+  assert.match(source,/"collect\.js":"20261231cl"/);
+  assert.match(source,/"market\.js":"20261231cl"/);
+  assert.match(source,/"xmas\.js":"20261231qa"/);
+  assert.match(source,/"collectsrc\.js"/);
+  assert.match(source,/CORE_AUDITED_SHA1S=new Set\([^\n]{0,260}'2dd2b06a6ba7'[^\n]{0,260}'ca54c6f5116e'[^\n]{0,260}'35b39715d88d'/);
   assert.match(source,/s3:Object\.freeze\(\{ver:'20261228kb',byteLen:69711,sha1:'a7953fa1553d',sha256:'ee48ab4a5637bb8c'\}\)/);
   assert.match(source,/PROTO_AUDITED_SHA1S=new Set\([^\n]{0,260}'34a12a5aea33'[^\n]{0,260}'0d3e8cdcff05'/);
   assert.match(source,/'xmaslogin\.js':Object\.freeze\(\{sha1:'dffc259a34f2',hits:Object\.freeze\(\[\]\)\}\)/);

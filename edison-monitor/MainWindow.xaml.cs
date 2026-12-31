@@ -85,6 +85,7 @@ public partial class MainWindow : Window
     private int _spotTacSelectedTpId;
     private int _spotTacSelectedToiFloor;
     private string _spotTacSelectedName = "";
+    private JsonElement? _spotTacAutoCfg;
     private bool _syncingSustainedUi;
     private bool _maDiagOpen;
     private string _maDiagAutoOpenedMission = "";
@@ -187,7 +188,7 @@ public partial class MainWindow : Window
     private MonitorSnapshot? _latestSnapshot;
     private MonitorSummary _lastSummary = new();
     private int _lastAutoCnt, _lastIdleCnt, _lastTakeoverCnt, _lastPkCnt, _lastPathCnt, _lastDupCnt, _lastAlertCnt;
-    private int _lastOpTotalCnt, _lastOpNormalCnt, _lastOpAbnormalCnt, _lastOpAutoStopCnt, _lastOpWrongMapCnt, _lastOpOfflineDeadCnt;
+    private int _lastOpTotalCnt, _lastOpNormalCnt, _lastOpAbnormalCnt, _lastOpAutoStopCnt, _lastOpWrongMapCnt, _lastOpOfflineDeadCnt, _lastOpSpotAttentionCnt, _lastOpStandbyCnt;
     private HashSet<string> _lastOpAbnormalKeys = new(StringComparer.Ordinal);
     private List<string> _lastOpAbnormalDetails = new();
     private DeviceIpAuditState _latestDevIpAudit = new();
@@ -236,7 +237,7 @@ public partial class MainWindow : Window
     private string _selectedKey = "";
     private string _lastCheckedAnchorKey = "";
     private bool _pendingShiftCheck;
-    private string _activeTacTab = "move";
+    private string _activeTacTab = "spot";
     private string _activeMaSubTab = "custom";
     private string _selectedLeaderKey = "";
     private volatile string _token = "";
@@ -1151,6 +1152,14 @@ public partial class MainWindow : Window
                 RefreshAutoLootTab();
             }
         }
+        else if (ReferenceEquals(sel, NativeAutoTabItem))
+        {
+            if (_nativeAutoTabDirty)
+            {
+                _nativeAutoTabDirty = false;
+                RefreshNativeAutoTab();
+            }
+        }
         else if (ReferenceEquals(sel, BagSettingsTabItem))
         {
             if (_bagTabDirty)
@@ -1368,6 +1377,8 @@ public partial class MainWindow : Window
             try
             {
                 _savedGroupNativeAutoPatch = JsonSerializer.Deserialize<Dictionary<string, object?>>(snap.GroupAutoActive.Value.GetRawText(), JsonOpts);
+                if (_savedGroupNativeAutoPatch != null && _nativeAutoEditorReady)
+                    NativeAutoTabEditor?.HydrateFromPatch(_savedGroupNativeAutoPatch, "伺服器同步配置");
                 UpdateGhApplyNaUi();
             }
             catch { }
@@ -1395,6 +1406,7 @@ public partial class MainWindow : Window
         _analyticsTabDirty = true;
         _aiTabDirty = true;
         _lootTabDirty = true;
+        _nativeAutoTabDirty = true;
         _bagTabDirty = true;
         _petTabDirty = true;
         _leaderTabDirty = true;
@@ -5308,7 +5320,7 @@ public partial class MainWindow : Window
         }
 
         var petSig = $"{flt}|{q}|{allPets.Count}|" + string.Join(";", petFiltered.Select(p =>
-            $"{p.TabId}:{p.Collar}:{p.CompId}:{p.State}:{p.Hp}:{p.Mhp}:{p.Food}:{p.Pct}:{p.Pot}:{p.Heal}:{(p.Green ? 1 : 0)}:{p.Gmode}:{(p.Revive ? 1 : 0)}:{p.ReviveMode}:{(p.Summon ? 1 : 0)}:{p.St}:{p.PetMpPct}:{(p.DeathPauseOn ? 1 : 0)}"));
+            $"{p.TabId}:{p.CharName}:{p.Collar}:{p.CompId}:{p.Name}:{p.Lv}:{p.State}:{p.Hp}:{p.Mhp}:{p.Food}:{p.Pct}:{p.Pot}:{p.Heal}:{(p.Green ? 1 : 0)}:{p.Gmode}:{(p.Revive ? 1 : 0)}:{p.ReviveMode}:{(p.Summon ? 1 : 0)}:{p.St}:{p.PetMpPct}:{(p.DeathPauseOn ? 1 : 0)}"));
         if (string.Equals(petSig, _lastPetRenderSig, StringComparison.Ordinal)) return;
         _lastPetRenderSig = petSig;
 
@@ -5571,9 +5583,17 @@ public partial class MainWindow : Window
         {
             var spanTxt = res.MaxDelayMs > 0 ? $"（擬人錯峰 {res.MinDelayMs / 1000.0:0.1}~{res.MaxDelayMs / 1000.0:0.1}s）" : "";
             ShowToast($"🐾 已下發【{actionTitle}】至 {res.DispatchedCount} 位角色 {spanTxt}", 5);
-            await Task.Delay(Math.Clamp(res.MaxDelayMs + 750, 700, 5000));
+            var firstDelay = Math.Clamp(res.MaxDelayMs + 900, 900, 5000);
+            await Task.Delay(firstDelay);
             if (_wsConnected) await SendWsJsonAsync("{\"type\":\"refresh\"}", _cts.Token);
             RefreshPetSettingsTab();
+            var tailDelay = Math.Min(22000, res.MaxDelayMs + 1800) - firstDelay;
+            if (tailDelay > 600)
+            {
+                await Task.Delay(tailDelay);
+                if (_wsConnected) await SendWsJsonAsync("{\"type\":\"refresh\"}", _cts.Token);
+                RefreshPetSettingsTab();
+            }
         }
         else
         {
@@ -6072,11 +6092,20 @@ public partial class MainWindow : Window
         }
         foreach (var l in _customLocations)
         {
+            var hasAuto = l.NativeAutoConfig.HasValue && l.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object;
             list.Add(new SpotCatalogChoice
             {
                 Key = $"cu:{l.Id}",
-                Label = $"⭐ [常用] {FormatSpotXy(l.Name, l.X, l.Y)} [圖{l.MapId}]",
-                Dest = new CharSpotDest { SpotName = l.Name, MapId = l.MapId, MapName = string.IsNullOrWhiteSpace(l.MapName) ? l.Name : l.MapName, X = l.X, Y = l.Y, TeleportId = l.TeleportId, ToiFloor = l.ToiFloor, AutoMode = string.IsNullOrWhiteSpace(l.DefaultAutoMode) ? "game" : l.DefaultAutoMode, PatrolRadius = 16, ArriveRadius = 2 }
+                Label = $"⭐ [常用] {FormatSpotXy(l.Name, l.X, l.Y)} [圖{l.MapId}]{(hasAuto ? " ⚙專屬AUTO" : "")}",
+                Dest = new CharSpotDest
+                {
+                    SpotName = l.Name, MapId = l.MapId, MapName = string.IsNullOrWhiteSpace(l.MapName) ? l.Name : l.MapName,
+                    X = l.X, Y = l.Y, TeleportId = l.TeleportId, ToiFloor = l.ToiFloor,
+                    AutoMode = string.IsNullOrWhiteSpace(l.DefaultAutoMode) ? "game" : l.DefaultAutoMode,
+                    PatrolRadius = 16, ArriveRadius = 2,
+                    NativeAutoPreset = l.NativeAutoPreset ?? "",
+                    NativeAutoConfig = hasAuto ? l.NativeAutoConfig!.Value.Clone() : null
+                }
             });
         }
         foreach (var b in _huntBookmarks)
@@ -6139,7 +6168,7 @@ public partial class MainWindow : Window
         if (doc.RootElement.TryGetProperty("charSpots", out var csEl))
         {
             var parsed = JsonSerializer.Deserialize<MonitorCharSpotsState>(csEl.GetRawText());
-            if (parsed != null) { _charSpots = parsed; SyncCharSpotsUi(); }
+            if (parsed != null) { _charSpots = parsed; SyncCharSpotsUi(); RefreshSpotTacLiveStatsUi(); }
         }
         if (subPath == "/dispatch")
         {
@@ -6166,6 +6195,26 @@ public partial class MainWindow : Window
             ShowToast(okToast, 4.0);
         }
         return _charSpots;
+    }
+
+    private (bool Accepted, bool Cleared, JsonElement? Patch) OpenSpotAutoDialog(string spotTitle, JsonElement? existing, string? preselectTabId = null)
+    {
+        var initDict = GroupAutoSettingsWindow.FromJsonElement(existing);
+        var win = new GroupAutoSettingsWindow(
+            $"🎯 練功點：{spotTitle}",
+            _latestChars.ToList(),
+            _groupAutoPresets.ToList(),
+            initDict,
+            (_, _, _, _) => Task.FromResult("已套用至此練功點"),
+            SaveOrDeleteAutoPresetAsync,
+            _latestChars.ToList(),
+            preselectTabId,
+            spotTitle)
+        { Owner = this };
+        var ok = win.ShowDialog() == true;
+        if (!ok) return (false, false, existing);
+        if (win.ClearedSpotAuto) return (true, true, null);
+        return (true, false, GroupAutoSettingsWindow.ToJsonElement(win.CurrentPatch));
     }
 
     private async Task<MonitorCharSpotsState?> OpenCharSpotEditorForCharAsync(CharacterTelemetry ch)
@@ -6195,7 +6244,11 @@ public partial class MainWindow : Window
                 copySchedule = true,
                 copyGroupTag = true,
                 autoSpreadRadius = 2
-            }, $"📋 已同步複製練功點設定至主頁已勾選的 {otherChecked.Length} 隻角色")) != null)
+            }, $"📋 已同步複製練功點設定至主頁已勾選的 {otherChecked.Length} 隻角色")) != null,
+            SaveDestAsGlobalCustomLocationAsync,
+            _charSpots.Spots,
+            OpenSpotAutoDialog,
+            _latestChars.ToList())
         { Owner = this };
         win.ShowDialog();
         await Task.CompletedTask;
@@ -6297,6 +6350,66 @@ public partial class MainWindow : Window
         return dlg.ShowDialog() == true ? tb.Text : null;
     }
 
+    private async Task<List<CustomLocationItem>?> PostCustomLocationApiAsync(Dictionary<string, object?> body)
+    {
+        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+        if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return null; }
+        var (_, txt) = await PostMonitorJsonAsync("/api/monitor/locations", body);
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(txt) ? "{}" : txt);
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+        if (ok && root.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+        {
+            _customLocations = JsonSerializer.Deserialize<List<CustomLocationItem>>(itemsEl.GetRawText(), JsonOpts) ?? _customLocations;
+            _spotTacChipsSig = "";
+            _spotTacCatalogSig = "";
+            RefreshSpotTacUi();
+            var msg = root.TryGetProperty("msg", out var mEl) ? (mEl.GetString() ?? "") : "";
+            if (!string.IsNullOrWhiteSpace(msg)) ShowToast(msg, 3.0);
+            return _customLocations.ToList();
+        }
+        var errMsg = root.TryGetProperty("msg", out var eEl) ? (eEl.GetString() ?? "") : (root.TryGetProperty("error", out var erEl) ? (erEl.GetString() ?? "") : "操作失敗");
+        ShowToast($"⚠ 練功點清單操作失敗：{errMsg}");
+        return null;
+    }
+
+    private void OpenSpotLibraryDialog(Window? owner = null, string[]? explicitTargets = null, string? explicitScopeLabel = null)
+    {
+        var scopeLbl = !string.IsNullOrWhiteSpace(explicitScopeLabel)
+            ? explicitScopeLabel
+            : (SelectionScopeText?.Text ?? "全部在線角色");
+        var presets = _groupAutoPresets.Select(p => p.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
+        var win = new SpotLibraryWindow(
+            _customLocations,
+            () => _latestChars.ToList(),
+            BuildSpotCatalogChoices(),
+            presets,
+            scopeLbl,
+            PostCustomLocationApiAsync,
+            async (req, msg) =>
+            {
+                if (!req.ContainsKey("targets"))
+                {
+                    if (explicitTargets != null && explicitTargets.Length > 0)
+                    {
+                        req["targets"] = explicitTargets;
+                    }
+                    else
+                    {
+                        if (!ResolveBulkTargets(out var targets, out _, out _, out _)) return false;
+                        if (targets is not string) req["targets"] = targets;
+                    }
+                }
+                return (await PostCharSpotsApiAsync("/batch", req, msg)) != null;
+            },
+            OpenSpotAutoDialog,
+            () => _charSpots)
+        { Owner = owner ?? this };
+        win.ShowDialog();
+    }
+
+    private void OpenSpotLibrary_Click(object sender, RoutedEventArgs e) => OpenSpotLibraryDialog(this);
+
     private void CharSpotOpenManager_Click(object sender, RoutedEventArgs e)
     {
         var win = new CharSpotManagerWindow(
@@ -6326,7 +6439,9 @@ public partial class MainWindow : Window
             },
             ch => OpenCharSpotEditorForCharAsync(ch),
             _checkedKeys.ToList(),
-            _groupAutoPresets.Select(p => p.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList())
+            _groupAutoPresets.Select(p => p.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList(),
+            OpenSpotAutoDialog,
+            (owner, keys, scopeLbl) => OpenSpotLibraryDialog(owner, keys, scopeLbl))
         { Owner = this };
         _spotManager = win;
         try { win.ShowDialog(); }
@@ -6425,9 +6540,31 @@ public partial class MainWindow : Window
             SpotTacDestCombo.SelectedIndex = idx;
         }
 
+        if (SpotTacPresetCombo != null)
+        {
+            var hasPriorSelection = SpotTacPresetCombo.Items.Count > 0;
+            var curPresetTag = hasPriorSelection
+                ? ((SpotTacPresetCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "__active__")
+                : "__active__";
+            var pNames = _groupAutoPresets.Select(p => p.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
+            var pSig = string.Join("|", pNames);
+            if (pSig != _spotTacPresetsSig)
+            {
+                _spotTacPresetsSig = pSig;
+                SpotTacPresetCombo.Items.Clear();
+                SpotTacPresetCombo.Items.Add(new ComboBoxItem { Content = "⚙ 按照內建AUTO", Tag = "__active__" });
+                SpotTacPresetCombo.Items.Add(new ComboBoxItem { Content = "預設:不套用", Tag = "" });
+                foreach (var n in pNames) SpotTacPresetCombo.Items.Add(new ComboBoxItem { Content = n, Tag = n });
+                var pi = 0;
+                for (int i = 0; i < SpotTacPresetCombo.Items.Count; i++)
+                    if (SpotTacPresetCombo.Items[i] is ComboBoxItem cbi && string.Equals(cbi.Tag?.ToString(), curPresetTag, StringComparison.Ordinal)) { pi = i; break; }
+                SpotTacPresetCombo.SelectedIndex = pi;
+            }
+        }
+
         if (SpotTacQuickChipsPanel != null)
         {
-            var chipSig = string.Join("|", _customLocations.Take(12).Select(l => $"{l.Id}:{l.Name}:{l.MapId}:{l.X}:{l.Y}"));
+            var chipSig = string.Join("|", _customLocations.Take(16).Select(l => $"{l.Id}:{l.Name}:{l.MapId}:{l.X}:{l.Y}"));
             if (chipSig != _spotTacChipsSig)
             {
                 _spotTacChipsSig = chipSig;
@@ -6436,41 +6573,279 @@ public partial class MainWindow : Window
                 {
                     SpotTacQuickChipsPanel.Children.Add(new TextBlock
                     {
-                        Text = "尚無常用地點（可在「全體前往」按 ⭐ 存點，即可在此一鍵指派）",
+                        Text = "尚無常用地點（輸入或點「📍 帶入」座標後按「⭐ 存常用」，即可在此一鍵指派）",
                         Foreground = Fmt.BrushOf("#7E8DA6"), FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center
                     });
                 }
                 else
                 {
-                    foreach (var loc in _customLocations.Take(12))
+                    foreach (var loc in _customLocations.Take(16))
                     {
                         var item = loc;
+                        var hasLocAuto = item.NativeAutoConfig.HasValue && item.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object;
+                        var locAutoSummary = hasLocAuto ? GroupAutoSettingsWindow.SummarizePatch(item.NativeAutoConfig) : "";
                         var btn = new Button
                         {
-                            Content = $"⭐ {item.Name}",
-                            Style = (Style)FindResource("DarkBtn"),
+                            Content = hasLocAuto ? $"⭐ {item.Name} ⚙" : $"⭐ {item.Name}",
+                            Style = (Style)FindResource(hasLocAuto ? "PrimaryBtn" : "DarkBtn"),
                             Padding = new Thickness(7, 2, 7, 2),
                             FontSize = 10.5,
                             Margin = new Thickness(0, 0, 4, 2),
-                            ToolTip = $"點擊：一鍵將「{item.Name}」[圖{item.MapId}{(item.X.HasValue && item.Y.HasValue ? $" {item.X},{item.Y}" : "")}] 設為作用範圍內各角色專屬練功點"
+                            ToolTip = $"左鍵：設為專屬點 · Shift+左鍵：設點並立即出發 · 右鍵：主點／備用點／編輯專屬AUTO\n「{item.Name}」[圖{item.MapId}{(item.X.HasValue && item.Y.HasValue ? $" {item.X},{item.Y}" : "")}]" + (string.IsNullOrWhiteSpace(locAutoSummary) ? "" : $"\n⚙ 已綁定專屬AUTO：{locAutoSummary}")
                         };
-                        btn.Click += async (_, _) => await SafeUiAsync(async () =>
+                        CharSpotDest BuildChipDest()
                         {
-                            var slot = (SpotTacSlotCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "primary";
                             var auto = (SpotTacAutoCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? (string.IsNullOrWhiteSpace(item.DefaultAutoMode) ? "game" : item.DefaultAutoMode);
-                            var spread = int.TryParse((SpotTacSpreadCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
-                            var dest = new CharSpotDest
+                            var preset = (SpotTacPresetCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "__active__";
+                            if (preset == "__active__" && !string.IsNullOrWhiteSpace(item.NativeAutoPreset)) preset = item.NativeAutoPreset;
+                            var cfg = _spotTacAutoCfg ?? (hasLocAuto ? item.NativeAutoConfig!.Value.Clone() : (JsonElement?)null);
+                            return new CharSpotDest
                             {
                                 SpotName = item.Name, MapId = item.MapId, MapName = string.IsNullOrWhiteSpace(item.MapName) ? item.Name : item.MapName,
                                 X = item.X, Y = item.Y, TeleportId = item.TeleportId, ToiFloor = item.ToiFloor,
-                                AutoMode = auto, PatrolRadius = 16, ArriveRadius = 2
+                                AutoMode = auto, PatrolRadius = 16, ArriveRadius = 2, NativeAutoPreset = preset,
+                                NativeAutoConfig = cfg
                             };
-                            await ExecuteSpotTacAssignAsync(dest, slot, spread, false);
+                        }
+                        btn.Click += async (_, _) => await SafeUiAsync(async () =>
+                        {
+                            var slot = (SpotTacSlotCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "primary";
+                            var spread = int.TryParse((SpotTacSpreadCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
+                            var goNow = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+                            await ExecuteSpotTacAssignAsync(BuildChipDest(), slot, spread, goNow);
                         }, "一鍵套用常用練功點");
+                        var cm = new ContextMenu();
+                        var miPrimary = new MenuItem { Header = $"🎯 設為主練功點：{item.Name}" };
+                        miPrimary.Click += async (_, _) => await SafeUiAsync(async () =>
+                        {
+                            var spread = int.TryParse((SpotTacSpreadCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
+                            await ExecuteSpotTacAssignAsync(BuildChipDest(), "primary", spread, false);
+                        }, "設為主練功點");
+                        var miPrimaryGo = new MenuItem { Header = $"🚀 設為主練功點並立即出發" };
+                        miPrimaryGo.Click += async (_, _) => await SafeUiAsync(async () =>
+                        {
+                            var spread = int.TryParse((SpotTacSpreadCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
+                            await ExecuteSpotTacAssignAsync(BuildChipDest(), "primary", spread, true);
+                        }, "設為主點並出發");
+                        var miBackup = new MenuItem { Header = $"🔀 設為備用練功點：{item.Name}" };
+                        miBackup.Click += async (_, _) => await SafeUiAsync(async () =>
+                        {
+                            var spread = int.TryParse((SpotTacSpreadCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
+                            await ExecuteSpotTacAssignAsync(BuildChipDest(), "backup", spread, false);
+                        }, "設為備用練功點");
+                        var miEditAuto = new MenuItem { Header = $"⚙ 編輯此常用點專屬 AUTO (6區)" };
+                        miEditAuto.Click += async (_, _) => await SafeUiAsync(async () =>
+                        {
+                            var res = OpenSpotAutoDialog($"常用點：{item.Name}", item.NativeAutoConfig);
+                            if (!res.Accepted) return;
+                            var saveBody = new Dictionary<string, object?>
+                            {
+                                ["action"] = "edit",
+                                ["id"] = item.Id,
+                                ["name"] = item.Name,
+                                ["mapId"] = item.MapId,
+                                ["mapName"] = item.MapName,
+                                ["x"] = item.X,
+                                ["y"] = item.Y,
+                                ["teleportId"] = item.TeleportId,
+                                ["toiFloor"] = item.ToiFloor,
+                                ["defaultAutoMode"] = item.DefaultAutoMode,
+                                ["category"] = item.Category,
+                                ["note"] = item.Note,
+                                ["nativeAutoPreset"] = item.NativeAutoPreset,
+                                ["nativeAutoConfig"] = res.Cleared ? null : (object?)res.Patch
+                            };
+                            var (_, txt) = await PostMonitorJsonAsync("/api/monitor/locations", saveBody);
+                            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(txt) ? "{}" : txt);
+                            if (doc.RootElement.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+                            {
+                                _customLocations = JsonSerializer.Deserialize<List<CustomLocationItem>>(itemsEl.GetRawText(), JsonOpts) ?? _customLocations;
+                                _spotTacChipsSig = "";
+                                _spotTacCatalogSig = "";
+                                RefreshSpotTacUi();
+                            }
+                            ShowToast(res.Cleared ? $"🗑 已清除常用點「{item.Name}」專屬 AUTO" : $"⚙ 已儲存常用點「{item.Name}」專屬 AUTO");
+                        }, "編輯常用點專屬AUTO");
+                        cm.Items.Add(miPrimary);
+                        cm.Items.Add(miPrimaryGo);
+                        cm.Items.Add(miBackup);
+                        cm.Items.Add(new Separator());
+                        cm.Items.Add(miEditAuto);
+                        btn.ContextMenu = cm;
                         SpotTacQuickChipsPanel.Children.Add(btn);
                     }
                 }
             }
+        }
+        RefreshSpotTacLiveStatsUi();
+    }
+
+    private string _spotTacLiveStatsSig = "";
+
+    private void RefreshSpotTacLiveStatsUi()
+    {
+        if (SpotTacLiveStatsBorder == null || SpotTacLivePillsPanel == null) return;
+        var stats = _charSpots.SpotStats;
+        if (stats == null || stats.Count == 0)
+        {
+            if (_spotTacLiveStatsSig != "__empty__")
+            {
+                _spotTacLiveStatsSig = "__empty__";
+                SpotTacLiveStatsBorder.Visibility = Visibility.Collapsed;
+                SpotTacLivePillsPanel.Children.Clear();
+            }
+            return;
+        }
+        var sum = _charSpots.Summary;
+        var dzCnt = _charSpots.DangerZones?.Count ?? 0;
+        var kpiGold = (sum?.TotalGoldPerHour ?? 0) >= 1000 ? $"{(sum!.TotalGoldPerHour / 1000.0):0.#}k/h" : $"{sum?.TotalGoldPerHour ?? 0}/h";
+        var dzTag = dzCnt > 0 ? $" · 🚨避險區 {dzCnt}" : "";
+        var kpiTxt = $"📊 即時戰況：總時薪 {kpiGold} · 掛機 {sum?.HuntingCount ?? 0} · 移動 {sum?.MovingCount ?? 0} · 備用 {sum?.FallbackCount ?? 0}{dzTag}（左鍵勾選 · 右鍵指令）";
+        var sig = kpiTxt + "|" + string.Join("|", stats.Select(s => $"{s.Key}:{s.AssignedCount}/{s.MaxCharsPerSpot}:{s.HuntingCount}:{s.TotalGoldPerHour}:{s.Grade}:{s.RiskLevel}:{s.PvpHits1h}:{s.AvgCrowd:0.#}:{s.DangerEvacuated}"));
+        if (sig == _spotTacLiveStatsSig) return;
+        _spotTacLiveStatsSig = sig;
+        SpotTacLiveStatsBorder.Visibility = Visibility.Visible;
+        if (SpotTacFleetKpiText != null) SpotTacFleetKpiText.Text = kpiTxt;
+        SpotTacLivePillsPanel.Children.Clear();
+        foreach (var st in stats.Take(12))
+        {
+            var item = st;
+            var gTxt = item.TotalGoldPerHour >= 1000 ? $"{item.TotalGoldPerHour / 1000.0:0.#}k/h" : $"{item.TotalGoldPerHour}/h";
+            var histG = item.HistAvgGoldPerHour >= 1000 ? $"{item.HistAvgGoldPerHour / 1000.0:0.#}k/h" : $"{item.HistAvgGoldPerHour}/h";
+            var styleKey = item.RiskLevel == "danger" ? "DangerBtn" : ((item.RiskLevel == "warn" || item.OverCapacity) ? "GoldBtn" : "DarkBtn");
+            var riskIcon = item.RiskLevel == "danger" ? "🔴" : (item.RiskLevel == "warn" ? "🟡" : "🟢");
+            var gradeTag = string.IsNullOrEmpty(item.Grade) ? "" : $"[{item.Grade}] ";
+            var capTag = item.MaxCharsPerSpot > 0 ? $"/{item.MaxCharsPerSpot}{(item.OverCapacity ? "⚠" : "")}" : "";
+            var crowdTag = item.AvgCrowd >= 1 ? $" · 👀{item.AvgCrowd:0.#}" : "";
+            var bestClsLbl = item.BestClass == "ranged" ? "遠程較優" : (item.BestClass == "melee" ? "近戰較優" : "均衡");
+            var btn = new Button
+            {
+                Content = $"{riskIcon} {gradeTag}{item.SpotName} · 👥{item.AssignedCount}{capTag} · 💰{gTxt}{crowdTag}",
+                Style = (Style)FindResource(styleKey),
+                Padding = new Thickness(7, 2, 7, 2),
+                FontSize = 10.5,
+                Margin = new Thickness(0, 0, 4, 2),
+                ToolTip = $"【{item.SpotName}】評級 {(string.IsNullOrEmpty(item.Grade) ? "—" : $"{item.Grade} ({item.EfficiencyScore}分)")} · {item.RiskLabel}\n派駐 {item.AssignedCount}{(item.MaxCharsPerSpot > 0 ? $"/{item.MaxCharsPerSpot}上限" : "")} 隻（掛機 {item.HuntingCount} · 移動 {item.MovingCount} · 備用 {item.BackupCount} · 異常 {item.IssueCount}）\n即時總時薪 {gTxt} · 歷史單角均時薪 {histG}（累計 {item.HistHuntMinutes}分 · {bestClsLbl}）\n擊殺 {item.TotalKillsPerHour}/h · 附近玩家 {item.AvgCrowd:0.#} · 1h被攻 {item.PvpHits1h} · 陣亡 {item.DeathsSession}\n左鍵：一鍵勾選本點角色 · 右鍵：啟動／暫停／切備用／全員組隊"
+            };
+            btn.Click += (_, _) =>
+            {
+                var keys = item.CharKeys ?? new List<string>();
+                if (keys.Count == 0) return;
+                _checkedKeys.Clear();
+                foreach (var k in keys) _checkedKeys.Add(k);
+                foreach (var r in _rows) r.IsChecked = _checkedKeys.Contains(KeyOf(r.Raw));
+                UpdateSelectionScopeUi();
+                ShowToast($"🎯 已勾選「{item.SpotName}」的 {keys.Count} 隻角色", 2.6);
+            };
+            var cm = new ContextMenu();
+            var miStart = new MenuItem { Header = $"▶ 啟動「{item.SpotName}」全員 ({item.AssignedCount}隻)" };
+            miStart.Click += async (_, _) => await SafeUiAsync(async () =>
+            {
+                var keys = (item.CharKeys ?? new List<string>()).ToArray();
+                if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "start-auto-hunt", targets = keys, dispatchAfter = true }, $"▶ 已啟動「{item.SpotName}」{keys.Length} 隻角色");
+            }, "啟動練功點全員");
+            var miPause = new MenuItem { Header = $"⏸ 暫停「{item.SpotName}」全員" };
+            miPause.Click += async (_, _) => await SafeUiAsync(async () =>
+            {
+                var keys = (item.CharKeys ?? new List<string>()).ToArray();
+                if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "pause-auto-hunt", targets = keys }, $"⏸ 已暫停「{item.SpotName}」{keys.Length} 隻角色");
+            }, "暫停練功點全員");
+            var miBk = new MenuItem { Header = $"🔀 將「{item.SpotName}」全員切往備用點出發" };
+            miBk.Click += async (_, _) => await SafeUiAsync(async () =>
+            {
+                var keys = (item.CharKeys ?? new List<string>()).ToArray();
+                if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "switch-slot", slot = "backup", targets = keys, dispatchAfter = true }, $"🔀 已將「{item.SpotName}」{keys.Length} 隻切往備用點出發");
+            }, "本點全員切備用");
+            var miPri = new MenuItem { Header = $"↺ 將「{item.SpotName}」全員切回練功點1" };
+            miPri.Click += async (_, _) => await SafeUiAsync(async () =>
+            {
+                var keys = (item.CharKeys ?? new List<string>()).ToArray();
+                if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "switch-slot", slot = "primary", targets = keys, dispatchAfter = true }, $"↺ 已將「{item.SpotName}」{keys.Length} 隻切回練功點1");
+            }, "本點全員回主點");
+            var miParty = new MenuItem { Header = $"🤝 「{item.SpotName}」本點全員自動組隊" };
+            miParty.Click += async (_, _) => await SafeUiAsync(async () =>
+            {
+                var keys = (item.CharKeys ?? new List<string>()).ToArray();
+                if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "party-spot", targets = keys }, $"🤝 已觸發「{item.SpotName}」{keys.Length} 隻自動組隊！");
+            }, "本點全員組隊");
+            var miCoord = new MenuItem { Header = $"🎯 視覺雷達調整「{item.SpotName}」全員座標" };
+            miCoord.Click += async (_, _) => await SafeUiAsync(async () =>
+            {
+                var keys = (item.CharKeys ?? new List<string>()).ToArray();
+                if (keys.Length == 0) return;
+                var firstC = _latestChars.FirstOrDefault(c => keys.Contains(KeyOf(c)));
+                var cs = firstC?.CharSpot;
+                var dlg = new SpotCoordEditorWindow($"本點全員：{item.SpotName} ({keys.Length}隻)", item.MapId ?? cs?.MapId, cs?.X ?? firstC?.X, cs?.Y ?? firstC?.Y, _latestChars.ToList(), cs?.PatrolRadius ?? 16, 2, cs?.DriftRadius ?? 28, 2, showApplyGoButton: true) { Owner = this };
+                if (dlg.ShowDialog() != true || !dlg.Result.Accepted) return;
+                await PostCharSpotsApiAsync("/batch", new
+                {
+                    op = "adjust-coords",
+                    mode = "set",
+                    slot = "active",
+                    targets = keys,
+                    mapId = dlg.Result.MapId,
+                    x = dlg.Result.X,
+                    y = dlg.Result.Y,
+                    clearXY = dlg.Result.ClearXY,
+                    autoSpreadRadius = dlg.Result.SpreadRadius,
+                    dispatchAfter = dlg.Result.DispatchAfter
+                }, $"🎯 已調整「{item.SpotName}」{keys.Length} 隻座標（散點 {dlg.Result.SpreadRadius} 格）！");
+            }, "調整本點全員座標");
+            var miLib = new MenuItem { Header = "📚 開啟練功點清單管理" };
+            miLib.Click += (_, _) => OpenSpotLibraryDialog(this, (item.CharKeys ?? new List<string>()).ToArray(), $"練功點「{item.SpotName}」({item.AssignedCount}隻)");
+            cm.Items.Add(miStart); cm.Items.Add(miPause); cm.Items.Add(new Separator());
+            cm.Items.Add(miBk); cm.Items.Add(miPri); cm.Items.Add(miParty); cm.Items.Add(miCoord); cm.Items.Add(new Separator());
+            cm.Items.Add(miLib);
+            btn.ContextMenu = cm;
+            SpotTacLivePillsPanel.Children.Add(btn);
+        }
+    }
+
+    private void SpotTacDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+        if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return; }
+        var win = new SpotAnalyticsWindow(_http, _port, _token, _charSpots.Plans ?? new List<CharSpotPlanSummary>(), async () =>
+        {
+            await PostCharSpotsApiAsync("/batch", new { op = "migrate-low-yield", thresholdPct = 65, dispatchAfter = true }, "📈 已將低產掛機角色自動遷移至推薦高評級空位點！");
+        })
+        { Owner = this };
+        win.Show();
+    }
+
+    private async void SpotTacHealIssues_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        if (!ResolveBulkTargets(out var targets, out var scopeLabel, out _, out _)) return;
+        object body = targets is string
+            ? new { op = "heal-issues", switchBlockedToBackup = true, dispatchAfter = true }
+            : new { op = "heal-issues", targets, switchBlockedToBackup = true, dispatchAfter = true };
+        await PostCharSpotsApiAsync("/batch", body, $"🩺 已一鍵修復異常／受阻角色並重新出發（{scopeLabel}）");
+    }, "修復異常練功角色");
+
+    private async void SpotTacRebalance_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        if (!ResolveBulkTargets(out var targets, out var scopeLabel, out _, out _)) return;
+        if (MessageBox.Show($"要針對「{scopeLabel}」執行⚡智慧均衡重配嗎？\n將自動避開高危練功點，並依練功點清單的職業偏好與人數上限平衡分配。", "智慧均衡重配", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        object body = targets is string
+            ? new { op = "rebalance-spots", dispatchAfter = true }
+            : new { op = "rebalance-spots", targets, dispatchAfter = true };
+        await PostCharSpotsApiAsync("/batch", body, $"⚡ 已依職業適性與人數上限智慧均衡重配並出發（{scopeLabel}）");
+    }, "智慧均衡重配練功點");
+
+    private void SpotTacOpenCoordEditor_Click(object sender, RoutedEventArgs e)
+    {
+        int? m = int.TryParse((SpotTacMapBox?.Text ?? "").Trim(), out var mv) && mv >= 0 ? mv : null;
+        int? x = int.TryParse((SpotTacXBox?.Text ?? "").Trim(), out var xv) && xv > 0 ? xv : null;
+        int? y = int.TryParse((SpotTacYBox?.Text ?? "").Trim(), out var yv) && yv > 0 ? yv : null;
+        int spread = int.TryParse((SpotTacSpreadCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
+        var title = string.IsNullOrWhiteSpace(_spotTacSelectedName) ? "戰術列目標" : _spotTacSelectedName;
+        var dlg = new SpotCoordEditorWindow(title, m, x, y, _latestChars.ToList(), 16, 2, 28, spread, showApplyGoButton: false) { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.Result.Accepted)
+        {
+            if (dlg.Result.MapId.HasValue && SpotTacMapBox != null) SpotTacMapBox.Text = dlg.Result.MapId.Value.ToString();
+            if (SpotTacXBox != null) SpotTacXBox.Text = dlg.Result.X?.ToString() ?? "";
+            if (SpotTacYBox != null) SpotTacYBox.Text = dlg.Result.Y?.ToString() ?? "";
+            ShowToast(dlg.Result.ClearXY ? "🧹 已清空目標座標（全圖掛機）" : $"🎯 已帶入雷達座標：圖{SpotTacMapBox?.Text} ({SpotTacXBox?.Text},{SpotTacYBox?.Text})", 2.6);
         }
     }
 
@@ -6489,6 +6864,51 @@ public partial class MainWindow : Window
         SpotTacMapBox.Text = ch.Dest.MapId?.ToString() ?? "";
         SpotTacXBox.Text = ch.Dest.X?.ToString() ?? "";
         SpotTacYBox.Text = ch.Dest.Y?.ToString() ?? "";
+        if (ch.Dest.NativeAutoConfig.HasValue && ch.Dest.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object)
+        {
+            _spotTacAutoCfg = ch.Dest.NativeAutoConfig.Value.Clone();
+            RefreshSpotTacAutoBtnVisual();
+        }
+    }
+
+    private void RefreshSpotTacAutoBtnVisual()
+    {
+        if (SpotTacAutoCfgBtn == null) return;
+        if (_spotTacAutoCfg.HasValue && _spotTacAutoCfg.Value.ValueKind == JsonValueKind.Object)
+        {
+            var sum = GroupAutoSettingsWindow.SummarizePatch(_spotTacAutoCfg);
+            SpotTacAutoCfgBtn.Content = "🟢 專屬AUTO已配";
+            SpotTacAutoCfgBtn.Style = (Style)FindResource("SuccessBtn");
+            SpotTacAutoCfgBtn.ToolTip = $"已配專屬 AUTO：{sum}\n點擊可繼續編輯；設點／出發／存常用點皆自動套用";
+            if (SpotTacAutoClearBtn != null) SpotTacAutoClearBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            SpotTacAutoCfgBtn.Content = "⚙ 詳設此點AUTO";
+            SpotTacAutoCfgBtn.Style = (Style)FindResource("DarkBtn");
+            SpotTacAutoCfgBtn.ToolTip = "為目前這個練功點單獨設定完整 6 大分區遊戲內建 AUTO 參數（設點、出發或存常用點時自動一併綁定）";
+            if (SpotTacAutoClearBtn != null) SpotTacAutoClearBtn.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void SpotTacAutoCfg_Click(object sender, RoutedEventArgs e)
+    {
+        var title = !string.IsNullOrWhiteSpace(_spotTacSelectedName)
+            ? _spotTacSelectedName
+            : (!string.IsNullOrWhiteSpace(SpotTacMapBox?.Text) ? $"地圖 {SpotTacMapBox.Text.Trim()}" : "戰術列目標練功點");
+        var firstTab = (GetSelectedRow() ?? _rows.FirstOrDefault(r => r.IsChecked))?.Raw.TabId;
+        var res = OpenSpotAutoDialog(title, _spotTacAutoCfg, firstTab);
+        if (!res.Accepted) return;
+        _spotTacAutoCfg = res.Cleared ? null : res.Patch;
+        RefreshSpotTacAutoBtnVisual();
+        if (_spotTacAutoCfg.HasValue)
+            ShowToast($"⚙ 已綁定戰術列專屬 AUTO（{GroupAutoSettingsWindow.SummarizePatch(_spotTacAutoCfg)}）", 3.5);
+    }
+
+    private void SpotTacAutoClear_Click(object sender, RoutedEventArgs e)
+    {
+        _spotTacAutoCfg = null;
+        RefreshSpotTacAutoBtnVisual();
     }
 
     private void SpotTacPickChar_Click(object sender, RoutedEventArgs e)
@@ -6504,17 +6924,224 @@ public partial class MainWindow : Window
         ShowToast($"📍 已帶入「{vm.DisplayCharName}」位置：{_spotTacSelectedName} ({SpotTacXBox.Text},{SpotTacYBox.Text})", 3.2);
     }
 
+    private (string mode, int radius) ReadSpotTacDriftPolicy()
+    {
+        var mode = (SpotTacDriftModeCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "free-map";
+        if (mode is "free-map" or "once") return (mode, 0);
+        int defRad = mode == "anchor" ? 10 : 28;
+        int rad = int.TryParse(SpotTacDriftRadBox?.Text?.Trim(), out var r)
+            ? (r <= 0 ? 0 : Math.Clamp(r, 6, 300))
+            : defRad;
+        return (mode, rad);
+    }
+
+    private void SpotTacDriftModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SpotTacDriftRadBox == null) return;
+        var mode = (SpotTacDriftModeCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "free-map";
+        if (mode is "free-map" or "once")
+        {
+            SpotTacDriftRadBox.Text = "0";
+            SpotTacDriftRadBox.IsEnabled = false;
+        }
+        else if (mode == "anchor")
+        {
+            SpotTacDriftRadBox.IsEnabled = true;
+            if (!int.TryParse(SpotTacDriftRadBox.Text.Trim(), out var v) || v <= 0 || v > 20)
+                SpotTacDriftRadBox.Text = "10";
+        }
+        else
+        {
+            SpotTacDriftRadBox.IsEnabled = true;
+            if (!int.TryParse(SpotTacDriftRadBox.Text.Trim(), out var v) || v <= 0)
+                SpotTacDriftRadBox.Text = "28";
+        }
+    }
+
+    private async void SpotTacApplyDriftBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLbl)) return;
+        var (mode, rad) = ReadSpotTacDriftPolicy();
+        var fields = new Dictionary<string, object?>
+        {
+            ["driftMode"] = mode,
+            ["driftRadius"] = rad,
+            ["countLeashAsDrift"] = false
+        };
+        if (mode == "anchor") fields["patrolRadius"] = 0;
+        var body = new Dictionary<string, object?>
+        {
+            ["op"] = "update-fields",
+            ["slot"] = "both",
+            ["fields"] = fields
+        };
+        if (targets is not string) body["targets"] = targets;
+        var modeLbl = mode switch
+        {
+            "free-map" => "🗺 同圖自由打（走遠不拉回）",
+            "anchor" => $"📌 嚴格原地（限 {rad} 格）",
+            "once" => "🚀 送到放手（不拉回）",
+            _ => rad == 0 ? "🗺 不限距自由打" : $"📏 限距拉回（上限 {rad} 格）"
+        };
+        await PostCharSpotsApiAsync("/batch", body, $"✓ [{scopeLbl}] 已套用守點模式：{modeLbl}");
+    }, "套用守點模式");
+
+    private void SpotTacAdvToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (SpotTacAdvDrawer == null) return;
+        var open = SpotTacAdvToggle?.IsChecked == true;
+        SpotTacAdvDrawer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        if (SpotTacAdvToggle != null) SpotTacAdvToggle.Content = open ? "⚙ 進階詳設 ▴" : "⚙ 進階詳設 ▾";
+        ArrangeSpotControls();
+    }
+
+    private void SpotTacSchedPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string hrs) return;
+        if (SpotTacHoursBox != null) SpotTacHoursBox.Text = hrs;
+        if (SpotTacSchedChk != null) SpotTacSchedChk.IsChecked = hrs != "00:00-24:00";
+    }
+
+    private void SpotTacScenario_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string sc) return;
+        if (sc == "freemap")
+        {
+            SelectComboByTag(SpotTacDriftModeCombo, "free-map");
+            SpotTacPatrolBox.Text = "16"; SpotTacArriveBox.Text = "2"; SpotTacTightChk.IsChecked = false;
+            SelectComboByTag(SpotTacOnLimitCombo, "fallback"); SpotTacMaxRetBox.Text = "3"; SpotTacDelayBox.Text = "8";
+            SpotTacCountLeashChk.IsChecked = false; SpotTacPvpSwitchChk.IsChecked = true; SpotTacAutoReturnBox.Text = "0";
+            SelectComboByTag(SpotTacBackupPvpCombo, "rest");
+            SpotTacMinHpBox.Text = "60"; SpotTacMinMpBox.Text = "0"; SpotTacMaxWeightBox.Text = "80";
+            SpotTacMinGoldBox.Text = "0"; SpotTacMinPotsBox.Text = "0"; SpotTacMinTpBox.Text = "0";
+            SpotTacLowYieldBox.Text = "0"; SpotTacMaxCrowdBox.Text = "0"; SpotTacEvadeHostilesBox.Text = "0"; SpotTacRotateMinBox.Text = "0";
+            ShowToast("⚡ 已套用場景範本「🗺 自由全圖掛」（按「✓ 批量套用全部規則」或「🚀 設點並出發」即可生效）", 3.5);
+        }
+        else if (sc == "anchor")
+        {
+            SelectComboByTag(SpotTacDriftModeCombo, "anchor");
+            SpotTacDriftRadBox.Text = "10"; SpotTacPatrolBox.Text = "0"; SpotTacArriveBox.Text = "2"; SpotTacTightChk.IsChecked = false;
+            SelectComboByTag(SpotTacOnLimitCombo, "fallback"); SpotTacMaxRetBox.Text = "3"; SpotTacDelayBox.Text = "6";
+            SpotTacCountLeashChk.IsChecked = false; SpotTacPvpSwitchChk.IsChecked = true; SpotTacAutoReturnBox.Text = "0";
+            SelectComboByTag(SpotTacBackupPvpCombo, "rest");
+            SpotTacMinHpBox.Text = "65"; SpotTacMinMpBox.Text = "0"; SpotTacMaxWeightBox.Text = "80";
+            SpotTacEvadeHostilesBox.Text = "1";
+            ShowToast("⚡ 已套用場景範本「📌 定點死守」（原地 0 格、偏離 10 格拉回、紅名≥1 撤離）", 3.5);
+        }
+        else if (sc == "highrisk")
+        {
+            SelectComboByTag(SpotTacDriftModeCombo, "free-map");
+            SpotTacPatrolBox.Text = "16"; SpotTacArriveBox.Text = "2";
+            SelectComboByTag(SpotTacOnLimitCombo, "fallback"); SpotTacMaxRetBox.Text = "2"; SpotTacDelayBox.Text = "10";
+            SpotTacCountLeashChk.IsChecked = false; SpotTacPvpSwitchChk.IsChecked = true; SpotTacAutoReturnBox.Text = "15";
+            SelectComboByTag(SpotTacBackupPvpCombo, "rest");
+            SpotTacMinHpBox.Text = "75"; SpotTacMinMpBox.Text = "0"; SpotTacMaxWeightBox.Text = "75";
+            SpotTacMinPotsBox.Text = "30"; SpotTacMinTpBox.Text = "10";
+            SpotTacMaxCrowdBox.Text = "5"; SpotTacCrowdMinBox.Text = "5"; SpotTacEvadeHostilesBox.Text = "1";
+            ShowToast("⚡ 已套用場景範本「🛡 高危避險」（被攻切備用 15 分回點1、人潮/紅名撤離、紅水≥30/瞬卷≥10）", 3.5);
+        }
+        else if (sc == "caster")
+        {
+            SelectComboByTag(SpotTacDriftModeCombo, "free-map");
+            SpotTacPatrolBox.Text = "16"; SpotTacArriveBox.Text = "2";
+            SelectComboByTag(SpotTacOnLimitCombo, "fallback"); SpotTacMaxRetBox.Text = "3"; SpotTacDelayBox.Text = "8";
+            SpotTacCountLeashChk.IsChecked = false; SpotTacPvpSwitchChk.IsChecked = true; SpotTacAutoReturnBox.Text = "0";
+            SelectComboByTag(SpotTacBackupPvpCombo, "rest");
+            SpotTacMinHpBox.Text = "70"; SpotTacMinMpBox.Text = "65"; SpotTacMaxWeightBox.Text = "75";
+            SpotTacMinPotsBox.Text = "20"; SpotTacMinTpBox.Text = "10";
+            SpotTacLowYieldBox.Text = "15"; SpotTacMinKillsBox.Text = "2";
+            ShowToast("⚡ 已套用場景範本「🧙 法妖回魔」（返場血≥70%、魔≥65%、負重<75%、低產15分換點）", 3.5);
+        }
+        else if (sc == "rush")
+        {
+            SelectComboByTag(SpotTacDriftModeCombo, "free-map");
+            SpotTacPatrolBox.Text = "24"; SpotTacArriveBox.Text = "3";
+            SelectComboByTag(SpotTacOnLimitCombo, "keep"); SpotTacMaxRetBox.Text = "0"; SpotTacDelayBox.Text = "5";
+            SpotTacCountLeashChk.IsChecked = false; SpotTacPvpSwitchChk.IsChecked = false; SpotTacAutoReturnBox.Text = "0";
+            SpotTacMinHpBox.Text = "50"; SpotTacMinMpBox.Text = "0"; SpotTacMaxWeightBox.Text = "0";
+            SpotTacMinPotsBox.Text = "0"; SpotTacMinTpBox.Text = "0";
+            SpotTacLowYieldBox.Text = "0"; SpotTacMaxCrowdBox.Text = "0"; SpotTacEvadeHostilesBox.Text = "0"; SpotTacRotateMinBox.Text = "0";
+            ShowToast("⚡ 已套用場景範本「⚡ 衝等不停」（全圖自由打、無限重返、血≥50%）", 3.5);
+        }
+    }
+
+    private Dictionary<string, object?> ReadSpotTacAdvFields()
+    {
+        var (driftMode, driftRad) = ReadSpotTacDriftPolicy();
+        int patrol = driftMode == "anchor" ? 0 : (int.TryParse(SpotTacPatrolBox?.Text?.Trim(), out var pr) ? Math.Clamp(pr, 0, 60) : 16);
+        int arrive = int.TryParse(SpotTacArriveBox?.Text?.Trim(), out var ar) ? Math.Clamp(ar, 1, 20) : 2;
+        var ensureTag = (SpotTacEnsureAutoCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+        var fields = new Dictionary<string, object?>
+        {
+            ["driftMode"] = driftMode,
+            ["driftRadius"] = driftRad,
+            ["countLeashAsDrift"] = SpotTacCountLeashChk?.IsChecked == true,
+            ["patrolRadius"] = patrol,
+            ["arriveRadius"] = arrive,
+            ["tightPack"] = SpotTacTightChk?.IsChecked == true,
+            ["onLimitAction"] = (SpotTacOnLimitCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "fallback",
+            ["maxReturns"] = int.TryParse(SpotTacMaxRetBox?.Text?.Trim(), out var mr) ? Math.Clamp(mr, 0, 50) : 3,
+            ["retryDelaySec"] = int.TryParse(SpotTacDelayBox?.Text?.Trim(), out var dl) ? Math.Clamp(dl, 2, 120) : 8,
+            ["autoEnsureAutoOn"] = ensureTag == "on" ? (object)true : (ensureTag == "off" ? (object)false : null),
+            ["switchBackupOnPvpTown"] = SpotTacPvpSwitchChk?.IsChecked != false,
+            ["autoReturnPrimaryMin"] = int.TryParse(SpotTacAutoReturnBox?.Text?.Trim(), out var arm) ? Math.Clamp(arm, 0, 720) : 0,
+            ["backupPvpAction"] = (SpotTacBackupPvpCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "rest",
+            ["minHpToReturnPct"] = int.TryParse(SpotTacMinHpBox?.Text?.Trim(), out var mh) ? Math.Clamp(mh, 0, 95) : 60,
+            ["minMpToReturnPct"] = int.TryParse(SpotTacMinMpBox?.Text?.Trim(), out var mmp) ? Math.Clamp(mmp, 0, 95) : 0,
+            ["maxWeightToDepartPct"] = int.TryParse(SpotTacMaxWeightBox?.Text?.Trim(), out var mw) ? Math.Clamp(mw, 0, 98) : 0,
+            ["minGoldToDepart"] = long.TryParse(SpotTacMinGoldBox?.Text?.Trim(), out var mg) ? Math.Max(0, mg) : 0,
+            ["minHpPotsToDepart"] = int.TryParse(SpotTacMinPotsBox?.Text?.Trim(), out var mp) ? Math.Clamp(mp, 0, 1000) : 0,
+            ["minTpScrollsToDepart"] = int.TryParse(SpotTacMinTpBox?.Text?.Trim(), out var mt) ? Math.Clamp(mt, 0, 1000) : 0,
+            ["lowYieldFailoverMin"] = int.TryParse(SpotTacLowYieldBox?.Text?.Trim(), out var ly) ? Math.Clamp(ly, 0, 120) : 0,
+            ["minKillsPer10m"] = int.TryParse(SpotTacMinKillsBox?.Text?.Trim(), out var mk) ? Math.Clamp(mk, 0, 60) : 2,
+            ["maxCrowdPlayers"] = int.TryParse(SpotTacMaxCrowdBox?.Text?.Trim(), out var mc) ? Math.Clamp(mc, 0, 50) : 0,
+            ["crowdFailoverMin"] = int.TryParse(SpotTacCrowdMinBox?.Text?.Trim(), out var cm) ? Math.Clamp(cm, 1, 60) : 5,
+            ["evadeHostilesCount"] = int.TryParse(SpotTacEvadeHostilesBox?.Text?.Trim(), out var eh) ? Math.Clamp(eh, 0, 20) : 0,
+            ["rotateIntervalMin"] = int.TryParse(SpotTacRotateMinBox?.Text?.Trim(), out var rt) ? Math.Clamp(rt, 0, 720) : 0,
+            ["scheduleEnabled"] = SpotTacSchedChk?.IsChecked == true,
+            ["activeHours"] = string.IsNullOrWhiteSpace(SpotTacHoursBox?.Text) ? "00:00-24:00" : SpotTacHoursBox.Text.Trim()
+        };
+        return fields;
+    }
+
+    private async void SpotTacApplyAdvBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLbl)) return;
+        var fields = ReadSpotTacAdvFields();
+        var body = new Dictionary<string, object?>
+        {
+            ["op"] = "update-fields",
+            ["slot"] = "both",
+            ["fields"] = fields
+        };
+        if (targets is not string) body["targets"] = targets;
+        await PostCharSpotsApiAsync("/batch", body, $"✓ [{scopeLbl}] 已批量套用全部進階練功規則（保留各自地點與座標）");
+    }, "批量套用進階練功規則");
+
     private async Task ExecuteSpotTacAssignAsync(CharSpotDest dest, string slot, int spread, bool dispatchAfter)
     {
         if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLbl)) return;
+        var (driftMode, driftRad) = ReadSpotTacDriftPolicy();
+        if (driftMode == "anchor") dest.PatrolRadius = 0;
         var body = new Dictionary<string, object?>
         {
             ["op"] = "assign-spot",
             ["slot"] = slot,
             ["spot"] = dest,
+            ["driftMode"] = driftMode,
+            ["driftRadius"] = driftRad,
+            ["countLeashAsDrift"] = SpotTacCountLeashChk?.IsChecked == true,
             ["autoSpreadRadius"] = spread,
             ["dispatchAfter"] = dispatchAfter
         };
+        if (SpotTacIncludeAdvChk?.IsChecked == true)
+        {
+            foreach (var kv in ReadSpotTacAdvFields())
+            {
+                if (kv.Key is "patrolRadius" or "arriveRadius" or "tightPack") continue;
+                body[kv.Key] = kv.Value;
+            }
+        }
         if (targets is not string) body["targets"] = targets;
         var slotLbl = slot == "backup" ? "備用點" : "專屬練功點";
         await PostCharSpotsApiAsync("/batch", body, dispatchAfter
@@ -6532,12 +7159,107 @@ public partial class MainWindow : Window
         if (!mapId.HasValue && tp <= 0) return null;
         var name = !string.IsNullOrWhiteSpace(_spotTacSelectedName) ? _spotTacSelectedName : (mapId.HasValue ? $"地圖 {mapId}" : $"傳送 #{tp}");
         var auto = (SpotTacAutoCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "game";
+        var preset = (SpotTacPresetCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "__active__";
+        var (driftMode, _) = ReadSpotTacDriftPolicy();
+        int patrol = driftMode == "anchor" ? 0 : (int.TryParse(SpotTacPatrolBox?.Text?.Trim(), out var pr) ? Math.Clamp(pr, 0, 60) : 16);
+        int arrive = int.TryParse(SpotTacArriveBox?.Text?.Trim(), out var ar) ? Math.Clamp(ar, 1, 20) : 2;
         return new CharSpotDest
         {
             SpotName = name, MapId = mapId, MapName = name, X = x, Y = y,
-            TeleportId = tp, ToiFloor = toi, AutoMode = auto, PatrolRadius = 16, ArriveRadius = 2
+            TeleportId = tp, ToiFloor = toi, AutoMode = auto,
+            PatrolRadius = patrol, ArriveRadius = arrive,
+            TightPack = SpotTacTightChk?.IsChecked == true,
+            NativeAutoPreset = preset,
+            NativeAutoConfig = _spotTacAutoCfg
         };
     }
+
+    private string _spotTacPresetsSig = "__init__";
+
+    private async Task<bool> SaveDestAsGlobalCustomLocationAsync(CharSpotDest dest)
+    {
+        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+        if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return false; }
+        if (!dest.MapId.HasValue && dest.TeleportId <= 0) { ShowToast("⚠ 請先填寫有效的地圖 ID 或傳送 ID"); return false; }
+        var suggested = !string.IsNullOrWhiteSpace(dest.SpotName)
+            ? dest.SpotName
+            : $"地圖 {dest.MapId}" + (dest.X.HasValue && dest.Y.HasValue ? $" ({dest.X},{dest.Y})" : "");
+        var name = ShowDarkPromptDialog("⭐ 存入全域常用練功點", "輸入名稱（將立即顯示在練功點快捷列，並與網頁主控台及 AI 共享）：", suggested);
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        var body = new Dictionary<string, object?>
+        {
+            ["action"] = "save",
+            ["name"] = name.Trim(),
+            ["mapId"] = dest.MapId ?? 0,
+            ["mapName"] = string.IsNullOrWhiteSpace(dest.MapName) ? name.Trim() : dest.MapName,
+            ["x"] = dest.X,
+            ["y"] = dest.Y,
+            ["teleportId"] = dest.TeleportId,
+            ["toiFloor"] = dest.ToiFloor,
+            ["defaultAutoMode"] = string.IsNullOrWhiteSpace(dest.AutoMode) ? "game" : dest.AutoMode,
+            ["nativeAutoPreset"] = dest.NativeAutoPreset ?? "",
+            ["nativeAutoConfig"] = dest.NativeAutoConfig.HasValue && dest.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object ? (object)dest.NativeAutoConfig.Value : null,
+            ["category"] = "練功"
+        };
+        var (_, txt) = await PostMonitorJsonAsync("/api/monitor/locations", body);
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(txt) ? "{}" : txt);
+        var root = doc.RootElement;
+        var ok = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+        if (ok)
+        {
+            if (root.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+            {
+                _customLocations = JsonSerializer.Deserialize<List<CustomLocationItem>>(itemsEl.GetRawText(), JsonOpts) ?? _customLocations;
+                _spotTacChipsSig = "";
+                RefreshSpotTacUi();
+            }
+            ShowToast($"⭐ 已存入全域常用點「{name.Trim()}」");
+            return true;
+        }
+        var msg = root.TryGetProperty("msg", out var mEl) ? (mEl.GetString() ?? "") : "";
+        ShowToast($"⚠ 儲存常用點失敗：{msg}");
+        return false;
+    }
+
+    private async void SpotTacSaveCustom_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        var dest = ReadSpotTacDest();
+        if (dest == null) { ShowToast("⚠ 請先選擇地點、按「📍 帶入」或輸入地圖 ID"); return; }
+        await SaveDestAsGlobalCustomLocationAsync(dest);
+    }, "儲存為常用練功點");
+
+    private async void SpotTacCaptureBackup_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLbl)) return;
+        var body = new Dictionary<string, object?> { ["op"] = "capture-current", ["slot"] = "backup" };
+        if (targets is not string) body["targets"] = targets;
+        await PostCharSpotsApiAsync("/batch", body, $"📌 [{scopeLbl}] 已將目前所在座標鎖定為備用練功點");
+    }, "鎖定現位為備用點");
+
+    private async void SpotTacSwapBackup_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLbl)) return;
+        var body = new Dictionary<string, object?> { ["op"] = "swap-backup" };
+        if (targets is not string) body["targets"] = targets;
+        await PostCharSpotsApiAsync("/batch", body, $"⇄ [{scopeLbl}] 已互換主練功點與備用點");
+    }, "主備練功點互換");
+
+    private async void SpotTacSwitchBackupGo_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLbl)) return;
+        var body = new Dictionary<string, object?> { ["op"] = "switch-slot", ["slot"] = "backup", ["dispatchAfter"] = true };
+        if (targets is not string) body["targets"] = targets;
+        await PostCharSpotsApiAsync("/batch", body, $"🔀 [{scopeLbl}] 已切往備用練功點並立即出發！");
+    }, "切往備用點並出發");
+
+    private async void SpotTacClear_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        if (!ResolveBulkTargets(out var targets, out var chars, out _, out var scopeLbl)) return;
+        if (MessageBox.Show($"確定要清除 [{scopeLbl}]（{chars.Count} 隻）的專屬練功點設定嗎？", "確認清除練功點", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        var body = new Dictionary<string, object?> { ["op"] = "clear" };
+        if (targets is not string) body["targets"] = targets;
+        await PostCharSpotsApiAsync("/batch", body, $"🗑 [{scopeLbl}] 已清除專屬練功點設定");
+    }, "清除練功點");
 
     private async void SpotTacAssignBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
@@ -6722,6 +7444,12 @@ public partial class MainWindow : Window
             await LoadAiStatusAsync(forceHydrate: !_aiConfigHydrated, bypassCooldown: true);
         else if (ReferenceEquals(MainTabs.SelectedItem, AutoLoginTabItem))
             await LoadLoginAccountsAsync(silent: false);
+        else if (ReferenceEquals(MainTabs.SelectedItem, NativeAutoTabItem))
+        {
+            EnsureNativeAutoTabEditorInitialized();
+            AutoSelectNativeAutoScopeForChecked();
+            RefreshNativeAutoTab();
+        }
         else if (ReferenceEquals(MainTabs.SelectedItem, BagSettingsTabItem))
             AutoSelectBagScopeForChecked();
         else if (ReferenceEquals(MainTabs.SelectedItem, PetSettingsTabItem))
@@ -6796,12 +7524,25 @@ public partial class MainWindow : Window
     // Tab 4 & 5: Bulk Actions, Diagnostics Bundle, Reports & Exports
     // =========================================================================
 
-    private void BulkControlBtn_Click(object sender, RoutedEventArgs e)
+    private void BulkControlBtn_Click(object sender, RoutedEventArgs e) => OpenButtonContextMenu_Click(sender, e);
+
+    private void OpenButtonContextMenu_Click(object sender, RoutedEventArgs e)
     {
-        if (BulkControlBtn.ContextMenu != null)
+        if (sender is Button btn && btn.ContextMenu != null)
         {
-            BulkControlBtn.ContextMenu.PlacementTarget = BulkControlBtn;
-            BulkControlBtn.ContextMenu.IsOpen = true;
+            btn.ContextMenu.PlacementTarget = btn;
+            btn.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            btn.ContextMenu.IsOpen = true;
+        }
+    }
+
+    private void OpenButtonContextMenuTop_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.ContextMenu != null)
+        {
+            btn.ContextMenu.PlacementTarget = btn;
+            btn.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+            btn.ContextMenu.IsOpen = true;
         }
     }
 
@@ -7699,14 +8440,26 @@ public partial class MainWindow : Window
 
     private void UpdateGhApplyNaUi()
     {
-        if (GhApplyNativeAutoCheck == null) return;
-        GhApplyNativeAutoCheck.ToolTip = _savedGroupNativeAutoPatch != null
-            ? "已載入群體內建 AUTO 配置（出發移動時將一併同步給目標帳號）"
-            : "尚未設定群體內建 AUTO 配置（請先點擊「⚙ 內建AUTO設置」儲存配置）";
+        var syncOn = GhApplyNativeAutoCheck?.IsChecked == true;
+        var hasPatch = _savedGroupNativeAutoPatch != null;
+        if (GhApplyNativeAutoCheck != null)
+        {
+            GhApplyNativeAutoCheck.ToolTip = hasPatch
+                ? "已載入群體內建 AUTO 配置（出發移動時將一併同步給目標帳號）"
+                : "尚未設定群體內建 AUTO 配置（請先至「⚙ 內建AUTO」分頁儲存配置）";
+        }
+        if (QuickNativeAutoSettingsHeaderBtn != null)
+        {
+            QuickNativeAutoSettingsHeaderBtn.Content = syncOn ? "⚙ 內建AUTO · 同步" : "⚙ 內建AUTO設置";
+            QuickNativeAutoSettingsHeaderBtn.ToolTip = syncOn
+                ? "切換至獨立「⚙ 內建AUTO」分頁 (Alt+N)｜目前「出發同步內建AUTO」已啟用"
+                : "切換至獨立「⚙ 內建AUTO」設置中心，檢視全艦隊即時參數並批次同步 (Alt+N)";
+        }
+        NativeAutoTabEditor?.SetDepartSyncChecked(syncOn);
     }
 
     private void OpenGroupAutoSettingsBtn_Click(object sender, RoutedEventArgs e) =>
-        OpenGroupAutoSettingsDialog(null);
+        OpenNativeAutoTab(null);
 
     private async Task<List<GroupAutoPresetItem>?> SaveOrDeleteAutoPresetAsync(string action, string name, Dictionary<string, object?>? settings)
     {
@@ -7717,7 +8470,9 @@ public partial class MainWindow : Window
             var url = $"http://127.0.0.1:{_port}/api/monitor/auto-presets?tk={Uri.EscapeDataString(_token)}";
             var json = JsonSerializer.Serialize(new { action, name, settings });
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync(url, content, _cts.Token);
+            using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
+            req.Headers.Add("X-Edison-Token", _token);
+            using var resp = await _http.SendAsync(req, _cts.Token);
             var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
             using var doc = JsonDocument.Parse(txt);
             if (!doc.RootElement.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.True) return null;
@@ -7902,6 +8657,13 @@ public partial class MainWindow : Window
                 st.RestingCount > 0 ? "#F43F5E"
                 : (st.ReturningCount > 0 ? "#F59E0B"
                 : (st.Active ? "#2DD4BF" : "#232D42")));
+            if (st.Active)
+            {
+                SustainedModeBar.Visibility = Visibility.Visible;
+                if (SusToggleBtn != null && SusToggleBtn.IsChecked != true) SusToggleBtn.IsChecked = true;
+            }
+            if (SusToggleBtn != null)
+                SusToggleBtn.Content = st.Active ? $"🔄 持續({st.WatchingCount})" : "🔄 持續";
         }
         if (SusStatusBadge != null && SusStatusText != null)
         {
@@ -10704,17 +11466,23 @@ public partial class MainWindow : Window
 
     private void OverviewSurface_SizeChanged(object sender, SizeChangedEventArgs e) => ArrangeSpotControls();
 
+    private void SusToggleBtn_Changed(object sender, RoutedEventArgs e)
+    {
+        if (SustainedModeBar == null) return;
+        SustainedModeBar.Visibility = SusToggleBtn?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void ArrangeSpotControls()
     {
         if (OverviewSurface == null || SpotBatchInline == null) return;
         var focus = FocusModeToggle?.IsChecked == true;
         var spot = _activeTacTab == "spot";
-        var compact = (spot || _activeTacTab == "all") && OverviewSurface.ActualHeight < 555;
+        var compact = (spot || _activeTacTab == "all") && OverviewSurface.ActualHeight < 520;
         OverviewKpiStrip.Visibility = focus || compact ? Visibility.Collapsed : Visibility.Visible;
-        SpotBatchInline.Visibility = spot && !focus ? Visibility.Collapsed : Visibility.Visible;
-        // Leave room for at least the first character and both command bars on small displays.
+        SpotBatchInline.Visibility = Visibility.Visible;
+        // Leave generous room for the character table while keeping the 3-zone spot workbench crisp.
         OverviewWorkbenchCard.MaxHeight = spot || _activeTacTab == "all"
-            ? Math.Max(145, OverviewSurface.ActualHeight - (compact ? 250 : 330)) : double.PositiveInfinity;
+            ? Math.Max(155, OverviewSurface.ActualHeight - (compact ? 230 : 310)) : double.PositiveInfinity;
     }
 
     private void UpdateTacWorkbenchUi()
@@ -10801,10 +11569,11 @@ public partial class MainWindow : Window
     {
         var abnKeys = new HashSet<string>(StringComparer.Ordinal);
         var details = new List<string>();
-        int total = chars.Count, normal = 0, autoStop = 0, wrongMap = 0, offlineDead = 0;
+        int total = chars.Count, normal = 0, autoStop = 0, wrongMap = 0, offlineDead = 0, spotAttention = 0, standby = 0;
 
         // Priority 1: Active MoveAll expected map per character
         var moveAllMapByKey = new Dictionary<string, int>(StringComparer.Ordinal);
+        var moveAllActiveMovingByKey = new Dictionary<string, int>(StringComparer.Ordinal);
         if (_moveAll != null && _moveAll.Active && _moveAll.Members != null)
         {
             foreach (var m in _moveAll.Members)
@@ -10814,6 +11583,11 @@ public partial class MainWindow : Window
                 if (!expMap.HasValue) continue;
                 if (!string.IsNullOrWhiteSpace(m.CharKey)) moveAllMapByKey[m.CharKey] = expMap.Value;
                 if (!string.IsNullOrWhiteSpace(m.TabId)) moveAllMapByKey[m.TabId] = expMap.Value;
+                if (!_moveAll.AllArrived && m.Status != "arrived")
+                {
+                    if (!string.IsNullOrWhiteSpace(m.CharKey)) moveAllActiveMovingByKey[m.CharKey] = expMap.Value;
+                    if (!string.IsNullOrWhiteSpace(m.TabId)) moveAllActiveMovingByKey[m.TabId] = expMap.Value;
+                }
             }
         }
 
@@ -10822,6 +11596,7 @@ public partial class MainWindow : Window
         var srvMapCounts = new Dictionary<string, Dictionary<int, int>>(StringComparer.OrdinalIgnoreCase);
         foreach (var c in chars)
         {
+            if (c.CharSpot is { Assigned: true }) continue;
             if (!c.Online || c.Stale || !c.InWorld || c.IsEffectivelyDead || c.Reconnecting) continue;
             if (!(c.EdisonAutoOn || c.GameAutoOn)) continue;
             if (string.Equals(c.ZoneKind, "safe", StringComparison.OrdinalIgnoreCase)) continue;
@@ -10862,8 +11637,57 @@ public partial class MainWindow : Window
             }
             if (c.ManualTakeover)
             {
+                standby++;
                 normal++;
                 continue;
+            }
+
+            // Per-character grinding spot assignment takes precedence over fleet consensus
+            // and stale MoveAll missions. Server already verified map + radius + AUTO for hunting/fallback-active.
+            var cs = c.CharSpot;
+            if (cs is { Assigned: true })
+            {
+                if (cs.Stage is "hunting" or "fallback-active")
+                {
+                    normal++;
+                    continue;
+                }
+                var inActiveMoveAll = (!string.IsNullOrWhiteSpace(c.CharKey) && moveAllActiveMovingByKey.ContainsKey(c.CharKey))
+                    || (!string.IsNullOrWhiteSpace(c.TabId) && moveAllActiveMovingByKey.ContainsKey(c.TabId))
+                    || moveAllActiveMovingByKey.ContainsKey(key);
+                if (!inActiveMoveAll)
+                {
+                    if (cs.NeedsAttention || cs.Stage is "blocked" or "recovering" or "resting" or "waiting-gold" or "drifted")
+                    {
+                        spotAttention++;
+                        abnKeys.Add(key);
+                        if (details.Count < 14)
+                        {
+                            var prog = cs.ProgressText;
+                            var msg = string.IsNullOrWhiteSpace(prog) ? cs.StageLabel : $"{cs.StageLabel} · {prog}";
+                            details.Add($"• {nm}：{msg}");
+                        }
+                        continue;
+                    }
+                    if (!cs.Running
+                        || cs.Stage is "schedule-rest" or "guard-off" or "pk-paused" or "waiting-task" or "boot-wait"
+                            or "boot-deploying" or "moving" or "waiting-return" or "returning" or "town-recover"
+                            or "reviving" or "paused" or "stopped" or "idle"
+                        || (cs.Stage == "at-spot" && (string.Equals(cs.AutoMode, "none", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(c.ZoneKind, "safe", StringComparison.OrdinalIgnoreCase))))
+                    {
+                        standby++;
+                        normal++;
+                        continue;
+                    }
+                    if (cs.Stage == "at-spot")
+                    {
+                        autoStop++;
+                        abnKeys.Add(key);
+                        if (details.Count < 14) details.Add($"• {nm}：已到練功點但 AUTO 停止");
+                        continue;
+                    }
+                }
             }
 
             var hasAuto = c.EdisonAutoOn || c.GameAutoOn;
@@ -10883,7 +11707,10 @@ public partial class MainWindow : Window
             else if (c.MapId.HasValue)
             {
                 int? expMap = null;
-                if (!string.IsNullOrWhiteSpace(c.CharKey) && moveAllMapByKey.TryGetValue(c.CharKey, out var maM)) expMap = maM;
+                if (!string.IsNullOrWhiteSpace(c.CharKey) && moveAllActiveMovingByKey.TryGetValue(c.CharKey, out var maActM)) expMap = maActM;
+                else if (!string.IsNullOrWhiteSpace(c.TabId) && moveAllActiveMovingByKey.TryGetValue(c.TabId, out var maActT)) expMap = maActT;
+                else if (cs is { Assigned: true, MapId: int spotMap }) expMap = spotMap;
+                else if (!string.IsNullOrWhiteSpace(c.CharKey) && moveAllMapByKey.TryGetValue(c.CharKey, out var maM)) expMap = maM;
                 else if (!string.IsNullOrWhiteSpace(c.TabId) && moveAllMapByKey.TryGetValue(c.TabId, out var maT)) expMap = maT;
                 else
                 {
@@ -10924,6 +11751,8 @@ public partial class MainWindow : Window
         _lastOpAutoStopCnt = autoStop;
         _lastOpWrongMapCnt = wrongMap;
         _lastOpOfflineDeadCnt = offlineDead;
+        _lastOpSpotAttentionCnt = spotAttention;
+        _lastOpStandbyCnt = standby;
         _lastOpAbnormalKeys = abnKeys;
         _lastOpAbnormalDetails = details;
     }
@@ -10974,13 +11803,16 @@ public partial class MainWindow : Window
         }
         else if (abn == 0)
         {
-            KpiOpSub.Text = $"全體正常狩獵中（共 {total} 隻）";
+            KpiOpSub.Text = _lastOpStandbyCnt > 0
+                ? $"狩獵 {normal - _lastOpStandbyCnt} · 待命/移動 {_lastOpStandbyCnt}"
+                : $"全體正常狩獵中（共 {total} 隻）";
             KpiOpSub.Foreground = Fmt.BrushOf("#6EE7B7");
         }
         else
         {
             var parts = new List<string>();
             if (_lastOpAutoStopCnt > 0) parts.Add($"AUTO停 {_lastOpAutoStopCnt}");
+            if (_lastOpSpotAttentionCnt > 0) parts.Add($"練功待查 {_lastOpSpotAttentionCnt}");
             if (_lastOpWrongMapCnt > 0) parts.Add($"地圖不對 {_lastOpWrongMapCnt}");
             if (_lastOpOfflineDeadCnt > 0) parts.Add($"離線/死 {_lastOpOfflineDeadCnt}");
             KpiOpSub.Text = string.Join(" · ", parts);
@@ -10998,11 +11830,16 @@ public partial class MainWindow : Window
         if (total == 0)
             KpiCardOpStatus.ToolTip = "總覽運作狀態：目前尚無角色連線";
         else if (abn == 0)
-            KpiCardOpStatus.ToolTip = $"✅ 全體 {total} 隻角色皆正常開啟 AUTO 並在正確地圖狩獵中";
+            KpiCardOpStatus.ToolTip = _lastOpStandbyCnt > 0
+                ? $"✅ 正常狩獵 {normal - _lastOpStandbyCnt} 隻，待命、移動或依設定暫停 {_lastOpStandbyCnt} 隻"
+                : $"✅ 全體 {total} 隻角色皆正常開啟 AUTO 並在正確地圖狩獵中";
         else
         {
             var more = abn > _lastOpAbnormalDetails.Count ? $"\n…另有 {abn - _lastOpAbnormalDetails.Count} 隻" : "";
-            KpiCardOpStatus.ToolTip = $"運作狀態：正常狩獵 {normal} / 共 {total} 隻（異常 {abn} 隻）\n" +
+            var head = _lastOpStandbyCnt > 0
+                ? $"運作狀態：正常狩獵 {normal - _lastOpStandbyCnt} 隻，待命/移動 {_lastOpStandbyCnt} 隻，異常 {abn} 隻"
+                : $"運作狀態：正常狩獵 {normal} / 共 {total} 隻（異常 {abn} 隻）";
+            KpiCardOpStatus.ToolTip = head + "\n" +
                 string.Join("\n", _lastOpAbnormalDetails) + more + "\n\n👉 點擊立即篩選顯示異常角色";
         }
     }
@@ -11454,13 +12291,29 @@ public partial class MainWindow : Window
                 return;
             }
         }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S
+            && ReferenceEquals(MainTabs.SelectedItem, NativeAutoTabItem)
+            && CmdKOverlay.Visibility != Visibility.Visible)
+        {
+            e.Handled = true;
+            NativeAutoTabEditor?.TriggerSave();
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Enter
+            && ReferenceEquals(MainTabs.SelectedItem, NativeAutoTabItem)
+            && CmdKOverlay.Visibility != Visibility.Visible)
+        {
+            e.Handled = true;
+            NativeAutoTabEditor?.TriggerApply(startGameAuto: false);
+            return;
+        }
         if (Keyboard.Modifiers == ModifierKeys.Alt)
         {
             var realKey = e.Key == Key.System ? e.SystemKey : e.Key;
             if (realKey == Key.N)
             {
                 e.Handled = true;
-                OpenGroupAutoSettingsDialog(null);
+                OpenNativeAutoTab(null);
                 return;
             }
             if (realKey == Key.G)
@@ -13126,8 +13979,9 @@ public partial class MainWindow : Window
             list.Add(new CmdKItemVm { Icon = ico, Title = title, Desc = desc, Tag = tag, Score = scoreBase + boost, ExecuteAsync = run });
         }
 
-        AddItem("⚙", "開啟完整內建 AUTO 批量設置 (Alt+N)", "對已勾選或分職業角色批次套用補水／逃生／魔法／BUFF／召喚設定", "批量設定", 98, () => { OpenGroupAutoSettingsDialog(null); return Task.CompletedTask; });
+        AddItem("⚙", "切換至獨立「⚙ 內建AUTO」設置中心 (Alt+N)", "檢視全艦隊內建 AUTO 即時參數與健檢，批次套用補水／逃生／魔法／BUFF／召喚設定", "分頁跳轉", 98, () => { OpenNativeAutoTab(null); return Task.CompletedTask; });
         AddItem("🎯", "開啟專屬練功點批量總控 (Alt+G)", "批量指派練功點、複製單角設定、套用分組／AUTO預設／排程與艦隊方案", "批量設定", 97, () => { CharSpotOpenManager_Click(this, new RoutedEventArgs()); return Task.CompletedTask; });
+        AddItem("📚", "開啟練功點清單與圖內全員行動中心", "管理自訂練功點清單，細設圖內陣型、遇敵策略、連動備用點與6區專屬AUTO，一鍵派駐全員", "批量設定", 96, () => { OpenSpotLibraryDialog(this); return Task.CompletedTask; });
         AddItem("👤", "開啟帳號顯示與過濾設定 (Alt+V)", "設定主控台要顯示與受控的帳號白名單", "批量設定", 95, () => { AccountSettingsBtn_Click(this, new RoutedEventArgs()); return Task.CompletedTask; });
         AddItem("🧠", "開啟擬人化與動作協調設定 (Alt+H)", "設定多開錯峰、同 IP 防撞與微歇防偵測策略", "批量設定", 94, () => { OpenHumanSettingsShortcut_Click(this, new RoutedEventArgs()); return Task.CompletedTask; });
         AddItem("💾", "儲存目前勾選為常用選取組合", "把目前勾選清單命名儲存，之後一鍵套用", "快選分隊", 93, () => { PromptSaveSelectionGroup(); return Task.CompletedTask; });

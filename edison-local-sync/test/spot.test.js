@@ -611,25 +611,31 @@ test('batch-credentials saves uniform/per-item passwords, autofills live non-wor
 });
 
 test('2 deaths on primary switch to backup route or backup spot, and 1 death on backup stops immediately', () => {
-  // Case A: LAS transit deaths on 530 heading to 472 (no backup spot configured) -> 2nd death switches to backup LAS route; 1st death on backup stops
+  // Case A: LAS transit deaths on 530 heading to 472 (no backup spot configured) -> 1st en-route death rests 60s; 2nd death switches to backup LAS route; 1st death on backup stops
   const trkLas = { activeSlot: 'primary', stage: 'boot-deploying', failoverCount: 0 };
   const profNoBackup = { onLimitAction: 'rest', backup: { enabled: false } };
   const d1 = runtime.recordDeath(trkLas, profNoBackup, 10000, { destMapId: 472, deathMapId: 530 });
   assert.equal(d1.action, 'revive');
-  assert.equal(d1.backoffSec, 10);
-  const d2 = runtime.recordDeath(trkLas, profNoBackup, 60000, { destMapId: 472, deathMapId: 530 });
+  assert.equal(d1.enRoute, true);
+  assert.equal(d1.backoffSec, 60);
+  const d2 = runtime.recordDeath(trkLas, profNoBackup, 90000, { destMapId: 472, deathMapId: 530 });
   assert.equal(d2.action, 'backup-route');
+  assert.equal(d2.routeKind, 'las');
   assert.equal(trkLas.onBackupRoute, true);
   assert.deepEqual(trkLas.avoidLasMaps, [530]);
-  const d3 = runtime.recordDeath(trkLas, profNoBackup, 120000, { destMapId: 472, deathMapId: 462 });
+  assert.deepEqual(trkLas.avoidMaps, [530]);
+  const d3 = runtime.recordDeath(trkLas, profNoBackup, 150000, { destMapId: 472, deathMapId: 462 });
   assert.equal(d3.action, 'blocked');
   assert.equal(trkLas.stage, 'blocked');
   assert.match(trkLas.restReason, /備用路線陣亡 1 次/);
 
-  // Case B: Deaths on target map itself with backup spot enabled -> 2nd death switches to backup spot; 1st death on backup stops
-  const trkSpot = { activeSlot: 'primary', stage: 'watching', failoverCount: 0 };
+  // Case B: Deaths on target map itself (at spot) with backup spot enabled -> 1st death retries after 10s; 2nd switches to backup spot; 1st death on backup stops
+  const trkSpot = { activeSlot: 'primary', stage: 'watching', everAtSpot: true, failoverCount: 0 };
   const profBackup = { onLimitAction: 'rest', backup: { enabled: true, spotName: '備用點' } };
-  assert.equal(runtime.recordDeath(trkSpot, profBackup, 10000, { destMapId: 472, deathMapId: 472 }).action, 'revive');
+  const b1 = runtime.recordDeath(trkSpot, profBackup, 10000, { destMapId: 472, deathMapId: 472 });
+  assert.equal(b1.action, 'revive');
+  assert.equal(b1.enRoute, false);
+  assert.equal(b1.backoffSec, 10);
   const fb = runtime.recordDeath(trkSpot, profBackup, 50000, { destMapId: 472, deathMapId: 472 });
   assert.equal(fb.action, 'fallback');
   assert.equal(trkSpot.activeSlot, 'backup');
@@ -638,10 +644,1289 @@ test('2 deaths on primary switch to backup route or backup spot, and 1 death on 
   assert.equal(stopBackup.action, 'blocked');
   assert.equal(trkSpot.stage, 'blocked');
 
-  // Case C: Non-LAS map with no backup spot -> 2nd death stops immediately
-  const trkNone = { activeSlot: 'primary', stage: 'watching', failoverCount: 0 };
+  // Case C: Non-LAS map at spot with no backup spot -> 2nd death stops immediately
+  const trkNone = { activeSlot: 'primary', stage: 'watching', everAtSpot: true, failoverCount: 0 };
   assert.equal(runtime.recordDeath(trkNone, profNoBackup, 10000, { destMapId: 47, deathMapId: 47 }).action, 'revive');
   const stopNone = runtime.recordDeath(trkNone, profNoBackup, 50000, { destMapId: 47, deathMapId: 47 });
   assert.equal(stopNone.action, 'blocked');
   assert.match(trkNone.restReason, /連續陣亡 2 次且無備用路線/);
+
+  // Case D: OUM en-route deaths on 401 heading to 310 -> 1st rests 60s; 2nd switches to OUM alternative route avoiding 401
+  const trkOum = { activeSlot: 'primary', stage: 'boot-deploying', failoverCount: 0 };
+  const o1 = runtime.recordDeath(trkOum, profNoBackup, 10000, { destMapId: 310, deathMapId: 401 });
+  assert.equal(o1.action, 'revive');
+  assert.equal(o1.backoffSec, 60);
+  const o2 = runtime.recordDeath(trkOum, profNoBackup, 90000, { destMapId: 310, deathMapId: 401 });
+  assert.equal(o2.action, 'backup-route');
+  assert.equal(o2.routeKind, 'oum');
+  assert.deepEqual(trkOum.avoidMaps, [401]);
+
+  // Case E: TOI climbing deaths on 111 heading to 113 -> 1st rests 60s; 2nd switches to TOI alternative floor route
+  const trkToi = { activeSlot: 'primary', stage: 'boot-deploying', failoverCount: 0 };
+  assert.equal(runtime.recordDeath(trkToi, profNoBackup, 10000, { destMapId: 113, deathMapId: 111 }).backoffSec, 60);
+  const t2 = runtime.recordDeath(trkToi, profNoBackup, 90000, { destMapId: 113, deathMapId: 111 });
+  assert.equal(t2.action, 'backup-route');
+  assert.equal(t2.routeKind, 'toi');
+  assert.deepEqual(trkToi.avoidMaps, [111]);
+
+  // Case F: General same-map en-route death far from dest -> 1st rests 60s; 2nd switches to same-map detour + alt warp
+  const trkDetour = { activeSlot: 'primary', stage: 'boot-deploying', failoverCount: 0 };
+  const g1 = runtime.recordDeath(trkDetour, profNoBackup, 10000, {
+    destMapId: 30, destX: 33200, destY: 32500, arriveRadius: 2,
+    deathMapId: 30, deathX: 33120, deathY: 32480, lastWarpId: 88
+  });
+  assert.equal(g1.action, 'revive');
+  assert.equal(g1.enRoute, true);
+  assert.equal(g1.backoffSec, 60);
+  const g2 = runtime.recordDeath(trkDetour, profNoBackup, 90000, {
+    destMapId: 30, destX: 33200, destY: 32500, arriveRadius: 2,
+    deathMapId: 30, deathX: 33120, deathY: 32480, lastWarpId: 88
+  });
+  assert.equal(g2.action, 'backup-route');
+  assert.equal(g2.routeKind, 'detour');
+  assert.equal(trkDetour.onBackupRoute, true);
+  assert.deepEqual(trkDetour.avoidWarpIds, [88]);
+  assert.equal(trkDetour.avoidDeathZones.length, 1);
+  assert.deepEqual(trkDetour.avoidDeathZones[0], { mapId: 30, x: 33120, y: 32480, radius: 14 });
 });
+
+test('char-spots batch distribute-spots assigns round-robin with per-spot anti-stack spread and supports backup slot', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  // Report 4 live chars
+  for (let i = 1; i <= 4; i++) {
+    await api('report', { ...actor, tabId: 'dist-tab-' + i, charId: 500 + i, charName: '分流' + i, inWorld: true, controlCapable: true });
+  }
+  const targets = ['s2:501', 's2:502', 's2:503', 's2:504'];
+  const spots = [
+    { spotName: '奧塔一樓', mapId: 101, x: 32700, y: 32800, autoMode: 'game' },
+    { spotName: '龍之谷', mapId: 30, x: 33100, y: 32400, autoMode: 'edison' }
+  ];
+
+  // 1) Round-robin primary distribution with spread radius 2
+  const res = await api('char-spots/batch', {
+    op: 'distribute-spots',
+    targets,
+    slot: 'primary',
+    spots,
+    autoSpreadRadius: 2,
+    groupTag: '分流組',
+    dispatchAfter: false
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.ok, true);
+  assert.equal(res.data.affected, 4);
+
+  const st = res.data.charSpots.spots;
+  assert.equal(st['s2:501'].primary.mapId, 101);
+  assert.equal(st['s2:502'].primary.mapId, 30);
+  assert.equal(st['s2:503'].primary.mapId, 101);
+  assert.equal(st['s2:504'].primary.mapId, 30);
+  assert.equal(st['s2:501'].groupTag, '分流組');
+  // 2 chars on map 101 should have distinct coordinates due to per-spot anti-stack spread
+  assert.notDeepEqual(
+    [st['s2:501'].primary.x, st['s2:501'].primary.y],
+    [st['s2:503'].primary.x, st['s2:503'].primary.y]
+  );
+
+  // 2) Backup slot distribution
+  const bkRes = await api('char-spots/batch', {
+    op: 'distribute-spots',
+    targets: ['s2:501', 's2:502'],
+    slot: 'backup',
+    spots: [{ spotName: '備用點A', mapId: 47, x: 32600, y: 32700, autoMode: 'game' }],
+    autoSpreadRadius: 2
+  });
+  assert.equal(bkRes.status, 200);
+  assert.equal(bkRes.data.charSpots.spots['s2:501'].backup.enabled, true);
+  assert.equal(bkRes.data.charSpots.spots['s2:501'].backup.mapId, 47);
+
+  // 3) Empty spots array rejected cleanly with 400
+  const bad = await api('char-spots/batch', { op: 'distribute-spots', targets, spots: [] });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.data.error, 'INVALID_SPOTS');
+});
+
+test('per-spot nativeAutoConfig persists on primary/backup/custom locations, merges over preset, and dispatches per-slot', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  // Save a global base preset
+  const ps = await api('auto-presets', {
+    action: 'save',
+    name: '基礎打幣',
+    settings: { sections: ['hunt', 'supply'], roamOn: true, roamRange: 20, potOn: true, hpPct: 70 }
+  });
+  assert.equal(ps.status, 200);
+
+  // Report 1 live char
+  await api('report', { ...actor, tabId: 'spot-auto-tab', charId: 777, charName: '專點測試', mapId: 4, x: 33400, y: 32800, inWorld: true, controlCapable: true });
+
+  // Set primary (preset + custom override) and backup (standalone custom auto)
+  const setRes = await api('char-spots/set', {
+    charKey: 's2:777',
+    charName: '專點測試',
+    server: 's2',
+    enabled: true,
+    primary: {
+      spotName: '歐姆地監',
+      mapId: 310,
+      x: 32800,
+      y: 32850,
+      autoMode: 'game',
+      nativeAutoPreset: '基礎打幣',
+      nativeAutoConfig: { sections: ['escape', 'supply'], hpPct: 82, homeOn: true, homeHpPct: 38, pvpOn: true }
+    },
+    backup: {
+      enabled: true,
+      spotName: '龍之谷備用',
+      mapId: 30,
+      x: 33100,
+      y: 32400,
+      autoMode: 'game',
+      nativeAutoConfig: { sections: ['hunt', 'supply'], roamOn: true, roamRange: 0, potOn: true, hpPct: 65 }
+    },
+    dispatchNow: true
+  });
+  assert.equal(setRes.status, 200);
+  assert.equal(setRes.data.ok, true);
+  assert.equal(setRes.data.charSpots.spots['s2:777'].primary.nativeAutoConfig.hpPct, 82);
+  assert.equal(setRes.data.charSpots.spots['s2:777'].backup.nativeAutoConfig.hpPct, 65);
+
+  // Pull queued primary command and verify merged nativeAutoPatch (preset roamOn + custom hpPct 82 + pvpOn)
+  const r1 = await api('report', { ...actor, tabId: 'spot-auto-tab', charId: 777, charName: '專點測試', mapId: 4, x: 33400, y: 32800, inWorld: true, controlCapable: true });
+  const cmd1 = (r1.data.commands || []).find(c => c.action === 'group-hunt');
+  assert.ok(cmd1, 'primary dispatch command should exist');
+  assert.equal(cmd1.payload.nativeAutoPatch.roamOn, true);
+  assert.equal(cmd1.payload.nativeAutoPatch.hpPct, 82);
+  assert.equal(cmd1.payload.nativeAutoPatch.pvpOn, true);
+  assert.ok(cmd1.payload.nativeAutoPatch.sections.includes('hunt'));
+  assert.ok(cmd1.payload.nativeAutoPatch.sections.includes('escape'));
+
+  // Update backup spot AUTO via batch update-fields (slot: 'backup') without altering backup coordinates
+  const updBk = await api('char-spots/batch', {
+    op: 'update-fields',
+    slot: 'backup',
+    targets: ['s2:777'],
+    fields: { nativeAutoConfig: { sections: ['hunt', 'supply'], roamOn: true, roamRange: 12, potOn: true, hpPct: 68 } }
+  });
+  assert.equal(updBk.status, 200);
+  assert.equal(updBk.data.charSpots.spots['s2:777'].backup.x, 33100);
+  assert.equal(updBk.data.charSpots.spots['s2:777'].backup.nativeAutoConfig.hpPct, 68);
+  assert.equal(updBk.data.charSpots.spots['s2:777'].primary.nativeAutoConfig.hpPct, 82);
+
+  // Switch to backup & dispatch -> should carry backup's own nativeAutoPatch (hpPct 68, roamRange 12)
+  const sw = await api('char-spots/batch', { op: 'switch-slot', slot: 'backup', targets: ['s2:777'], dispatchAfter: true });
+  assert.equal(sw.status, 200);
+  const r2 = await api('report', { ...actor, tabId: 'spot-auto-tab', charId: 777, charName: '專點測試', mapId: 4, x: 33400, y: 32800, inWorld: true, controlCapable: true });
+  const cmd2 = (r2.data.commands || []).find(c => c.action === 'group-hunt');
+  assert.ok(cmd2, 'backup dispatch command should exist');
+  assert.equal(cmd2.payload.mapId, 30);
+  assert.equal(cmd2.payload.nativeAutoPatch.hpPct, 68);
+  assert.equal(cmd2.payload.nativeAutoPatch.roamRange, 12);
+
+  // Custom location persists nativeAutoConfig
+  const locRes = await api('locations', {
+    action: 'save',
+    name: '高壓奧7',
+    mapId: 107,
+    x: 32720,
+    y: 32790,
+    nativeAutoConfig: { sections: ['escape', 'supply'], noMobTpOn: true, teleSec: 8, hpPct: 84 }
+  });
+  assert.equal(locRes.status, 200);
+  assert.equal(locRes.data.item.nativeAutoConfig.hpPct, 84);
+  assert.equal(locRes.data.item.nativeAutoConfig.noMobTpOn, true);
+});
+
+test('player attack at Spot 1 followed by returning to town automatically switches to Backup Spot', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  // Enable guard with minimal town delay
+  await api('char-spots/config', { guardEnabled: true, autoStartOnBoot: true, bootDelaySec: 2, townReturnDelaySec: 3, defaultRetryDelaySec: 2 });
+
+  // Configure 2 chars with Spot 1 (map 310) + Backup Spot (map 30)
+  // Char A: switchBackupOnPvpTown = true (default)
+  // Char B: switchBackupOnPvpTown = true, normal town return (no PvP hit) -> stays on Spot 1
+  const spot1 = { spotName: '練功點1·歐姆', mapId: 310, x: 32800, y: 32850, autoMode: 'game', nativeAutoConfig: { sections: ['supply'], potOn: true, hpPct: 75 } };
+  const spotBk = { enabled: true, spotName: '備用點·龍谷', mapId: 30, x: 33100, y: 32400, autoMode: 'game', nativeAutoConfig: { sections: ['supply'], potOn: true, hpPct: 85 } };
+
+  await api('char-spots/set', { charKey: 's2:801', charName: '被攻換點角', server: 's2', enabled: true, primary: spot1, backup: spotBk, switchBackupOnPvpTown: true });
+  await api('char-spots/set', { charKey: 's2:802', charName: '正常補水角', server: 's2', enabled: true, primary: spot1, backup: spotBk, switchBackupOnPvpTown: true });
+
+  // Step 1: Both chars are hunting normally at Spot 1 (map 310)
+  const huntingA = { ...actor, tabId: 'pvp-a', charId: 801, charName: '被攻換點角', mapId: 310, x: 32800, y: 32850, zoneKind: 'normal', gameAutoOn: true, hpPct: 95, inWorld: true, controlCapable: true };
+  const huntingB = { ...actor, tabId: 'pvp-b', charId: 802, charName: '正常補水角', mapId: 310, x: 32800, y: 32850, zoneKind: 'normal', gameAutoOn: true, hpPct: 95, inWorld: true, controlCapable: true };
+  await api('report', huntingA);
+  await api('report', huntingB);
+  await new Promise(r => setTimeout(r, 2900)); // let guard coordinator observe watching at Spot 1
+
+  // Step 2: Char A gets attacked by hostile player "紅名殺手" at Spot 1 and IMMEDIATELY recalls to town (safe zone, map 4)
+  // (pvpHitEvent stays attached for 90s even after recalling to town within 0.2s!)
+  const hitEv = { id: 1, at: Date.now(), attackerId: 9999, attackerName: '紅名殺手', mapId: 310, x: 32800, y: 32850, dmg: 180, source: 'attack' };
+  await api('report', { ...huntingA, mapId: 4, mapName: '奇岩村莊', x: 33430, y: 32815, zoneKind: 'safe', gameAutoOn: false, hpPct: 90, pvpHitEvent: hitEv });
+  await api('report', { ...huntingB, mapId: 4, mapName: '奇岩村莊', x: 33432, y: 32815, zoneKind: 'safe', gameAutoOn: false, hpPct: 90 });
+  await new Promise(r => setTimeout(r, 3100)); // let guard coordinator refresh cache and react to town return
+
+  // Verify snapshot: Char A switched to backup slot; Char B remained on primary slot!
+  const snapRes = await fetch(base + '/api/monitor/snapshot', { headers: { 'X-Edison-Token': instance.keys.token } });
+  const snap = await snapRes.json();
+  const cA = (snap.characters || []).find(c => c.charId === 801);
+  const cB = (snap.characters || []).find(c => c.charId === 802);
+  assert.ok(cA?.charSpot, 'Char A charSpot state exists');
+  assert.ok(cB?.charSpot, 'Char B charSpot state exists');
+  assert.equal(cA.charSpot.activeSlot, 'backup', 'Char A must switch to backup spot after player attack + town return');
+  assert.equal(cA.charSpot.spotName, '備用點·龍谷');
+  assert.match(cA.charSpot.lastDriftReason || '', /紅名殺手/);
+  assert.equal(cB.charSpot.activeSlot, 'primary', 'Char B normal town return without player attack must stay on Spot 1');
+});
+
+test('Spot Library custom spots persist map-wide behavior, linked fallback spot, import, and apply-location deploys full fleet policy', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  // 1) Save Backup Spot in Spot Library with tight formation & custom AUTO
+  const fbRes = await api('locations', {
+    action: 'save',
+    name: '備用龍谷外圍',
+    category: '備用安全',
+    mapId: 30,
+    x: 33100,
+    y: 32400,
+    defaultAutoMode: 'game',
+    behavior: { formation: 'tight', spreadRadius: 0, patrolRadius: 12, arriveRadius: 2, autoPartyMode: 'stay-party', pvpPolicy: 'peaceful' },
+    nativeAutoConfig: { sections: ['supply'], potOn: true, hpPct: 80 }
+  });
+  assert.equal(fbRes.status, 200);
+  const fbId = fbRes.data.item.id;
+  assert.equal(fbRes.data.item.behavior.formation, 'tight');
+
+  // 2) Save Primary Spot in Spot Library with anchor formation, evade-backup, linked fallbackSpotId, guardPolicy, and custom AUTO
+  const mainRes = await api('locations', {
+    action: 'save',
+    name: '歐姆深處定點',
+    category: '高危PVP',
+    mapId: 310,
+    x: 32800,
+    y: 32850,
+    defaultAutoMode: 'game',
+    groupTag: '歐姆團',
+    priority: 2,
+    fallbackSpotId: fbId,
+    behavior: { formation: 'anchor', spreadRadius: 2, patrolRadius: 0, arriveRadius: 2, autoPartyMode: 'stay-party', pvpPolicy: 'evade-backup' },
+    guardPolicy: { driftRadius: 22, maxReturns: 2, onLimitAction: 'fallback', minHpToReturnPct: 72, switchBackupOnPvpTown: true, scheduleEnabled: true, activeHours: '22:00-09:00' },
+    nativeAutoConfig: { sections: ['supply'], potOn: true, hpPct: 84 }
+  });
+  assert.equal(mainRes.status, 200);
+  const mainId = mainRes.data.item.id;
+  assert.equal(mainRes.data.item.fallbackSpotId, fbId);
+
+  // 3) Report 2 live chars and deploy via apply-location
+  await api('report', { ...actor, tabId: 'lib-1', charId: 901, charName: '圖庫甲', mapId: 4, x: 33400, y: 32800, inWorld: true, controlCapable: true });
+  await api('report', { ...actor, tabId: 'lib-2', charId: 902, charName: '圖庫乙', mapId: 4, x: 33401, y: 32800, inWorld: true, controlCapable: true });
+
+  const dep = await api('char-spots/batch', {
+    op: 'apply-location',
+    locationId: mainId,
+    targets: ['s2:901', 's2:902'],
+    slot: 'primary',
+    applyLinkedFallback: true,
+    applyGuardPolicy: true,
+    dispatchAfter: false
+  });
+  assert.equal(dep.status, 200);
+  assert.equal(dep.data.affected, 2);
+
+  const p1 = dep.data.charSpots.spots['s2:901'];
+  const p2 = dep.data.charSpots.spots['s2:902'];
+  // Primary anchor formation -> patrolRadius 0, roamRange 0 merged into nativeAutoConfig, and spread coordinates distinct
+  assert.equal(p1.primary.mapId, 310);
+  assert.equal(p1.primary.patrolRadius, 0);
+  assert.equal(p1.primary.nativeAutoConfig.hpPct, 84);
+  assert.equal(p1.primary.nativeAutoConfig.roamRange, 0);
+  assert.equal(p1.primary.nativeAutoConfig.noMobTpOn, false);
+  assert.notDeepEqual([p1.primary.x, p1.primary.y], [p2.primary.x, p2.primary.y]);
+  // Linked backup spot auto-populated with tight formation (same exact x,y!) and its own AUTO
+  assert.equal(p1.backup.enabled, true);
+  assert.equal(p1.backup.mapId, 30);
+  assert.equal(p1.backup.tightPack, true);
+  assert.equal(p1.backup.nativeAutoConfig.hpPct, 80);
+  assert.equal(p1.backup.nativeAutoConfig.politeOn, true);
+  assert.deepEqual([p1.backup.x, p1.backup.y], [p2.backup.x, p2.backup.y]);
+  // Guard policy & group tag applied
+  assert.equal(p1.groupTag, '歐姆團');
+  assert.equal(p1.priority, 2);
+  assert.equal(p1.driftRadius, 22);
+  assert.equal(p1.switchBackupOnPvpTown, true);
+  assert.equal(p1.scheduleEnabled, true);
+  assert.equal(p1.activeHours, '22:00-09:00');
+
+  // 4) Import custom locations merges cleanly
+  const imp = await api('locations', {
+    action: 'import',
+    merge: true,
+    items: [{ name: '匯入傲7', mapId: 107, category: '傲慢', behavior: { formation: 'roam', patrolRadius: 30, pvpPolicy: 'counter-pk' } }]
+  });
+  assert.equal(imp.status, 200);
+  assert.equal(imp.data.count, 1);
+  assert.ok(imp.data.items.some(x => x.name === '匯入傲7' && x.behavior.formation === 'roam'));
+});
+
+test('flagship Spot Hub: spotStats analytics, smart multi-spot distribute-locations by preferredClasses, backupPvpAction rest, and party-spot', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  await api('char-spots/config', { guardEnabled: true, autoStartOnBoot: true, bootDelaySec: 2, townReturnDelaySec: 3, defaultRetryDelaySec: 2 });
+
+  // Create Backup Spot + 2 Primary Spots (one ranged-preferred, one melee-preferred)
+  const bk = await api('locations', {
+    action: 'save',
+    name: '備用安全點',
+    category: '備用安全',
+    mapId: 30,
+    x: 33100,
+    y: 32400,
+    defaultAutoMode: 'game',
+    behavior: { formation: 'tight', spreadRadius: 0, patrolRadius: 12, preferredClasses: 'all' },
+    nativeAutoConfig: { sections: ['supply'], potOn: true, hpPct: 80 }
+  });
+  const bkId = bk.data.item.id;
+
+  const rangedSpot = await api('locations', {
+    action: 'save',
+    name: '妖精遠程高地',
+    category: '練功',
+    mapId: 310,
+    x: 32800,
+    y: 32850,
+    defaultAutoMode: 'game',
+    fallbackSpotId: bkId,
+    behavior: { formation: 'spread', spreadRadius: 2, patrolRadius: 16, preferredClasses: 'ranged', pvpPolicy: 'evade-backup' },
+    guardPolicy: { switchBackupOnPvpTown: true, autoReturnPrimaryMin: 20, backupPvpAction: 'rest' },
+    nativeAutoConfig: { sections: ['supply'], potOn: true, hpPct: 78 }
+  });
+  const meleeSpot = await api('locations', {
+    action: 'save',
+    name: '騎士近戰前線',
+    category: '高危PVP',
+    mapId: 105,
+    x: 32720,
+    y: 32790,
+    defaultAutoMode: 'game',
+    fallbackSpotId: bkId,
+    behavior: { formation: 'anchor', spreadRadius: 2, patrolRadius: 0, preferredClasses: 'melee', pvpPolicy: 'evade-backup' },
+    guardPolicy: { switchBackupOnPvpTown: true, autoReturnPrimaryMin: 30, backupPvpAction: 'rest' },
+    nativeAutoConfig: { sections: ['supply'], potOn: true, hpPct: 85 }
+  });
+
+  // Report 2 live chars: 1 Elf (ranged), 1 Knight (melee)
+  const elfBase = { ...actor, tabId: 'hub-elf', charId: 951, charName: '遠程妖精', className: '妖精', mapId: 310, x: 32800, y: 32850, zoneKind: 'normal', gameAutoOn: true, hpPct: 95, gold10m: 20000, kills10m: 30, inWorld: true, controlCapable: true };
+  const knBase = { ...actor, tabId: 'hub-kn', charId: 952, charName: '近戰騎士', className: '騎士', mapId: 105, x: 32720, y: 32790, zoneKind: 'normal', gameAutoOn: true, hpPct: 95, gold10m: 15000, kills10m: 20, inWorld: true, controlCapable: true };
+  await api('report', elfBase);
+  await api('report', knBase);
+
+  // 1) Smart multi-spot distribution matches preferredClasses (Elf -> rangedSpot, Knight -> meleeSpot)
+  const dist = await api('char-spots/batch', {
+    op: 'distribute-locations',
+    locationIds: [rangedSpot.data.item.id, meleeSpot.data.item.id],
+    targets: ['s2:951', 's2:952'],
+    applyLinkedFallback: true,
+    applyGuardPolicy: true,
+    dispatchAfter: false
+  });
+  assert.equal(dist.status, 200);
+  assert.equal(dist.data.affected, 2);
+  const elfProf = dist.data.charSpots.spots['s2:951'];
+  const knProf = dist.data.charSpots.spots['s2:952'];
+  assert.equal(elfProf.primary.mapId, 310, 'Elf must be routed to ranged-preferred spot');
+  assert.equal(knProf.primary.mapId, 105, 'Knight must be routed to melee-preferred spot');
+  assert.equal(elfProf.autoReturnPrimaryMin, 20);
+  assert.equal(elfProf.backupPvpAction, 'rest');
+  assert.equal(elfProf.backup.enabled, true);
+  assert.equal(elfProf.backup.mapId, 30);
+
+  // 2) Verify live spotStats analytics & fleet summary KPIs
+  const snap1 = await (await fetch(base + '/api/monitor/snapshot', { headers: { 'X-Edison-Token': instance.keys.token } })).json();
+  const stats = snap1.charSpots?.spotStats || [];
+  assert.ok(stats.length >= 2, 'spotStats should aggregate active spots');
+  const elfStat = stats.find(s => s.mapId === 310);
+  assert.ok(elfStat, 'rangedSpot stat entry exists');
+  assert.equal(elfStat.assignedCount, 1);
+  assert.equal(elfStat.totalGoldPerHour, 120000);
+  assert.equal(elfStat.totalKillsPerHour, 180);
+  assert.ok(elfStat.charKeys.includes('s2:951'));
+  assert.equal(snap1.charSpots.summary.totalGoldPerHour, 210000);
+
+  // 3) One-click spot-scoped party-spot succeeds
+  const partyRes = await api('char-spots/batch', { op: 'party-spot', targets: ['s2:951', 's2:952'] });
+  assert.equal(partyRes.status, 200);
+  assert.equal(partyRes.data.ok, true);
+
+  // 4) Switch Elf to backup, then simulate player attack on Backup Spot (map 30) + town return -> backupPvpAction: 'rest' puts Elf into 'resting'
+  await api('char-spots/batch', { op: 'switch-slot', slot: 'backup', targets: ['s2:951'], dispatchAfter: false });
+  await api('report', { ...elfBase, mapId: 30, x: 33100, y: 32400, zoneKind: 'normal', gameAutoOn: true });
+  await new Promise(r => setTimeout(r, 2900));
+  const bkHit = { id: 77, at: Date.now(), attackerId: 8888, attackerName: '備點殺手', mapId: 30, x: 33100, y: 32400, dmg: 210, source: 'attack' };
+  await api('report', { ...elfBase, mapId: 4, mapName: '奇岩村莊', x: 33430, y: 32815, zoneKind: 'safe', gameAutoOn: false, hpPct: 88, pvpHitEvent: bkHit });
+  await new Promise(r => setTimeout(r, 3100));
+
+  const snap2 = await (await fetch(base + '/api/monitor/snapshot', { headers: { 'X-Edison-Token': instance.keys.token } })).json();
+  const elfLive = (snap2.characters || []).find(c => c.charId === 951);
+  assert.equal(elfLive?.charSpot?.stage, 'resting', 'Backup PvP attack + town return with backupPvpAction=rest must rest safely');
+  assert.match(elfLive?.charSpot?.lastDriftReason || '', /備點殺手/);
+});
+
+test('Phase 1-2: spotHistory analytics & grading, maxCharsPerSpot cap, rebalance-spots, maxWeightToDepartPct gate, next-favorite cascade, and clone location', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  await api('char-spots/config', { guardEnabled: true, autoStartOnBoot: true, bootDelaySec: 2, townReturnDelaySec: 2, defaultRetryDelaySec: 2 });
+
+  // 1) Create 2 spots with maxCharsPerSpot caps + clone test
+  const sA = await api('locations', {
+    action: 'save',
+    name: '高產狹窄點A',
+    category: '練功',
+    mapId: 310,
+    x: 32800,
+    y: 32850,
+    behavior: { formation: 'spread', preferredClasses: 'ranged', maxCharsPerSpot: 1, autoPartyMode: 'stay-party' },
+    guardPolicy: { maxWeightToDepartPct: 80, lowYieldFailoverMin: 15, minKillsPer10m: 3, backupPvpAction: 'next-favorite' }
+  });
+  const sB = await api('locations', {
+    action: 'save',
+    name: '寬闊分流點B',
+    category: '練功',
+    mapId: 311,
+    x: 32820,
+    y: 32870,
+    behavior: { formation: 'spread', preferredClasses: 'ranged', maxCharsPerSpot: 3 },
+    guardPolicy: { maxWeightToDepartPct: 80 }
+  });
+  const cloned = await api('locations', { action: 'clone', id: sA.data.item.id, name: '高產狹窄點A-複本' });
+  assert.equal(cloned.status, 200);
+  assert.equal(cloned.data.item.behavior.maxCharsPerSpot, 1);
+  assert.equal(cloned.data.item.guardPolicy.maxWeightToDepartPct, 80);
+
+  // 2) Report 3 ranged Elves and distribute across sA (cap 1) & sB (cap 3)
+  await api('report', { ...actor, tabId: 'cap-1', charId: 961, charName: '妖精一', className: '妖精', mapId: 310, x: 32800, y: 32850, zoneKind: 'normal', gameAutoOn: true, hpPct: 95, gold10m: 25000, kills10m: 35, spotTelemetry: { nearbyPlayers: 4 }, inWorld: true, controlCapable: true });
+  await api('report', { ...actor, tabId: 'cap-2', charId: 962, charName: '妖精二', className: '妖精', mapId: 311, x: 32820, y: 32870, zoneKind: 'normal', gameAutoOn: true, hpPct: 95, gold10m: 14000, kills10m: 20, spotTelemetry: { nearbyPlayers: 1 }, inWorld: true, controlCapable: true });
+  await api('report', { ...actor, tabId: 'cap-3', charId: 963, charName: '妖精三', className: '妖精', mapId: 311, x: 32822, y: 32870, zoneKind: 'normal', gameAutoOn: true, hpPct: 95, gold10m: 15000, kills10m: 22, inWorld: true, controlCapable: true });
+
+  const dist = await api('char-spots/batch', {
+    op: 'distribute-locations',
+    locationIds: [sA.data.item.id, sB.data.item.id],
+    targets: ['s2:961', 's2:962', 's2:963'],
+    dispatchAfter: false
+  });
+  assert.equal(dist.status, 200);
+  const maps = ['s2:961', 's2:962', 's2:963'].map(k => dist.data.charSpots.spots[k].primary.mapId);
+  assert.equal(maps.filter(m => m === 310).length, 1, 'Spot A maxCharsPerSpot=1 must be strictly respected');
+  assert.equal(maps.filter(m => m === 311).length, 2, 'Overflow chars must spill into Spot B');
+  assert.equal(dist.data.charSpots.spots['s2:961'].maxWeightToDepartPct, 80);
+
+  // 3) Sample spotHistory & verify analytics grading + customLocations enrichment
+  const sampled = await api('char-spots/analytics', { op: 'sample-now' });
+  assert.equal(sampled.status, 200);
+  const rep = sampled.data.analytics;
+  assert.ok(rep.totalTrackedSpots >= 2);
+  const stA = rep.spots.find(s => s.mapId === 310);
+  assert.ok(stA && stA.efficiencyScore >= 70 && ['S', 'A'].includes(stA.grade), 'High-yield safe spot should score S or A');
+  assert.equal(stA.avgCrowd, 4);
+  const locsGet = await api('locations');
+  const locA = locsGet.data.items.find(x => x.id === sA.data.item.id);
+  assert.ok(locA?.analytics?.histAvgGoldPerHour >= 150000);
+
+  // 4) Rebalance spots works cleanly
+  const reb = await api('char-spots/batch', { op: 'rebalance-spots', targets: ['s2:961', 's2:962', 's2:963'], locationIds: [sA.data.item.id, sB.data.item.id], dispatchAfter: false });
+  assert.equal(reb.status, 200);
+  assert.equal(reb.data.affected, 3);
+
+  // 5) Overweight town gate (maxWeightToDepartPct=80) holds char in town-recover
+  await api('char-spots/set', {
+    charKey: 's2:970', charName: '負重測試', server: 's2', enabled: true,
+    primary: { spotName: '歐姆', mapId: 310, x: 32800, y: 32850, autoMode: 'game' },
+    backup: { enabled: true, spotName: '備點A', mapId: 30, x: 33100, y: 32400, autoMode: 'game' },
+    favorites: [{ spotName: '三級安全點C', mapId: 47, x: 32600, y: 32700, autoMode: 'game' }],
+    maxWeightToDepartPct: 80,
+    backupPvpAction: 'next-favorite'
+  });
+  await api('report', { ...actor, tabId: 'wt-1', charId: 970, charName: '負重測試', mapId: 4, x: 33430, y: 32815, zoneKind: 'safe', hpPct: 100, weightPct: 88, inWorld: true, controlCapable: true });
+  await new Promise(r => setTimeout(r, 4200));
+  const snapW = await (await fetch(base + '/api/monitor/snapshot', { headers: { 'X-Edison-Token': instance.keys.token } })).json();
+  const wtLive = (snapW.characters || []).find(c => c.charId === 970);
+  assert.equal(wtLive?.charSpot?.stage, 'town-recover', 'Overweight char in town must wait in town-recover');
+  assert.match(wtLive?.charSpot?.diagnosis || '', /負重/);
+
+  // 6) Backup PvP hit + next-favorite cascade promotes favorite #1 to active backup!
+  await api('char-spots/batch', { op: 'switch-slot', slot: 'backup', targets: ['s2:970'], dispatchAfter: false });
+  await api('report', { ...actor, tabId: 'wt-1', charId: 970, charName: '負重測試', mapId: 30, x: 33100, y: 32400, zoneKind: 'normal', gameAutoOn: true, hpPct: 95, weightPct: 40, inWorld: true, controlCapable: true });
+  await new Promise(r => setTimeout(r, 2900));
+  await api('report', { ...actor, tabId: 'wt-1', charId: 970, charName: '負重測試', mapId: 4, x: 33430, y: 32815, zoneKind: 'safe', gameAutoOn: false, hpPct: 90, weightPct: 40, pvpHitEvent: { id: 91, at: Date.now(), attackerId: 7777, attackerName: '追殺者', mapId: 30, dmg: 190 }, inWorld: true, controlCapable: true });
+  await new Promise(r => setTimeout(r, 3100));
+  const snapCas = await (await fetch(base + '/api/monitor/snapshot', { headers: { 'X-Edison-Token': instance.keys.token } })).json();
+  const casLive = (snapCas.characters || []).find(c => c.charId === 970);
+  assert.equal(casLive?.charSpot?.activeSlot, 'backup');
+  assert.equal(casLive?.charSpot?.spotName, '三級安全點C', 'next-favorite must cascade to Favorite #1 when attacked at Backup Spot');
+});
+
+test('Phase 4-9: 60-char stress distribution, O(1) cache & perf budget, diagnostics API, heal-issues, and edge-case clamping', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  // Create 6 spots (3 ranged cap=10, 3 melee cap=10) + test extreme clamping values
+  const locIds = [];
+  for (let i = 0; i < 6; i++) {
+    const isRanged = i < 3;
+    const res = await api('locations', {
+      action: 'save',
+      name: `壓測點${i + 1}`,
+      category: '練功',
+      mapId: 310 + i,
+      x: 32800 + i * 10,
+      y: 32850,
+      behavior: { formation: 'spread', preferredClasses: isRanged ? 'ranged' : 'melee', maxCharsPerSpot: i === 0 ? 999 : 10 },
+      guardPolicy: { maxWeightToDepartPct: 999, autoReturnPrimaryMin: 9999, lowYieldFailoverMin: 999 }
+    });
+    assert.equal(res.status, 200);
+    if (i === 0) {
+      assert.equal(res.data.item.behavior.maxCharsPerSpot, 50, 'maxCharsPerSpot clamped to 50');
+      assert.equal(res.data.item.guardPolicy.maxWeightToDepartPct, 98, 'maxWeightToDepartPct clamped to 98');
+      assert.equal(res.data.item.guardPolicy.autoReturnPrimaryMin, 720, 'autoReturnPrimaryMin clamped to 720');
+      assert.equal(res.data.item.guardPolicy.lowYieldFailoverMin, 120, 'lowYieldFailoverMin clamped to 120');
+      // Update cap back to 10 for balanced 60-char test
+      await api('locations', { action: 'edit', id: res.data.item.id, name: `壓測點${i + 1}`, mapId: 310 + i, x: 32800, y: 32850, behavior: { formation: 'spread', preferredClasses: 'ranged', maxCharsPerSpot: 10 } });
+    }
+    locIds.push(res.data.item.id);
+  }
+
+  // Report 60 live characters concurrently (30 ranged Elves/Wizards, 30 melee Knights/DarkElves)
+  const targets = [];
+  await Promise.all(Array.from({ length: 60 }, (_, idx) => {
+    const cid = 5000 + idx;
+    const isRanged = idx < 30;
+    targets.push('s2:' + cid);
+    return api('report', {
+      ...actor,
+      tabId: 'stress-' + idx,
+      charId: cid,
+      charName: (isRanged ? '壓測妖' : '壓測騎') + idx,
+      className: isRanged ? (idx % 2 === 0 ? '妖精' : '法師') : (idx % 2 === 0 ? '騎士' : '黑暗妖精'),
+      mapId: 4, x: 33400 + (idx % 10), y: 32800, zoneKind: 'safe', hpPct: 95,
+      gold10m: 12000 + (idx % 5) * 2000, kills10m: 18 + (idx % 7),
+      spotTelemetry: { nearbyPlayers: idx % 6, nearbyHostiles: 0, lastArrivalMs: 1800 },
+      inWorld: true, controlCapable: true
+    });
+  }));
+
+  // Distribute all 60 chars across 6 spots and verify performance + exact capacity cap (10 each)
+  const t0 = Date.now();
+  const dist = await api('char-spots/batch', { op: 'distribute-locations', locationIds: locIds, targets, dispatchAfter: false });
+  const elapsedMs = Date.now() - t0;
+  assert.equal(dist.status, 200);
+  assert.equal(dist.data.affected, 60);
+  assert.ok(elapsedMs < 2000, `60-char distribution should complete quickly (took ${elapsedMs}ms)`);
+  const countsByMap = new Map();
+  for (const k of targets) {
+    const m = dist.data.charSpots.spots[k].primary.mapId;
+    countsByMap.set(m, (countsByMap.get(m) || 0) + 1);
+  }
+  for (let i = 0; i < 6; i++) {
+    assert.equal(countsByMap.get(310 + i), 10, `Spot ${i + 1} should receive exactly 10 matched characters`);
+  }
+
+  // Diagnostics & Analytics APIs respond cleanly & fast on 60 characters
+  const diag = await api('char-spots/diagnostics');
+  assert.equal(diag.status, 200);
+  assert.equal(diag.data.ok, true);
+  assert.ok(typeof diag.data.healthScore === 'number' && diag.data.healthScore >= 0 && diag.data.healthScore <= 100);
+  assert.ok(Array.isArray(diag.data.recommendations));
+
+  // Heal-issues API heals drifted chars cleanly
+  const heal = await api('char-spots/batch', { op: 'heal-issues', targets: targets.slice(0, 5), dispatchAfter: false });
+  assert.equal(heal.status, 200);
+  assert.equal(heal.data.ok, true);
+
+  // Analytics reset-all clears history & refreshes cache cleanly
+  const rst = await api('char-spots/analytics', { op: 'reset-all' });
+  assert.equal(rst.status, 200);
+  assert.equal(rst.data.ok, true);
+
+  // Reject invalid analytics op cleanly
+  const badAna = await api('char-spots/analytics', { op: 'bogus-op' });
+  assert.equal(badAna.status, 400);
+});
+
+test('R11-R20: hostile evade, coordinated danger-zone evac, pre-departure supply gate, migrate-low-yield, danger-zones, plan-schedules & timeline', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  await api('char-spots/config', { guardEnabled: true, autoStartOnBoot: true, bootDelaySec: 2, townReturnDelaySec: 2, defaultRetryDelaySec: 2 });
+
+  // 1) Danger-zones API mark & list + clear
+  const dzMark = await api('char-spots/danger-zones', { op: 'mark', spotName: '歐姆高危區', mapId: 310, durationMin: 15, reason: '紅名團出沒' });
+  assert.equal(dzMark.status, 200);
+  assert.equal(dzMark.data.dangerZones.length, 1);
+  assert.ok(dzMark.data.dangerZones[0].remainSec > 800);
+
+  // 2) Plan-schedules API save / toggle / delete
+  const scSave = await api('char-spots/plan-schedules', { op: 'save', timeHHMM: '23:00', planName: '夜間安全方案', dispatchAfter: true });
+  assert.equal(scSave.status, 200);
+  assert.equal(scSave.data.planSchedules.length, 1);
+  const scId = scSave.data.planSchedules[0].id;
+  const scTog = await api('char-spots/plan-schedules', { op: 'toggle', id: scId, enabled: false });
+  assert.equal(scTog.data.planSchedules[0].enabled, false);
+  const scDel = await api('char-spots/plan-schedules', { op: 'delete', id: scId });
+  assert.equal(scDel.data.planSchedules.length, 0);
+
+  // 3) Pre-departure supply gate (minHpPotsToDepart=30) holds char in town-recover when pot=10
+  await api('char-spots/set', {
+    charKey: 's2:6101', charName: '補水門檻角', server: 's2', enabled: true,
+    primary: { spotName: '龍谷', mapId: 30, x: 33100, y: 32400, autoMode: 'game' },
+    backup: { enabled: true, spotName: '安全備點', mapId: 47, x: 32600, y: 32700, autoMode: 'game' },
+    minHpPotsToDepart: 30, minTpScrollsToDepart: 10
+  });
+  await api('report', { ...actor, tabId: 'sup-1', charId: 6101, charName: '補水門檻角', mapId: 4, x: 33430, y: 32815, zoneKind: 'safe', hpPct: 100, aiBrief: { pot: 10, tp: 25 }, inWorld: true, controlCapable: true });
+
+  // 4) Hostile nearby auto-evade (evadeHostilesCount=2) triggers immediate switch to Backup Spot
+  await api('char-spots/set', {
+    charKey: 's2:6102', charName: '紅名預警角', server: 's2', enabled: true,
+    primary: { spotName: '奧5獵場', mapId: 105, x: 32720, y: 32790, autoMode: 'game' },
+    backup: { enabled: true, spotName: '安全備點', mapId: 47, x: 32600, y: 32700, autoMode: 'game' },
+    evadeHostilesCount: 2
+  });
+  await api('report', { ...actor, tabId: 'evd-1', charId: 6102, charName: '紅名預警角', mapId: 105, x: 32720, y: 32790, zoneKind: 'normal', gameAutoOn: true, hpPct: 95, spotTelemetry: { nearbyPlayers: 3, nearbyHostiles: 2 }, inWorld: true, controlCapable: true });
+
+  await new Promise(r => setTimeout(r, 4200));
+
+  const snap = await (await fetch(base + '/api/monitor/snapshot', { headers: { 'X-Edison-Token': instance.keys.token } })).json();
+  const supLive = (snap.characters || []).find(c => c.charId === 6101);
+  const evdLive = (snap.characters || []).find(c => c.charId === 6102);
+  assert.equal(supLive?.charSpot?.stage, 'town-recover', 'Low HP potions in town must wait in town-recover');
+  assert.match(supLive?.charSpot?.diagnosis || '', /補藥/);
+  assert.equal(evdLive?.charSpot?.activeSlot, 'backup', 'Hostile nearby >= evadeHostilesCount must switch to Backup Spot');
+  assert.match(evdLive?.charSpot?.lastDriftReason || '', /敵對玩家/);
+
+  // 5) migrate-low-yield moves underperforming hunter to safe Spot Library location
+  await api('locations', { action: 'save', name: '高產S點', category: '打幣', mapId: 315, x: 32850, y: 32880, behavior: { formation: 'spread', preferredClasses: 'ranged', maxCharsPerSpot: 5 } });
+  await api('char-spots/set', { charKey: 's2:6103', charName: '低產妖精', server: 's2', enabled: true, primary: { spotName: '舊低產點', mapId: 30, x: 33100, y: 32400, autoMode: 'game' } });
+  await api('report', { ...actor, tabId: 'mig-1', charId: 6103, charName: '低產妖精', className: '妖精', mapId: 30, x: 33100, y: 32400, zoneKind: 'normal', gameAutoOn: true, gold10m: 500, kills10m: 1, inWorld: true, controlCapable: true });
+  const mig = await api('char-spots/batch', { op: 'migrate-low-yield', targets: ['s2:6103'], thresholdPct: 80, dispatchAfter: false });
+  assert.equal(mig.status, 200);
+  assert.equal(mig.data.affected, 1);
+  assert.equal(mig.data.charSpots.spots['s2:6103'].primary.spotName, '高產S點');
+
+  // 6) Timeline API returns recorded spot events
+  const tl = await api('char-spots/timeline?limit=20');
+  assert.equal(tl.status, 200);
+  assert.ok(tl.data.items.length >= 2, 'Timeline must record danger-mark, hostile-evade, and migrate-low-yield events');
+  await api('char-spots/danger-zones', { op: 'clear-all' });
+});
+
+test('R83-R95: 100-char stress benchmark, report charSpotState push, circular fallback guard & orphan plan schedule cleanup', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  // 1) Circular fallbackSpotId guard (A -> B, then try B -> A -> must strip circular link!)
+  const locA = await api('locations', { action: 'save', name: '循環測試A', mapId: 310, x: 32800, y: 32850 });
+  const locB = await api('locations', { action: 'save', name: '循環測試B', mapId: 311, x: 32810, y: 32850, fallbackSpotId: locA.data.item.id });
+  const locAEdit = await api('locations', { action: 'edit', id: locA.data.item.id, name: '循環測試A', mapId: 310, x: 32800, y: 32850, fallbackSpotId: locB.data.item.id });
+  assert.equal(locAEdit.status, 200);
+  assert.equal(locAEdit.data.item.fallbackSpotId, undefined, 'Circular fallbackSpotId A<->B must be broken automatically');
+  assert.match(locAEdit.data.msg || '', /循環/);
+
+  // 2) Plan deletion cascades cleanup on orphan planSchedules
+  await api('char-spots/set', { charKey: 's2:7001', charName: '排程測', server: 's2', enabled: true, primary: { spotName: '循環測試A', mapId: 310, x: 32800, y: 32850, autoMode: 'game' } });
+  const pl = await api('char-spots/plans', { op: 'save', name: '待刪方案' });
+  await api('char-spots/plan-schedules', { op: 'save', timeHHMM: '06:00', planId: pl.data.plan.id, planName: '待刪方案' });
+  await api('char-spots/plans', { op: 'delete', id: pl.data.plan.id });
+  const scAfter = await api('char-spots/plan-schedules');
+  assert.equal(scAfter.data.planSchedules.length, 0, 'Orphan planSchedule must be removed when its plan is deleted');
+
+  // 3) Report response includes compact charSpotState for in-game Mini Spot HUD
+  const repPush = await api('report', { ...actor, tabId: 'hud-1', charId: 7001, charName: '排程測', mapId: 310, x: 32800, y: 32850, gameAutoOn: true, inWorld: true, controlCapable: true });
+  assert.equal(repPush.status, 200);
+  assert.equal(repPush.data.charSpotState?.assigned, true);
+  assert.equal(repPush.data.charSpotState?.spotName, '循環測試A');
+
+  // 4) 100-character concurrent stress distribution across 10 spots
+  const tenIds = [];
+  for (let i = 0; i < 10; i++) {
+    const r = await api('locations', { action: 'save', name: `百角點${i + 1}`, mapId: 320 + i, x: 32800 + i * 5, y: 32850, behavior: { formation: 'spread', preferredClasses: i < 5 ? 'ranged' : 'melee', maxCharsPerSpot: 10 } });
+    tenIds.push(r.data.item.id);
+  }
+  const t0 = Date.now();
+  const cKeys = [];
+  await Promise.all(Array.from({ length: 100 }, (_, i) => {
+    const cid = 8000 + i;
+    cKeys.push('s2:' + cid);
+    return api('report', { ...actor, tabId: 's100-' + i, charId: cid, charName: '百角' + i, className: i < 50 ? '妖精' : '騎士', mapId: 4, x: 33400, y: 32800, zoneKind: 'safe', hpPct: 95, gold10m: 15000, kills10m: 20, inWorld: true, controlCapable: true });
+  }));
+  const d100 = await api('char-spots/batch', { op: 'distribute-locations', locationIds: tenIds, targets: cKeys, dispatchAfter: false });
+  const dt = Date.now() - t0;
+  assert.equal(d100.status, 200);
+  assert.equal(d100.data.affected, 100);
+  assert.ok(dt < 3000, `100-char report + distribute should stay fast (took ${dt}ms)`);
+});
+
+test('adjust-coords batch API supports set with anti-stack spread, relative dx/dy shift, re-scatter, and clearXY while preserving AUTO', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  await api('report', { ...actor, tabId: 'ac-1', charId: 9101, charName: '座標甲', mapId: 310, x: 32800, y: 32850, inWorld: true, controlCapable: true });
+  await api('report', { ...actor, tabId: 'ac-2', charId: 9102, charName: '座標乙', mapId: 310, x: 32802, y: 32850, inWorld: true, controlCapable: true });
+  const autoCfg = { sections: ['supply'], potOn: true, hpPct: 83 };
+  await api('char-spots/set', { charKey: 's2:9101', charName: '座標甲', server: 's2', primary: { spotName: '歐姆', mapId: 310, x: 32800, y: 32850, autoMode: 'game', nativeAutoConfig: autoCfg } });
+  await api('char-spots/set', { charKey: 's2:9102', charName: '座標乙', server: 's2', primary: { spotName: '歐姆', mapId: 310, x: 32800, y: 32850, autoMode: 'game', nativeAutoConfig: autoCfg } });
+
+  // 1) Set with spreadRadius=2 produces distinct coords & preserves nativeAutoConfig
+  const rSet = await api('char-spots/batch', { op: 'adjust-coords', mode: 'set', slot: 'primary', targets: ['s2:9101', 's2:9102'], x: 32820, y: 32860, autoSpreadRadius: 2, dispatchAfter: false });
+  assert.equal(rSet.status, 200);
+  assert.equal(rSet.data.affected, 2);
+  const p1 = rSet.data.charSpots.spots['s2:9101'].primary;
+  const p2 = rSet.data.charSpots.spots['s2:9102'].primary;
+  assert.notDeepEqual([p1.x, p1.y], [p2.x, p2.y]);
+  assert.equal(p1.nativeAutoConfig.hpPct, 83, 'adjust-coords must preserve per-spot nativeAutoConfig');
+
+  // 2) Relative shift (+5, -3)
+  const rShift = await api('char-spots/batch', { op: 'adjust-coords', mode: 'shift', slot: 'primary', targets: ['s2:9101'], dx: 5, dy: -3, dispatchAfter: false });
+  assert.equal(rShift.status, 200);
+  assert.equal(rShift.data.charSpots.spots['s2:9101'].primary.x, p1.x + 5);
+  assert.equal(rShift.data.charSpots.spots['s2:9101'].primary.y, p1.y - 3);
+
+  // 3) ClearXY -> whole-map mode
+  const rClr = await api('char-spots/batch', { op: 'adjust-coords', mode: 'set', slot: 'primary', targets: ['s2:9102'], clearXY: true, dispatchAfter: false });
+  assert.equal(rClr.status, 200);
+  assert.equal(rClr.data.charSpots.spots['s2:9102'].primary.x, null);
+  assert.equal(rClr.data.charSpots.spots['s2:9102'].primary.y, null);
+});
+
+test('en-route spot death rests 60s before retrying primary once, then switches to alternative path on 2nd death even if client auto-revives quickly', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    const data = await r.json();
+    assert.equal(data.ok, true, route + ' ' + data.error);
+    return data;
+  };
+  const char = { ...actor, tabId: 'death-strat-1', charId: 9501, charName: '路上陣亡測', mapId: 4, x: 33400, y: 32800, zoneKind: 'safe', hp: 400, maxHp: 400, hpPct: 100 };
+  const report = patch => api('report', { ...char, ...patch });
+  const live = async () => (await api('snapshot')).characters.find(c => c.charKey === 's2:9501').charSpot;
+  const tick = async (ms, raw = {}) => {
+    await report(raw);
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+    return (await report(raw)).commands;
+  };
+
+  await report();
+  await api('char-spots/config', { guardEnabled: true, respectHumanStagger: false, townReturnDelaySec: 6, autoRevive: true });
+  await api('char-spots/set', {
+    charKey: 's2:9501', charName: '路上陣亡測', server: 's2', enabled: true,
+    primary: { spotName: '龍之谷中段', mapId: 30, x: 33200, y: 32500, arriveRadius: 2, autoMode: 'game' }
+  });
+
+  // 1) Initial dispatch to primary spot
+  await api('char-spots/batch', { op: 'start-auto-hunt', targets: ['s2:9501'] });
+  const cmd1 = (await report()).commands.find(c => c.action === 'group-hunt');
+  assert.ok(cmd1, 'first trip dispatched');
+  assert.equal(cmd1.payload.onBackupRoute, undefined);
+
+  // 2) 1st en-route death: client sends dead-enroute & already auto-revived in town before guard polls
+  await api('ack', { action: 'group-hunt', tabId: char.tabId, cmdId: cmd1.id, ok: false, detail: '💀 前往 龍之谷中段 途中角色死亡' });
+  const dead1Report = {
+    mapId: 4, x: 33400, y: 32800, zoneKind: 'safe', dead: false, hpPct: 100,
+    groupHuntCmdId: cmd1.id, groupHuntStage: '', groupHuntOutcome: 'failed', groupHuntCode: 'dead-enroute',
+    groupHuntReason: '💀 前往 龍之谷中段 途中角色死亡',
+    groupHuntDeathMapId: 30, groupHuntDeathX: 33120, groupHuntDeathY: 32480, groupHuntWarpId: 88
+  };
+  await tick(2000, dead1Report);
+  const afterD1 = await live();
+  assert.equal(afterD1.stage, 'boot-wait');
+  assert.match(afterD1.stageLabel, /陣亡休息/);
+  assert.ok(afterD1.nextRetryInMs >= 50000, 'must rest ~60s after 1st en-route death, got ' + afterD1.nextRetryInMs);
+
+  // At +40s, must STILL be resting and NOT dispatch yet
+  const midCmds = await tick(40000, dead1Report);
+  assert.equal(midCmds.some(c => c.action === 'group-hunt'), false, 'must not retry before 60s rest expires');
+
+  // At +25s more (total >= 65s), must retry primary route ONCE (without onBackupRoute)
+  const retryCmds = await tick(25000, dead1Report);
+  const cmd2 = retryCmds.find(c => c.action === 'group-hunt');
+  assert.ok(cmd2, 'must retry primary route after 60s rest');
+  assert.equal(cmd2.payload.onBackupRoute, undefined, '1st retry must still use primary route');
+  assert.equal(cmd2.payload.avoidDeathZones, undefined);
+
+  // 3) 2nd en-route death on the retry -> switches to alternative path (onBackupRoute + avoidDeathZones + avoidWarpIds)
+  await tick(2000, { mapId: 30, x: 33120, y: 32480, zoneKind: 'normal', dead: true, hp: 0, hpPct: 0, groupHuntCmdId: cmd2.id, groupHuntStage: 'walk', groupHuntWarpId: 88 });
+  const dead2State = await live();
+  assert.equal(dead2State.stage, 'reviving');
+  // Revive in town
+  await tick(2000, { mapId: 4, x: 33400, y: 32800, zoneKind: 'safe', dead: false, hp: 400, hpPct: 100, groupHuntCmdId: cmd2.id, groupHuntStage: '' });
+  const altWaitState = await live();
+  assert.match(altWaitState.stageLabel, /替代路徑/);
+  const altCmds = await tick(15000, { mapId: 4, x: 33400, y: 32800, zoneKind: 'safe', dead: false, hp: 400, hpPct: 100, groupHuntCmdId: cmd2.id, groupHuntStage: '' });
+  const cmd3 = altCmds.find(c => c.action === 'group-hunt');
+  assert.ok(cmd3, 'must dispatch alternative path after 2nd en-route death');
+  assert.equal(cmd3.payload.onBackupRoute, true);
+  assert.equal(cmd3.payload.altRoute, true);
+  assert.deepEqual(cmd3.payload.avoidWarpIds, [88]);
+  assert.deepEqual(cmd3.payload.avoidDeathZones, [{ mapId: 30, x: 33120, y: 32480, radius: 14 }]);
+
+  // 4) 1st death on alternative path -> immediate hard stop (blocked) after safe revive, never dispatches again
+  await tick(2000, { mapId: 30, x: 33150, y: 32520, zoneKind: 'normal', dead: true, hp: 0, hpPct: 0, groupHuntCmdId: cmd3.id, groupHuntStage: 'walk' });
+  const afterBlockedRevive = await tick(2000, { mapId: 4, x: 33400, y: 32800, zoneKind: 'safe', dead: false, hp: 400, hpPct: 100, groupHuntCmdId: cmd3.id, groupHuntStage: '' });
+  assert.equal(afterBlockedRevive.some(c => c.action === 'group-hunt'), false);
+  const blockedState = await live();
+  assert.equal(blockedState.stage, 'blocked');
+  assert.match(blockedState.restReason, /備用路線陣亡 1 次/);
+});
+
+test('per-spot routePolicy supports all 3 difficulty modes for both en-route deaths and town recalls', async (t) => {
+  // Unit verification of all 3 policies in spotRuntime.recordDeath
+  const prof1 = { routePolicy: 'retry-3-pause', backup: { enabled: true, spotName: '備用點' } };
+  const trk1 = { activeSlot: 'primary', stage: 'boot-deploying', failoverCount: 0 };
+  const p1a = runtime.recordDeath(trk1, prof1, 10000, { destMapId: 472, deathMapId: 530, kind: 'death' });
+  assert.equal(p1a.action, 'revive'); assert.equal(p1a.backoffSec, 60); assert.equal(p1a.count, 1); assert.equal(p1a.limit, 3);
+  const p1b = runtime.recordDeath(trk1, prof1, 90000, { destMapId: 472, deathMapId: 530, kind: 'town-recall' });
+  assert.equal(p1b.action, 'revive'); assert.equal(p1b.backoffSec, 60); assert.equal(p1b.count, 2); assert.equal(p1b.limit, 3);
+  const p1c = runtime.recordDeath(trk1, prof1, 180000, { destMapId: 472, deathMapId: 530, kind: 'death' });
+  assert.equal(p1c.action, 'blocked'); assert.equal(trk1.stage, 'blocked'); assert.equal(trk1.onBackupRoute, undefined);
+  assert.match(trk1.restReason, /3 次上限/);
+
+  const prof2 = { routePolicy: 'retry-2-switch', backup: { enabled: false } };
+  const trk2 = { activeSlot: 'primary', stage: 'boot-deploying', failoverCount: 0 };
+  const p2a = runtime.recordDeath(trk2, prof2, 10000, { destMapId: 472, deathMapId: 530, kind: 'town-recall' });
+  assert.equal(p2a.action, 'revive'); assert.equal(p2a.backoffSec, 60); assert.equal(p2a.count, 1);
+  const p2b = runtime.recordDeath(trk2, prof2, 90000, { destMapId: 472, deathMapId: 530, kind: 'death' });
+  assert.equal(p2b.action, 'backup-route'); assert.equal(p2b.routeKind, 'las'); assert.equal(trk2.onBackupRoute, true);
+
+  const prof3 = { routePolicy: 'switch-on-1', backup: { enabled: false } };
+  const trk3 = { activeSlot: 'primary', stage: 'boot-deploying', failoverCount: 0 };
+  const p3a = runtime.recordDeath(trk3, prof3, 10000, { destMapId: 310, deathMapId: 401, kind: 'town-recall' });
+  assert.equal(p3a.action, 'backup-route'); assert.equal(p3a.routeKind, 'oum'); assert.equal(trk3.onBackupRoute, true);
+  assert.deepEqual(trk3.avoidMaps, [401]);
+  const p3b = runtime.recordDeath(trk3, prof3, 50000, { destMapId: 310, deathMapId: 320, kind: 'town-recall' });
+  assert.equal(p3b.action, 'blocked');
+
+  // End-to-end server test: persistence, copy-from, update-fields, and live en-route lowhp-home handling for switch-on-1 & retry-3-pause
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    const data = await r.json();
+    assert.equal(data.ok, true, route + ' ' + data.error);
+    return data;
+  };
+  const cA = { ...actor, tabId: 'rp-a', charId: 9601, charName: '策略甲', mapId: 4, x: 33400, y: 32800, zoneKind: 'safe', hp: 400, maxHp: 400, hpPct: 100 };
+  const cB = { ...actor, tabId: 'rp-b', charId: 9602, charName: '策略乙', mapId: 4, x: 33400, y: 32800, zoneKind: 'safe', hp: 400, maxHp: 400, hpPct: 100 };
+  await api('report', cA);
+  await api('report', cB);
+  await api('char-spots/config', { guardEnabled: true, respectHumanStagger: false, townReturnDelaySec: 6, autoRevive: true });
+  await api('char-spots/set', {
+    charKey: 's2:9601', charName: '策略甲', server: 's2', enabled: true, routePolicy: 'switch-on-1',
+    primary: { spotName: '歐姆地監', mapId: 310, x: 32800, y: 32850, arriveRadius: 2, autoMode: 'game' }
+  });
+
+  // copy-from propagates routePolicy; update-fields updates it cleanly
+  await api('char-spots/batch', { op: 'copy-from', sourceCharKey: 's2:9601', targets: ['s2:9602'], copyGuard: true });
+  let snap = await api('snapshot');
+  assert.equal(snap.characters.find(c => c.charKey === 's2:9602').charSpot.routePolicy, 'switch-on-1');
+  await api('char-spots/batch', { op: 'update-fields', targets: ['s2:9602'], fields: { routePolicy: 'retry-3-pause' } });
+  snap = await api('snapshot');
+  assert.equal(snap.characters.find(c => c.charKey === 's2:9602').charSpot.routePolicy, 'retry-3-pause');
+
+  // Policy 3 ('switch-on-1') on 策略甲: 1st en-route lowhp-home on map 401 immediately switches to alternative OUM route!
+  await api('char-spots/batch', { op: 'start-auto-hunt', targets: ['s2:9601'] });
+  const cmd1 = (await api('report', cA)).commands.find(c => c.action === 'group-hunt');
+  assert.equal(cmd1.payload.routePolicy, 'switch-on-1');
+  assert.equal(cmd1.payload.onBackupRoute, undefined);
+
+  await api('report', {
+    ...cA, groupHuntCmdId: cmd1.id, groupHuntStage: '', groupHuntOutcome: 'failed', groupHuntCode: 'lowhp-home',
+    groupHuntReason: '🩸 低血量危急回城（HP 18%），中止前往以免低血重返怪堆',
+    groupHuntDeathMapId: 401, groupHuntDeathX: 32740, groupHuntDeathY: 32800
+  });
+  t.mock.timers.tick(2000);
+  await new Promise(resolve => setImmediate(resolve));
+  snap = await api('snapshot');
+  assert.match(snap.characters.find(c => c.charKey === 's2:9601').charSpot.stageLabel, /替代路徑/);
+  t.mock.timers.tick(15000);
+  await new Promise(resolve => setImmediate(resolve));
+  const cmd2 = (await api('report', cA)).commands.find(c => c.action === 'group-hunt');
+  assert.ok(cmd2, 'switch-on-1 must dispatch alternative route right after 1st town recall');
+  assert.equal(cmd2.payload.onBackupRoute, true);
+  assert.deepEqual(cmd2.payload.avoidMaps, [401]);
+});
+
+test('guard-free mode (守點+自由打): switches to Free Hunt when knocked away and returns to guarded spot after 10 minutes', async (t) => {
+  // 1) Pure runtime position semantics for guard-free
+  const dest = { mapId: 105, x: 32750, y: 32800, arriveRadius: 2 };
+  const trk = { stage: 'watching', everAtSpot: true, freeHuntUntil: 0 };
+  const t0 = 1_700_000_000_000;
+  // Normal guarding: 110 tiles away is NOT reached
+  assert.equal(runtime.position({ mapId: 105, x: 32860, y: 32700, zoneKind: 'normal' }, dest, trk, 20, 'guard-free', t0).reached, false);
+  // Active 10-min Free Hunt on same hunting map: 110 tiles away IS reached (freeRoam=true)
+  trk.freeHuntUntil = t0 + 600_000;
+  const pFree = runtime.position({ mapId: 105, x: 32860, y: 32700, zoneKind: 'normal' }, dest, trk, 20, 'guard-free', t0 + 1000);
+  assert.equal(pFree.reached, true);
+  assert.equal(pFree.freeRoam, true);
+  assert.equal(pFree.freeHuntActive, true);
+  // Safe zone town NEVER counts as Free Hunt reached
+  assert.equal(runtime.position({ mapId: 105, x: 32860, y: 32700, zoneKind: 'safe' }, dest, trk, 20, 'guard-free', t0 + 1000).reached, false);
+  // After 10 minutes expire: reached becomes false -> triggers return to guarded spot
+  const pExp = runtime.position({ mapId: 105, x: 32860, y: 32700, zoneKind: 'normal' }, dest, trk, 20, 'guard-free', t0 + 600_001);
+  assert.equal(pExp.freeHuntActive, false);
+  assert.equal(pExp.reached, false);
+
+  // 2) Full end-to-end server lifecycle with mocked timers
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    const data = await r.json();
+    assert.equal(data.ok, true, route + ' ' + data.error);
+    return data;
+  };
+  const tickLoop = async (ms) => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  };
+
+  const c1 = {
+    ...actor, tabId: 'gf-1', charId: 9701, charName: '守點自由甲',
+    mapId: 105, x: 32750, y: 32800, zoneKind: 'normal',
+    autoMode: 'edison', edisonAutoOn: true, gameAutoOn: false, hp: 900, maxHp: 900, hpPct: 100
+  };
+  const c2 = {
+    ...actor, tabId: 'gf-2', charId: 9702, charName: '守點自由乙',
+    mapId: 105, x: 32750, y: 32800, zoneKind: 'normal',
+    autoMode: 'edison', edisonAutoOn: true, gameAutoOn: false, hp: 900, maxHp: 900, hpPct: 100
+  };
+  await api('report', c1);
+  await api('report', c2);
+  await api('char-spots/config', { guardEnabled: true, respectHumanStagger: false, townReturnDelaySec: 4, defaultRetryDelaySec: 4 });
+  await api('char-spots/set', {
+    charKey: 's2:9701', charName: '守點自由甲', server: 's2', enabled: true,
+    driftMode: 'guard-free', driftRadius: 20,
+    primary: { spotName: '傲慢5F守點', mapId: 105, x: 32750, y: 32800, teleportId: 90105, arriveRadius: 2, autoMode: 'edison', patrolRadius: 12 }
+  });
+  // copy-from propagates guard-free and default 10-min freeHuntReturnMin
+  await api('char-spots/batch', { op: 'copy-from', sourceCharKey: 's2:9701', targets: ['s2:9702'], copyGuard: true });
+
+  await tickLoop(2500);
+  let snap = await api('snapshot');
+  const s1 = snap.characters.find(c => c.charKey === 's2:9701').charSpot;
+  const s2 = snap.characters.find(c => c.charKey === 's2:9702').charSpot;
+  assert.equal(s1.driftMode, 'guard-free');
+  assert.equal(s1.freeHuntReturnMin, 10);
+  assert.equal(s1.stage, 'hunting');
+  assert.match(s1.stageLabel, /守點\+自由打/);
+  assert.equal(s2.driftMode, 'guard-free');
+  assert.equal(s2.freeHuntReturnMin, 10);
+
+  // Case A: 守點自由甲 gets knocked away on the same map (random TP -> 110 tiles away)
+  const knockedC1 = {
+    ...c1, x: 32860, y: 32700,
+    knockoutEvent: { id: 1, at: Date.now(), kind: 'pvp-tp', reason: '遭紅人攻擊瞬移逃生', fromMap: 105, fromX: 32750, fromY: 32800 }
+  };
+  await api('report', knockedC1);
+  await tickLoop(4000);
+  const repA = await api('report', knockedC1);
+  // MUST switch client to free-hunt AUTO, and MUST NOT pull back to guarded spot!
+  assert.ok(repA.commands.some(c => c.action === 'edison-auto' && c.payload?.freeHunt === true), 'must dispatch edison-auto with freeHunt=true');
+  assert.equal(repA.commands.some(c => c.action === 'group-hunt'), false, 'must NOT walk back to guarded spot during 10-min Free Hunt');
+
+  snap = await api('snapshot');
+  const s1Free = snap.characters.find(c => c.charKey === 's2:9701').charSpot;
+  assert.equal(s1Free.stage, 'hunting');
+  assert.equal(s1Free.freeHuntActive, true);
+  assert.ok(s1Free.freeHuntRemainSec > 550 && s1Free.freeHuntRemainSec <= 600);
+  assert.match(s1Free.stageLabel, /自由打中/);
+
+  // At +5 minutes: refresh telemetry, STILL free hunting (no premature return!)
+  t.mock.timers.tick(300_000);
+  await api('report', { ...knockedC1 });
+  await tickLoop(4000);
+  const repMid = await api('report', { ...knockedC1 });
+  assert.equal(repMid.commands.some(c => c.action === 'group-hunt'), false, 'still free hunting at 5 min');
+  snap = await api('snapshot');
+  assert.equal(snap.characters.find(c => c.charKey === 's2:9701').charSpot.freeHuntActive, true);
+
+  // At +10 minutes: Free Hunt expires -> automatically dispatches group-hunt back to guarded spot (32750, 32800)!
+  t.mock.timers.tick(302_000);
+  await api('report', { ...knockedC1 });
+  await tickLoop(4000);
+  await api('report', { ...knockedC1 });
+  await tickLoop(4000);
+  const repRet = await api('report', { ...knockedC1 });
+  const retCmd = repRet.commands.find(c => c.action === 'group-hunt');
+  assert.ok(retCmd, 'must dispatch group-hunt back to guarded spot after 10 minutes');
+  assert.equal(retCmd.payload.mapId, 105);
+  assert.equal(retCmd.payload.x, 32750);
+  assert.equal(retCmd.payload.y, 32800);
+  assert.equal(retCmd.payload.freeHunt, undefined);
+
+  // Case B: 守點自由乙 knocked back to town (safe zone) -> warps to hunting map in Free Hunt mode (x:null,y:null,freeHunt:true)
+  const townC2 = {
+    ...c2, mapId: 4, x: 33400, y: 32800, zoneKind: 'safe', autoMode: 'off', edisonAutoOn: false,
+    knockoutEvent: { id: 1, at: Date.now(), kind: 'pvp-home', reason: '遭紅人攻擊回城' }
+  };
+  await api('report', townC2);
+  await tickLoop(4000);
+  await api('report', townC2);
+  await tickLoop(6000);
+  const repTown = await api('report', townC2);
+  const fhWarpCmd = repTown.commands.find(c => c.action === 'group-hunt');
+  assert.ok(fhWarpCmd, 'knocked to town must return to hunting map in Free Hunt mode');
+  assert.equal(fhWarpCmd.payload.mapId, 105);
+  assert.equal(fhWarpCmd.payload.x, null);
+  assert.equal(fhWarpCmd.payload.y, null);
+  assert.equal(fhWarpCmd.payload.freeHunt, true);
+});
+
+test('confirmed arrival with AUTO mob-chase drift inside driftRadius counts as reached, and ACK/remote grace avoids false no-start', () => {
+  // 1) Client strictly arrived and turned on AUTO, which chased a mob 4 tiles away before telemetry poll
+  const trk = { stage: 'boot-deploying', cmdId: 'mc_arr_1', everAtSpot: false };
+  const arrivedDrifted = {
+    ...actor,
+    x: 104, y: 100, // dist=4 > arriveRadius=2, but <= driftRadius=28
+    groupHuntCmdId: 'mc_arr_1',
+    groupHuntOutcome: 'arrived',
+    groupHuntStage: '',
+    gameAutoOn: true
+  };
+  assert.equal(runtime.position(arrivedDrifted, goal, trk, 28, 'leash').reached, true,
+    'confirmed arrival within driftRadius must be accepted instead of triggering interrupted:arrived');
+  // Outside driftRadius or without matching arrived outcome still must NOT count as reached
+  assert.equal(runtime.position({ ...arrivedDrifted, x: 135 }, goal, trk, 28, 'leash').reached, false);
+  assert.equal(runtime.position({ ...arrivedDrifted, groupHuntOutcome: '' }, goal, trk, 28, 'leash').reached, false);
+
+  // 2) Remote VPS character gets 35s start grace, and positive ACK extends grace by +15s past ackAt
+  const trkRem = {};
+  runtime.beginTrip(trkRem, { cmdId: 'mc_rem_1' }, 1000);
+  const remActor = { ...actor, charKey: 'remote:contabo-sg:s3:1', remoteNodeId: 'contabo-sg', groupHuntStage: '', updatedAt: 1 };
+  const inspectRem = now => {
+    remActor.updatedAt++;
+    return runtime.inspectTrip(trkRem, remActor, runtime.position(remActor, goal, trkRem, 28), now);
+  };
+  assert.equal(inspectRem(24000), null, 'remote node must not fail no-start at 23s');
+  // Client ACKs at 34s -> deadline extends to 49s
+  trkRem.ackAt = 34000;
+  assert.equal(inspectRem(40000), null, 'positive group-hunt ACK grants post-ACK telemetry grace');
+  assert.equal(inspectRem(50000).code, 'no-start', 'still times out cleanly if telemetry never follows ACK');
+});
+
+test('anti-loss intelligence: deterministic resource/access failures fast-fail or instant-fallback, portal-enter-fail tagged, and rapid loss spiral auto-protects', () => {
+  // 1) no-gold stops immediately (never wastes 5 retries)
+  const trkGold = { activeSlot: 'primary', consecutiveFails: 0 };
+  runtime.beginTrip(trkGold, { cmdId: 'cmd_gold' }, 1000);
+  const cGold = { ...actor, groupHuntCmdId: 'cmd_gold', groupHuntOutcome: 'failed', groupHuntCode: 'no-gold', groupHuntReason: '金幣不足無法傳送' };
+  const fGold = runtime.inspectTrip(trkGold, cGold, runtime.position(cGold, goal, trkGold, 28), 2000);
+  assert.equal(fGold.deterministic, true);
+  assert.equal(fGold.resourceShortage, true);
+  assert.equal(runtime.recovery(trkGold, { backup: { enabled: true, mapId: 9 } }, fGold, 5, 2000), 'blocked');
+  assert.equal(trkGold.stage, 'blocked');
+
+  // 2) low-level immediately fails over to Backup spot on 1st hit (instead of 5 retries)
+  const trkLv = { activeSlot: 'primary', consecutiveFails: 0, failoverCount: 0 };
+  runtime.beginTrip(trkLv, { cmdId: 'cmd_lv' }, 1000);
+  const cLv = { ...actor, groupHuntCmdId: 'cmd_lv', groupHuntOutcome: 'failed', groupHuntCode: 'low-level', groupHuntReason: '等級不足無法傳送' };
+  const fLv = runtime.inspectTrip(trkLv, cLv, runtime.position(cLv, goal, trkLv, 28), 2000);
+  assert.equal(fLv.deterministic, true);
+  assert.equal(fLv.resourceShortage, false);
+  assert.equal(runtime.recovery(trkLv, { backup: { enabled: true, mapId: 9, spotName: '安全備點' } }, fLv, 5, 2000), 'fallback');
+  assert.equal(trkLv.activeSlot, 'backup');
+  assert.equal(trkLv.failoverCount, 1);
+
+  // 3) portal-enter-fail is tagged with portalFail:true for smart alternate cross-map routing
+  const trkP = { activeSlot: 'primary', consecutiveFails: 0 };
+  runtime.beginTrip(trkP, { cmdId: 'cmd_p' }, 1000);
+  const cP = { ...actor, mapId: 536, groupHuntCmdId: 'cmd_p', groupHuntOutcome: 'failed', groupHuntCode: 'portal-enter-fail', groupHuntReason: '傳點未切圖' };
+  const fP = runtime.inspectTrip(trkP, cP, runtime.position(cP, { ...goal, mapId: 472 }, trkP, 28), 2000);
+  assert.equal(fP.code, 'portal-enter-fail');
+  assert.equal(fP.portalFail, true);
+
+  // 4) recordLossSpiral: 3 rapid loss setbacks in 10 min -> failover to backup on primary, protective rest on backup
+  const trkSp = { activeSlot: 'primary', failoverCount: 0 };
+  const profBk = { backup: { enabled: true, mapId: 9, spotName: '避險備用點' } };
+  assert.equal(runtime.recordLossSpiral(trkSp, profBk, 10_000, { reason: '低血量(12%)緊急瞬移' }).triggered, false);
+  assert.equal(runtime.recordLossSpiral(trkSp, profBk, 90_000, { reason: '低血量(15%)緊急瞬移' }).triggered, false);
+  const hit1 = runtime.recordLossSpiral(trkSp, profBk, 180_000, { reason: '回到安全區（奇岩城鎮）' });
+  assert.equal(hit1.triggered, true);
+  assert.equal(hit1.action, 'fallback');
+  assert.equal(trkSp.activeSlot, 'backup');
+
+  // On backup spot, 3 rapid loss setbacks enter protective rest
+  assert.equal(runtime.recordLossSpiral(trkSp, profBk, 200_000, { reason: '低血量緊急瞬移' }).triggered, false);
+  assert.equal(runtime.recordLossSpiral(trkSp, profBk, 260_000, { reason: '低血量緊急瞬移' }).triggered, false);
+  const hit2 = runtime.recordLossSpiral(trkSp, profBk, 320_000, { reason: '低血量緊急瞬移' });
+  assert.equal(hit2.triggered, true);
+  assert.equal(hit2.action, 'rest');
+  assert.equal(trkSp.stage, 'resting');
+});
+
+

@@ -350,6 +350,61 @@ public sealed class AutoPartyLeaderOption : IEquatable<AutoPartyLeaderOption>
     public override int GetHashCode() => HashCode.Combine(Key, Display);
 }
 
+public sealed class SpotMapBehavior
+{
+    [JsonPropertyName("formation")] public string Formation { get; set; } = "spread"; // spread | tight | anchor | roam
+    [JsonPropertyName("spreadRadius")] public int SpreadRadius { get; set; } = 2;
+    [JsonPropertyName("patrolRadius")] public int PatrolRadius { get; set; } = 16;
+    [JsonPropertyName("arriveRadius")] public int ArriveRadius { get; set; } = 2;
+    [JsonPropertyName("autoPartyMode")] public string AutoPartyMode { get; set; } = "keep"; // keep | stay-party | solo
+    [JsonPropertyName("pvpPolicy")] public string PvpPolicy { get; set; } = "evade-backup"; // normal | evade-backup | counter-pk | peaceful
+    [JsonPropertyName("preferredClasses")] public string PreferredClasses { get; set; } = "all"; // all | ranged | melee
+    [JsonPropertyName("maxCharsPerSpot")] public int MaxCharsPerSpot { get; set; }
+}
+
+public sealed class SpotGuardPolicy
+{
+    [JsonPropertyName("driftMode")] public string DriftMode { get; set; } = "";
+    [JsonPropertyName("driftRadius")] public int? DriftRadius { get; set; }
+    [JsonPropertyName("countLeashAsDrift")] public bool CountLeashAsDrift { get; set; }
+    [JsonPropertyName("maxReturns")] public int? MaxReturns { get; set; }
+    [JsonPropertyName("retryDelaySec")] public int? RetryDelaySec { get; set; }
+    [JsonPropertyName("onLimitAction")] public string OnLimitAction { get; set; } = "fallback";
+    [JsonPropertyName("minHpToReturnPct")] public int MinHpToReturnPct { get; set; } = 60;
+    [JsonPropertyName("minMpToReturnPct")] public int MinMpToReturnPct { get; set; }
+    [JsonPropertyName("maxWeightToDepartPct")] public int MaxWeightToDepartPct { get; set; }
+    [JsonPropertyName("minGoldToDepart")] public long MinGoldToDepart { get; set; }
+    [JsonPropertyName("switchBackupOnPvpTown")] public bool SwitchBackupOnPvpTown { get; set; } = true;
+    [JsonPropertyName("autoReturnPrimaryMin")] public int AutoReturnPrimaryMin { get; set; }
+    [JsonPropertyName("backupPvpAction")] public string BackupPvpAction { get; set; } = "rest";
+    [JsonPropertyName("lowYieldFailoverMin")] public int LowYieldFailoverMin { get; set; }
+    [JsonPropertyName("minKillsPer10m")] public int MinKillsPer10m { get; set; } = 2;
+    [JsonPropertyName("maxCrowdPlayers")] public int MaxCrowdPlayers { get; set; }
+    [JsonPropertyName("crowdFailoverMin")] public int CrowdFailoverMin { get; set; } = 5;
+    [JsonPropertyName("evadeHostilesCount")] public int EvadeHostilesCount { get; set; }
+    [JsonPropertyName("rotateIntervalMin")] public int RotateIntervalMin { get; set; }
+    [JsonPropertyName("minHpPotsToDepart")] public int MinHpPotsToDepart { get; set; }
+    [JsonPropertyName("minTpScrollsToDepart")] public int MinTpScrollsToDepart { get; set; }
+    [JsonPropertyName("scheduleEnabled")] public bool ScheduleEnabled { get; set; }
+    [JsonPropertyName("activeHours")] public string ActiveHours { get; set; } = "00:00-24:00";
+}
+
+public sealed class SpotLocationAnalytics
+{
+    [JsonPropertyName("histAvgGoldPerHour")] public long HistAvgGoldPerHour { get; set; }
+    [JsonPropertyName("histAvgExpPerHour")] public long HistAvgExpPerHour { get; set; }
+    [JsonPropertyName("histAvgKillsPerHour")] public int HistAvgKillsPerHour { get; set; }
+    [JsonPropertyName("histHuntMinutes")] public int HistHuntMinutes { get; set; }
+    [JsonPropertyName("histPvpPerHour")] public double HistPvpPerHour { get; set; }
+    [JsonPropertyName("avgCrowd")] public double AvgCrowd { get; set; }
+    [JsonPropertyName("bestClass")] public string BestClass { get; set; } = "all";
+    [JsonPropertyName("efficiencyScore")] public int EfficiencyScore { get; set; }
+    [JsonPropertyName("grade")] public string Grade { get; set; } = "";
+    [JsonPropertyName("samples")] public int Samples { get; set; }
+    [JsonPropertyName("peakGoldPerHour")] public long PeakGoldPerHour { get; set; }
+    [JsonPropertyName("recentGoldTrend")] public List<long>? RecentGoldTrend { get; set; }
+}
+
 public sealed class CustomLocationItem
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
@@ -360,12 +415,20 @@ public sealed class CustomLocationItem
     [JsonPropertyName("y")] public int? Y { get; set; }
     [JsonPropertyName("teleportId")] public int TeleportId { get; set; }
     [JsonPropertyName("toiFloor")] public int ToiFloor { get; set; }
-    [JsonPropertyName("defaultAutoMode")] public string DefaultAutoMode { get; set; } = "none";
+    [JsonPropertyName("defaultAutoMode")] public string DefaultAutoMode { get; set; } = "game";
     [JsonPropertyName("category")] public string Category { get; set; } = "練功";
     [JsonPropertyName("note")] public string Note { get; set; } = "";
     [JsonPropertyName("pinned")] public bool Pinned { get; set; }
     [JsonPropertyName("useCount")] public int UseCount { get; set; }
     [JsonPropertyName("lastUsedAt")] public long LastUsedAt { get; set; }
+    [JsonPropertyName("priority")] public int Priority { get; set; } = 5;
+    [JsonPropertyName("groupTag")] public string GroupTag { get; set; } = "";
+    [JsonPropertyName("fallbackSpotId")] public string FallbackSpotId { get; set; } = "";
+    [JsonPropertyName("behavior")] public SpotMapBehavior? Behavior { get; set; }
+    [JsonPropertyName("guardPolicy")] public SpotGuardPolicy? GuardPolicy { get; set; }
+    [JsonPropertyName("nativeAutoPreset")] public string NativeAutoPreset { get; set; } = "";
+    [JsonPropertyName("nativeAutoConfig")] public JsonElement? NativeAutoConfig { get; set; }
+    [JsonPropertyName("analytics")] public SpotLocationAnalytics? Analytics { get; set; }
     [JsonPropertyName("updatedAt")] public long UpdatedAt { get; set; }
 }
 
@@ -729,6 +792,7 @@ public sealed class CharSpotConfig
     [JsonPropertyName("autoStartOnBoot")] public bool AutoStartOnBoot { get; set; } = true;
     [JsonPropertyName("bootDelaySec")] public int BootDelaySec { get; set; } = 4;
     [JsonPropertyName("townReturnDelaySec")] public int TownReturnDelaySec { get; set; } = 6;
+    [JsonPropertyName("defaultDriftMode")] public string DefaultDriftMode { get; set; } = "leash";
     [JsonPropertyName("defaultDriftRadius")] public int DefaultDriftRadius { get; set; } = 28;
     [JsonPropertyName("defaultMaxReturns")] public int DefaultMaxReturns { get; set; } = 3;
     [JsonPropertyName("returnWindowMin")] public int ReturnWindowMin { get; set; } = 60;
@@ -756,6 +820,8 @@ public sealed class CharSpotDest
     [JsonPropertyName("arriveRadius")] public int ArriveRadius { get; set; } = 2;
     [JsonPropertyName("tightPack")] public bool TightPack { get; set; }
     [JsonPropertyName("nativeAutoPreset")] public string NativeAutoPreset { get; set; } = "";
+    [JsonPropertyName("nativeAutoConfig")] public JsonElement? NativeAutoConfig { get; set; }
+    [JsonPropertyName("analytics")] public SpotLocationAnalytics? Analytics { get; set; }
 }
 
 public sealed class CharSpotProfile
@@ -771,12 +837,28 @@ public sealed class CharSpotProfile
     [JsonPropertyName("primary")] public CharSpotDest? Primary { get; set; }
     [JsonPropertyName("backup")] public CharSpotDest? Backup { get; set; }
     [JsonPropertyName("favorites")] public List<CharSpotDest>? Favorites { get; set; }
+    [JsonPropertyName("driftMode")] public string DriftMode { get; set; } = "";
     [JsonPropertyName("driftRadius")] public int? DriftRadius { get; set; }
+    [JsonPropertyName("countLeashAsDrift")] public bool CountLeashAsDrift { get; set; }
     [JsonPropertyName("maxReturns")] public int? MaxReturns { get; set; }
     [JsonPropertyName("retryDelaySec")] public int? RetryDelaySec { get; set; }
     [JsonPropertyName("onLimitAction")] public string OnLimitAction { get; set; } = "rest";
+    [JsonPropertyName("routePolicy")] public string RoutePolicy { get; set; } = "retry-2-switch";
+    [JsonPropertyName("switchBackupOnPvpTown")] public bool SwitchBackupOnPvpTown { get; set; } = true;
+    [JsonPropertyName("autoReturnPrimaryMin")] public int AutoReturnPrimaryMin { get; set; }
+    [JsonPropertyName("backupPvpAction")] public string BackupPvpAction { get; set; } = "rest";
+    [JsonPropertyName("lowYieldFailoverMin")] public int LowYieldFailoverMin { get; set; }
+    [JsonPropertyName("minKillsPer10m")] public int MinKillsPer10m { get; set; } = 2;
+    [JsonPropertyName("maxCrowdPlayers")] public int MaxCrowdPlayers { get; set; }
+    [JsonPropertyName("crowdFailoverMin")] public int CrowdFailoverMin { get; set; } = 5;
+    [JsonPropertyName("evadeHostilesCount")] public int EvadeHostilesCount { get; set; }
+    [JsonPropertyName("rotateIntervalMin")] public int RotateIntervalMin { get; set; }
+    [JsonPropertyName("minHpPotsToDepart")] public int MinHpPotsToDepart { get; set; }
+    [JsonPropertyName("minTpScrollsToDepart")] public int MinTpScrollsToDepart { get; set; }
     [JsonPropertyName("autoEnsureAutoOn")] public bool? AutoEnsureAutoOn { get; set; }
     [JsonPropertyName("minHpToReturnPct")] public int MinHpToReturnPct { get; set; } = 60;
+    [JsonPropertyName("minMpToReturnPct")] public int MinMpToReturnPct { get; set; }
+    [JsonPropertyName("maxWeightToDepartPct")] public int MaxWeightToDepartPct { get; set; }
     [JsonPropertyName("minGoldToDepart")] public long MinGoldToDepart { get; set; }
     [JsonPropertyName("scheduleEnabled")] public bool ScheduleEnabled { get; set; }
     [JsonPropertyName("activeHours")] public string ActiveHours { get; set; } = "00:00-24:00";
@@ -806,15 +888,82 @@ public sealed class CharSpotSummary
     [JsonPropertyName("restingCount")] public int RestingCount { get; set; }
     [JsonPropertyName("fallbackCount")] public int FallbackCount { get; set; }
     [JsonPropertyName("unassignedCount")] public int UnassignedCount { get; set; }
+    [JsonPropertyName("totalGoldPerHour")] public long TotalGoldPerHour { get; set; }
+    [JsonPropertyName("totalKillsPerHour")] public int TotalKillsPerHour { get; set; }
+    [JsonPropertyName("totalPvpHits1h")] public int TotalPvpHits1h { get; set; }
     [JsonPropertyName("totalSavedProfiles")] public int TotalSavedProfiles { get; set; }
     [JsonPropertyName("planCount")] public int PlanCount { get; set; }
     [JsonPropertyName("groupTags")] public List<string>? GroupTags { get; set; }
+}
+
+public sealed class CharSpotStatItem
+{
+    [JsonPropertyName("key")] public string Key { get; set; } = "";
+    [JsonPropertyName("spotName")] public string SpotName { get; set; } = "";
+    [JsonPropertyName("mapId")] public int? MapId { get; set; }
+    [JsonPropertyName("locationId")] public string LocationId { get; set; } = "";
+    [JsonPropertyName("assignedCount")] public int AssignedCount { get; set; }
+    [JsonPropertyName("huntingCount")] public int HuntingCount { get; set; }
+    [JsonPropertyName("movingCount")] public int MovingCount { get; set; }
+    [JsonPropertyName("backupCount")] public int BackupCount { get; set; }
+    [JsonPropertyName("issueCount")] public int IssueCount { get; set; }
+    [JsonPropertyName("restingCount")] public int RestingCount { get; set; }
+    [JsonPropertyName("totalGoldPerHour")] public long TotalGoldPerHour { get; set; }
+    [JsonPropertyName("avgGoldPerHour")] public long AvgGoldPerHour { get; set; }
+    [JsonPropertyName("totalExpPerHour")] public long TotalExpPerHour { get; set; }
+    [JsonPropertyName("totalKillsPerHour")] public int TotalKillsPerHour { get; set; }
+    [JsonPropertyName("pvpHits1h")] public int PvpHits1h { get; set; }
+    [JsonPropertyName("returns1h")] public int Returns1h { get; set; }
+    [JsonPropertyName("deathsSession")] public int DeathsSession { get; set; }
+    [JsonPropertyName("efficiencyScore")] public int EfficiencyScore { get; set; }
+    [JsonPropertyName("grade")] public string Grade { get; set; } = "";
+    [JsonPropertyName("histAvgGoldPerHour")] public long HistAvgGoldPerHour { get; set; }
+    [JsonPropertyName("histAvgKillsPerHour")] public int HistAvgKillsPerHour { get; set; }
+    [JsonPropertyName("histHuntMinutes")] public int HistHuntMinutes { get; set; }
+    [JsonPropertyName("histPvpPerHour")] public double HistPvpPerHour { get; set; }
+    [JsonPropertyName("avgCrowd")] public double AvgCrowd { get; set; }
+    [JsonPropertyName("avgArrivalMs")] public int AvgArrivalMs { get; set; }
+    [JsonPropertyName("stuckTotal")] public int StuckTotal { get; set; }
+    [JsonPropertyName("maxCharsPerSpot")] public int MaxCharsPerSpot { get; set; }
+    [JsonPropertyName("capacityPct")] public int CapacityPct { get; set; }
+    [JsonPropertyName("overCapacity")] public bool OverCapacity { get; set; }
+    [JsonPropertyName("dangerEvacuated")] public bool DangerEvacuated { get; set; }
+    [JsonPropertyName("bestClass")] public string BestClass { get; set; } = "all";
+    [JsonPropertyName("recentGoldTrend")] public List<long>? RecentGoldTrend { get; set; }
+    [JsonPropertyName("riskLevel")] public string RiskLevel { get; set; } = "safe";
+    [JsonPropertyName("riskLabel")] public string RiskLabel { get; set; } = "🟢 安全";
+    [JsonPropertyName("charKeys")] public List<string>? CharKeys { get; set; }
+}
+
+public sealed class SpotDangerZoneItem
+{
+    [JsonPropertyName("key")] public string Key { get; set; } = "";
+    [JsonPropertyName("spotName")] public string SpotName { get; set; } = "";
+    [JsonPropertyName("mapId")] public int? MapId { get; set; }
+    [JsonPropertyName("until")] public long Until { get; set; }
+    [JsonPropertyName("remainSec")] public int RemainSec { get; set; }
+    [JsonPropertyName("reason")] public string Reason { get; set; } = "";
+    [JsonPropertyName("manual")] public bool Manual { get; set; }
+}
+
+public sealed class SpotPlanScheduleItem
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
+    [JsonPropertyName("timeHHMM")] public string TimeHHMM { get; set; } = "08:00";
+    [JsonPropertyName("planId")] public string PlanId { get; set; } = "";
+    [JsonPropertyName("planName")] public string PlanName { get; set; } = "";
+    [JsonPropertyName("dispatchAfter")] public bool DispatchAfter { get; set; } = true;
+    [JsonPropertyName("lastTriggeredDate")] public string LastTriggeredDate { get; set; } = "";
 }
 
 public sealed class MonitorCharSpotsState
 {
     [JsonPropertyName("config")] public CharSpotConfig? Config { get; set; }
     [JsonPropertyName("summary")] public CharSpotSummary? Summary { get; set; }
+    [JsonPropertyName("spotStats")] public List<CharSpotStatItem>? SpotStats { get; set; }
+    [JsonPropertyName("dangerZones")] public List<SpotDangerZoneItem>? DangerZones { get; set; }
+    [JsonPropertyName("planSchedules")] public List<SpotPlanScheduleItem>? PlanSchedules { get; set; }
     [JsonPropertyName("spots")] public Dictionary<string, CharSpotProfile>? Spots { get; set; }
     [JsonPropertyName("plans")] public List<CharSpotPlanSummary>? Plans { get; set; }
 }
@@ -856,16 +1005,44 @@ public sealed class CharSpotLiveInfo
     [JsonPropertyName("x")] public int? X { get; set; }
     [JsonPropertyName("y")] public int? Y { get; set; }
     [JsonPropertyName("autoMode")] public string AutoMode { get; set; } = "game";
+    [JsonPropertyName("patrolRadius")] public int PatrolRadius { get; set; } = 16;
     [JsonPropertyName("nativeAutoPreset")] public string NativeAutoPreset { get; set; } = "";
+    [JsonPropertyName("hasCustomAuto")] public bool HasCustomAuto { get; set; }
+    [JsonPropertyName("autoConfigSummary")] public string AutoConfigSummary { get; set; } = "";
+    [JsonPropertyName("primaryAutoSummary")] public string PrimaryAutoSummary { get; set; } = "";
+    [JsonPropertyName("backupAutoSummary")] public string BackupAutoSummary { get; set; } = "";
     [JsonPropertyName("primaryLabel")] public string PrimaryLabel { get; set; } = "";
     [JsonPropertyName("backupEnabled")] public bool BackupEnabled { get; set; }
     [JsonPropertyName("backupLabel")] public string BackupLabel { get; set; } = "";
     [JsonPropertyName("dist")] public int? Dist { get; set; }
     [JsonPropertyName("sameMap")] public bool SameMap { get; set; }
+    [JsonPropertyName("driftMode")] public string DriftMode { get; set; } = "leash";
+    [JsonPropertyName("driftModeRaw")] public string DriftModeRaw { get; set; } = "";
     [JsonPropertyName("driftRadius")] public int DriftRadius { get; set; } = 28;
+    [JsonPropertyName("countLeashAsDrift")] public bool CountLeashAsDrift { get; set; }
     [JsonPropertyName("returnCount")] public int ReturnCount { get; set; }
     [JsonPropertyName("maxReturns")] public int MaxReturns { get; set; } = 3;
     [JsonPropertyName("onLimitAction")] public string OnLimitAction { get; set; } = "rest";
+    [JsonPropertyName("routePolicy")] public string RoutePolicy { get; set; } = "retry-2-switch";
+    [JsonPropertyName("switchBackupOnPvpTown")] public bool SwitchBackupOnPvpTown { get; set; } = true;
+    [JsonPropertyName("autoReturnPrimaryMin")] public int AutoReturnPrimaryMin { get; set; }
+    [JsonPropertyName("backupPvpAction")] public string BackupPvpAction { get; set; } = "rest";
+    [JsonPropertyName("lowYieldFailoverMin")] public int LowYieldFailoverMin { get; set; }
+    [JsonPropertyName("minKillsPer10m")] public int MinKillsPer10m { get; set; } = 2;
+    [JsonPropertyName("maxWeightToDepartPct")] public int MaxWeightToDepartPct { get; set; }
+    [JsonPropertyName("maxCrowdPlayers")] public int MaxCrowdPlayers { get; set; }
+    [JsonPropertyName("crowdFailoverMin")] public int CrowdFailoverMin { get; set; } = 5;
+    [JsonPropertyName("evadeHostilesCount")] public int EvadeHostilesCount { get; set; }
+    [JsonPropertyName("rotateIntervalMin")] public int RotateIntervalMin { get; set; }
+    [JsonPropertyName("minHpPotsToDepart")] public int MinHpPotsToDepart { get; set; }
+    [JsonPropertyName("minTpScrollsToDepart")] public int MinTpScrollsToDepart { get; set; }
+    [JsonPropertyName("minHpToReturnPct")] public int MinHpToReturnPct { get; set; } = 60;
+    [JsonPropertyName("minMpToReturnPct")] public int MinMpToReturnPct { get; set; }
+    [JsonPropertyName("switchedToBackupAt")] public long SwitchedToBackupAt { get; set; }
+    [JsonPropertyName("returnPrimaryRemainSec")] public int ReturnPrimaryRemainSec { get; set; }
+    [JsonPropertyName("pvpHits1h")] public int PvpHits1h { get; set; }
+    [JsonPropertyName("lastPvpAttacker")] public string LastPvpAttacker { get; set; } = "";
+    [JsonPropertyName("pvpHitPendingSwitch")] public bool PvpHitPendingSwitch { get; set; }
     [JsonPropertyName("lastDriftReason")] public string LastDriftReason { get; set; } = "";
     [JsonPropertyName("scheduleEnabled")] public bool ScheduleEnabled { get; set; }
     [JsonPropertyName("activeHours")] public string ActiveHours { get; set; } = "00:00-24:00";
@@ -2651,7 +2828,8 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             if (!string.IsNullOrEmpty(progress)) mParts.Add(progress);
             if (live && !t.PkEnabled && cs.NeedsAttention)
                 DetailLine3 = $"{cs.StageLabel} · {progress}   ｜   {DetailLine3}";
-            if (!string.IsNullOrWhiteSpace(cs.NativeAutoPreset)) mParts.Add($"預設:{cs.NativeAutoPreset}");
+            var naPresetDisp = cs.NativeAutoPreset == "__active__" ? "按照內建AUTO" : cs.NativeAutoPreset;
+            if (!string.IsNullOrWhiteSpace(naPresetDisp)) mParts.Add($"預設:{naPresetDisp}");
             if (!string.IsNullOrWhiteSpace(cs.GroupTag)) mParts.Add($"#{cs.GroupTag}");
             if (cs.BackupEnabled && !string.IsNullOrWhiteSpace(cs.BackupLabel)) mParts.Add("🔀備點");
             CharSpotMetaText = string.Join(" · ", mParts);
@@ -2662,14 +2840,21 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             CharSpotToggleFg = Fmt.BrushOf(cs.Running ? "#FDE68A" : "#A7F3D0");
             CharSpotToggleTooltip = cs.Running ? "暫停練功，保留進度" : cs.RunState == "paused" ? "繼續練功" : "啟動練功，依角色設定自動出發";
             var limTxt = cs.OnLimitAction switch { "fallback" => "自動切備用點", "keep" => "無限重返", _ => "安全休息" };
+            var routeTxt = cs.RoutePolicy switch
+            {
+                "retry-3-pause" => "1. 原路持續嘗試，最多三次死亡&回村暫停",
+                "switch-on-1" => "3. 原路尋路，死亡或回村就換路線",
+                _ => "2. 原路持續嘗試2次，連續死亡或回村更換"
+            };
             var retLim = cs.MaxReturns > 0 ? cs.MaxReturns.ToString() : "∞";
             CharSpotTooltip = string.Join("\n", new[]
             {
-                $"主練功點：{cs.PrimaryLabel}（{cs.AutoMode}）",
-                cs.BackupEnabled ? $"備用點：{cs.BackupLabel}（達上限：{limTxt}）" : "備用點：未設定",
+                $"練功點1：{cs.PrimaryLabel}（{cs.AutoMode}）",
+                $"尋路策略：{routeTxt}",
+                cs.BackupEnabled ? $"備用點：{cs.BackupLabel}（達上限：{limTxt}{(cs.SwitchBackupOnPvpTown ? " · 被打回村自動換點" : "")}）" : "備用點：未設定",
                 $"守衛狀態：{(unconfirmed ? StateBadge : cs.StageLabel)} · 偏離上限 {cs.DriftRadius}格 · 回點 {cs.ReturnCount}/{retLim}",
                 progress,
-                string.IsNullOrWhiteSpace(cs.NativeAutoPreset) ? "" : $"專屬內建預設：{cs.NativeAutoPreset}",
+                string.IsNullOrWhiteSpace(naPresetDisp) ? "" : $"專屬內建預設：{naPresetDisp}",
                 string.IsNullOrWhiteSpace(cs.LastDriftReason) ? "" : $"最近偏離：{cs.LastDriftReason}",
                 string.IsNullOrWhiteSpace(cs.Note) ? "" : $"備註：{cs.Note}",
                 "右鍵選擇「查看此角色日誌」追蹤尋路與修復紀錄"
@@ -3220,4 +3405,37 @@ public sealed class CmdKItemVm
     public string Tag { get; init; } = "";
     public int Score { get; init; }
     public Func<Task> ExecuteAsync { get; init; } = () => Task.CompletedTask;
+}
+
+public sealed class NativeAutoRowVm
+{
+    public bool IsChecked { get; set; }
+    public string CharKey { get; init; } = "";
+    public string TabId { get; init; } = "";
+    public string CleanCharName { get; init; } = "";
+    public string ClassName { get; init; } = "";
+    public string HostShort { get; init; } = "本機";
+    public SolidColorBrush HostBg { get; init; } = Fmt.BrushOf("#0E2926");
+    public SolidColorBrush HostBorder { get; init; } = Fmt.BrushOf("#1F6E61");
+    public SolidColorBrush HostFg { get; init; } = Fmt.BrushOf("#5EEAD4");
+    public string StateBadge { get; init; } = "待命";
+    public SolidColorBrush StateBg { get; init; } = Fmt.BrushOf("#152238");
+    public SolidColorBrush StateBorder { get; init; } = Fmt.BrushOf("#294066");
+    public SolidColorBrush StateFg { get; init; } = Fmt.BrushOf("#94A3B8");
+    public string HuntSummary { get; init; } = "—";
+    public string SupplySummary { get; init; } = "—";
+    public string EscapeSummary { get; init; } = "—";
+    public string MagicSummonSummary { get; init; } = "—";
+    public string RiskText { get; init; } = "✓ 正常";
+    public SolidColorBrush RiskFg { get; init; } = Fmt.BrushOf("#34D399");
+    public string DiffBadge { get; init; } = "✓ 一致";
+    public SolidColorBrush DiffBg { get; init; } = Fmt.BrushOf("#0E2920");
+    public SolidColorBrush DiffBorder { get; init; } = Fmt.BrushOf("#1D5C46");
+    public SolidColorBrush DiffFg { get; init; } = Fmt.BrushOf("#6EE7B7");
+    public string DiffTooltip { get; init; } = "與下方編輯器目前勾選分區設定一致";
+    public int DiffCount { get; init; }
+    public bool HasRisk { get; init; }
+    public bool HasReported { get; init; }
+    public bool IsGameAutoOn { get; init; }
+    public CharacterTelemetry Raw { get; init; } = new();
 }
