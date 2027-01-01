@@ -12008,7 +12008,7 @@
         body: JSON.stringify(patch)
       });
       const j = await r.json();
-      if (!r.ok || !j?.ok) { showToast('⚠ 儲存專屬點設定失敗：' + (j?.error || r.status), 'err'); return false; }
+      if (!r.ok || !j?.ok) { showToast('⚠ 儲存專屬點設定失敗：' + (j?.msg || j?.error || r.status), 'err'); return false; }
       if (j.charSpots) { charSpotsState = j.charSpots; syncCharSpotsUi(); }
       if (toastMsg) showToast(toastMsg, 'ok', 3500);
       return true;
@@ -12022,7 +12022,7 @@
         body: JSON.stringify(body || {})
       });
       const j = await r.json();
-      if (!r.ok || !j?.ok) { showToast('⚠ 派發失敗：' + (j?.error || r.status), 'err'); return null; }
+      if (!r.ok || !j?.ok) { showToast('⚠ 派發失敗：' + (j?.msg || j?.error || r.status), 'err'); return null; }
       if (j.charSpots) { charSpotsState = j.charSpots; syncCharSpotsUi(); }
       const d = num(j.dispatchedCount);
       const span = num(j.maxDelayMs) > 0 ? (' · 擬人錯峰 ' + (num(j.minDelayMs) / 1000).toFixed(1) + '~' + (num(j.maxDelayMs) / 1000).toFixed(1) + 's') : '';
@@ -12044,7 +12044,7 @@
         body: JSON.stringify(body || {})
       });
       const j = await r.json();
-      if (!r.ok || !j?.ok) { showToast('⚠ ' + label + '失敗：' + (j?.error || r.status), 'err'); return null; }
+      if (!r.ok || !j?.ok) { showToast('⚠ ' + label + '失敗：' + (j?.msg || j?.error || r.status), 'err'); return null; }
       if (j.charSpots) { charSpotsState = j.charSpots; syncCharSpotsUi(); }
       const dispTxt = j.dispatchResult ? ('，已派發 ' + num(j.dispatchResult.dispatchedCount) + ' 隻') : '';
       const unconfirmed = num(j.stopResult?.unconfirmedCount);
@@ -12061,12 +12061,62 @@
     renderSpotAutoBadgesInto($('cse-p-auto-badges'), $('btn-cse-p-clr-auto'), csePrimaryAutoCfg);
     renderSpotAutoBadgesInto($('cse-b-auto-badges'), $('btn-cse-b-clr-auto'), cseBackupAutoCfg);
   }
+  function parseSpotCoordInputsUi(mapRaw, xRaw, yRaw) {
+    let ms = String(mapRaw ?? '').trim();
+    let xs = String(xRaw ?? '').trim();
+    let ys = String(yRaw ?? '').trim();
+    let mapId = null;
+    const splitPair = (s) => {
+      const m = String(s || '').trim().match(/^\(?\s*(\d{1,6})\s*[,，\s:/]+\s*(\d{1,6})\s*\)?$/);
+      if (!m) return null;
+      const px = Number(m[1]), py = Number(m[2]);
+      return (px > 0 && py > 0) ? [px, py] : null;
+    };
+    if (ms !== '') {
+      const cleaned = ms.replace(/^(?:地圖|圖|map)\s*/i, '');
+      const triple = cleaned.match(/^(-?\d+)\s*(?:[\(\[（\s,，:/]+)(\d{1,6})\s*[,，\s:/]+\s*(\d{1,6})\s*[\)\]）]?$/);
+      if (triple) {
+        mapId = Math.round(Number(triple[1]));
+        if (xs === '' && ys === '' && Number(triple[2]) > 0 && Number(triple[3]) > 0) {
+          xs = String(Math.round(Number(triple[2])));
+          ys = String(Math.round(Number(triple[3])));
+        }
+      } else if (/^-?\d+$/.test(cleaned)) {
+        mapId = Math.round(Number(cleaned));
+      } else {
+        return { ok: false, error: '地圖 ID 格式無效（請填寫 ≥ 0 的數字）' };
+      }
+      if (mapId < 0) return { ok: false, error: '地圖 ID 不可為負數（請填寫 ≥ 0 的數字）' };
+    }
+    if ((ys === '' || ys === '0') && xs !== '') {
+      const pair = splitPair(xs);
+      if (pair) { xs = String(pair[0]); ys = String(pair[1]); }
+    } else if ((xs === '' || xs === '0') && ys !== '') {
+      const pair = splitPair(ys);
+      if (pair) { xs = String(pair[0]); ys = String(pair[1]); }
+    }
+    let x = null, y = null;
+    if (xs !== '' && xs !== '0') {
+      if (!/^\d+$/.test(xs) || Number(xs) <= 0) return { ok: false, error: 'X 座標格式無效（請填寫正整數，或兩欄同時留空改為全圖掛機）' };
+      x = Math.round(Number(xs));
+    }
+    if (ys !== '' && ys !== '0') {
+      if (!/^\d+$/.test(ys) || Number(ys) <= 0) return { ok: false, error: 'Y 座標格式無效（請填寫正整數，或兩欄同時留空改為全圖掛機）' };
+      y = Math.round(Number(ys));
+    }
+    if ((x == null) !== (y == null)) {
+      return { ok: false, error: '座標 X 與 Y 必須同時填寫（大於 0），或同時留空改為全圖掛機' };
+    }
+    return { ok: true, mapId, x, y };
+  }
+
   function fillCseSpotFields(pfx, dest) {
     if (!dest) return;
+    const hasXy = Number(dest.x) > 0 && Number(dest.y) > 0;
     if ($(pfx + '-name')) $(pfx + '-name').value = dest.spotName || '';
     if ($(pfx + '-map')) $(pfx + '-map').value = dest.mapId != null ? String(dest.mapId) : '';
-    if ($(pfx + '-x')) $(pfx + '-x').value = dest.x != null ? String(dest.x) : '';
-    if ($(pfx + '-y')) $(pfx + '-y').value = dest.y != null ? String(dest.y) : '';
+    if ($(pfx + '-x')) $(pfx + '-x').value = hasXy ? String(dest.x) : '';
+    if ($(pfx + '-y')) $(pfx + '-y').value = hasXy ? String(dest.y) : '';
     if ($(pfx + '-tp')) $(pfx + '-tp').value = String(num(dest.teleportId, 0));
     if ($(pfx + '-toi')) $(pfx + '-toi').value = String(num(dest.toiFloor, 0));
     if ($(pfx + '-auto')) $(pfx + '-auto').value = dest.autoMode || 'game';
@@ -12080,20 +12130,26 @@
     refreshCseAutoBadges();
   }
 
-  function readCseSpotFields(pfx) {
-    const mapRaw = $(pfx + '-map')?.value?.trim();
-    const xRaw = $(pfx + '-x')?.value?.trim();
-    const yRaw = $(pfx + '-y')?.value?.trim();
+  function readCseSpotFields(pfx, showErr = false) {
+    const parsed = parseSpotCoordInputsUi($(pfx + '-map')?.value, $(pfx + '-x')?.value, $(pfx + '-y')?.value);
+    if (!parsed.ok) {
+      if (showErr) showToast('⚠ ' + parsed.error, 'warn', 4200);
+      return null;
+    }
     const tp = Math.max(0, Math.round(Number($(pfx + '-tp')?.value) || 0));
     const toi = Math.max(0, Math.min(100, Math.round(Number($(pfx + '-toi')?.value) || 0)));
-    const mapId = mapRaw !== '' && Number.isFinite(Number(mapRaw)) ? Math.round(Number(mapRaw)) : (toi > 0 ? 100 + toi : null);
+    const mapId = parsed.mapId != null ? parsed.mapId : (toi > 0 ? 100 + toi : null);
     if (mapId == null && tp <= 0) return null;
+    if (parsed.x != null && parsed.y != null) {
+      if ($(pfx + '-x')) $(pfx + '-x').value = String(parsed.x);
+      if ($(pfx + '-y')) $(pfx + '-y').value = String(parsed.y);
+    }
     const autoCfg = pfx === 'cse-p' ? csePrimaryAutoCfg : (pfx === 'cse-b' ? cseBackupAutoCfg : null);
     return {
       spotName: ($(pfx + '-name')?.value || '').trim(),
       mapId,
-      x: xRaw !== '' && Number(xRaw) > 0 ? Math.round(Number(xRaw)) : null,
-      y: yRaw !== '' && Number(yRaw) > 0 ? Math.round(Number(yRaw)) : null,
+      x: parsed.x,
+      y: parsed.y,
       teleportId: tp,
       toiFloor: toi,
       autoMode: $(pfx + '-auto')?.value || 'game',
@@ -12225,10 +12281,18 @@
 
   async function saveCharSpotEdit(dispatchNow, alsoCopyToChecked = false) {
     if (!cseTargetChar) return;
-    const primary = readCseSpotFields('cse-p');
-    if (!primary) { showToast('⚠ 請設定有效的主練功點（地圖 ID 或傳送 ID）', 'warn'); return; }
+    const primary = readCseSpotFields('cse-p', true);
+    if (!primary) {
+      const pCheck = parseSpotCoordInputsUi($('cse-p-map')?.value, $('cse-p-x')?.value, $('cse-p-y')?.value);
+      if (pCheck.ok) showToast('⚠ 請設定有效的主練功點（地圖 ID 或傳送 ID）', 'warn');
+      return;
+    }
     const bkEnabled = !!$('cse-b-en')?.checked;
-    const bkRaw = readCseSpotFields('cse-b');
+    if (bkEnabled) {
+      const bCheck = parseSpotCoordInputsUi($('cse-b-map')?.value, $('cse-b-x')?.value, $('cse-b-y')?.value);
+      if (!bCheck.ok) { showToast('⚠ 備用點無效：' + bCheck.error, 'warn', 4200); return; }
+    }
+    const bkRaw = readCseSpotFields('cse-b', false);
     const backup = (bkEnabled && bkRaw) ? { enabled: true, ...bkRaw } : (bkRaw ? { enabled: false, ...bkRaw } : null);
     const ck = charSelKey(cseTargetChar);
     const payload = {
@@ -12656,7 +12720,7 @@
   if ($('btn-cspot-open-mgr')) $('btn-cspot-open-mgr').onclick = openCharSpotMgrModal;
 
   // Tactical 1-Click Hunting Spot Pane wiring
-  let spotTacSelectedTpId = 0, spotTacSelectedToi = 0, spotTacSelectedName = '';
+  let spotTacSelectedMapId = null, spotTacSelectedTpId = 0, spotTacSelectedToi = 0, spotTacSelectedName = '';
   let spotTacAutoCfg = null;
   let spotTacSig = '', spotTacChipsSig = null, spotTacPresetSig = null;
   function refreshSpotTacAutoBtnUi() {
@@ -12879,12 +12943,14 @@
   if ($('spot-tac-dest')) $('spot-tac-dest').onchange = (e) => {
     const d = cspotCatalogMap.get(e.target.value);
     if (!d) return;
+    spotTacSelectedMapId = d.mapId != null ? d.mapId : null;
     spotTacSelectedTpId = num(d.teleportId, 0);
     spotTacSelectedToi = num(d.toiFloor, 0);
     spotTacSelectedName = d.spotName || '';
+    const hasXy = Number(d.x) > 0 && Number(d.y) > 0;
     if ($('spot-tac-map')) $('spot-tac-map').value = d.mapId != null ? String(d.mapId) : '';
-    if ($('spot-tac-x')) $('spot-tac-x').value = d.x != null ? String(d.x) : '';
-    if ($('spot-tac-y')) $('spot-tac-y').value = d.y != null ? String(d.y) : '';
+    if ($('spot-tac-x')) $('spot-tac-x').value = hasXy ? String(d.x) : '';
+    if ($('spot-tac-y')) $('spot-tac-y').value = hasXy ? String(d.y) : '';
     if (d.nativeAutoConfig && typeof d.nativeAutoConfig === 'object') {
       spotTacAutoCfg = JSON.parse(JSON.stringify(d.nativeAutoConfig));
       refreshSpotTacAutoBtnUi();
@@ -12907,23 +12973,32 @@
     const firstKey = selectedKeys.size ? [...selectedKeys][0] : '';
     const ch = (firstKey ? allChars.find(x => charSelKey(x) === firstKey) : null) || allChars.find(x => x && x.mapId != null);
     if (!ch || ch.mapId == null) { showToast('⚠ 找不到有有效座標的角色', 'warn'); return; }
+    spotTacSelectedMapId = ch.mapId;
     spotTacSelectedTpId = 0;
     spotTacSelectedToi = (ch.mapId >= 101 && ch.mapId <= 200) ? (ch.mapId - 100) : 0;
     spotTacSelectedName = ch.mapName || ('地圖 ' + ch.mapId);
+    const hasXy = Number(ch.x) > 0 && Number(ch.y) > 0;
     if ($('spot-tac-map')) $('spot-tac-map').value = String(ch.mapId);
-    if ($('spot-tac-x')) $('spot-tac-x').value = ch.x != null ? String(ch.x) : '';
-    if ($('spot-tac-y')) $('spot-tac-y').value = ch.y != null ? String(ch.y) : '';
+    if ($('spot-tac-x')) $('spot-tac-x').value = hasXy ? String(ch.x) : '';
+    if ($('spot-tac-y')) $('spot-tac-y').value = hasXy ? String(ch.y) : '';
     showToast('📍 已帶入「' + cleanCharName(ch.charName) + '」座標', 'ok', 2400);
   };
   const runSpotTacAssign = (dispatchAfter) => {
-    const mRaw = $('spot-tac-map')?.value?.trim();
-    const mapId = mRaw !== '' && Number.isFinite(Number(mRaw)) ? Math.round(Number(mRaw)) : null;
-    const xRaw = $('spot-tac-x')?.value?.trim();
-    const yRaw = $('spot-tac-y')?.value?.trim();
-    if (mapId == null && !(spotTacSelectedTpId > 0)) { showToast('⚠ 請先選擇地點或輸入地圖 ID', 'warn'); return; }
+    const parsed = parseSpotCoordInputsUi($('spot-tac-map')?.value, $('spot-tac-x')?.value, $('spot-tac-y')?.value);
+    if (!parsed.ok) { showToast('⚠ ' + parsed.error, 'warn', 4200); return; }
+    const mapId = parsed.mapId;
+    if (parsed.x != null && parsed.y != null) {
+      if ($('spot-tac-x')) $('spot-tac-x').value = String(parsed.x);
+      if ($('spot-tac-y')) $('spot-tac-y').value = String(parsed.y);
+    }
+    const mapChanged = (mapId != null && (spotTacSelectedMapId == null || Number(spotTacSelectedMapId) !== Number(mapId)))
+      || (mapId == null && spotTacSelectedMapId != null);
+    const effTp = mapChanged ? 0 : spotTacSelectedTpId;
+    const effToi = mapChanged ? ((mapId >= 101 && mapId <= 200) ? (mapId - 100) : 0) : (spotTacSelectedToi || ((mapId >= 101 && mapId <= 200) ? (mapId - 100) : 0));
+    if (mapId == null && !(effTp > 0)) { showToast('⚠ 請先選擇地點或輸入地圖 ID', 'warn'); return; }
     const tgt = resolveActionTargets();
     if (!tgt.ok) return;
-    const spotName = spotTacSelectedName || (mapId != null ? ('地圖 ' + mapId) : ('傳送 #' + spotTacSelectedTpId));
+    const spotName = (mapChanged ? '' : spotTacSelectedName) || (mapId != null ? ('地圖 ' + mapId) : ('傳送 #' + effTp));
     const advF = $('spot-tac-inc-adv')?.checked ? readSpotTacAdvFields() : null;
     const curMode = $('spot-tac-drift-mode')?.value || 'free-map';
     batchCharSpotsApi({
@@ -12932,9 +13007,9 @@
       slot: $('spot-tac-slot')?.value || 'primary',
       spot: {
         spotName, mapId, mapName: spotName,
-        x: xRaw !== '' && Number(xRaw) > 0 ? Math.round(Number(xRaw)) : null,
-        y: yRaw !== '' && Number(yRaw) > 0 ? Math.round(Number(yRaw)) : null,
-        teleportId: spotTacSelectedTpId, toiFloor: spotTacSelectedToi,
+        x: parsed.x,
+        y: parsed.y,
+        teleportId: effTp, toiFloor: effToi,
         autoMode: $('spot-tac-auto')?.value || 'game',
         nativeAutoPreset: $('spot-tac-preset')?.value || '',
         nativeAutoConfig: spotTacAutoCfg || null,
@@ -13103,11 +13178,14 @@
     batchCharSpotsApi({ op: 'clear', ...(Array.isArray(tgt.targets) ? { targets: tgt.targets } : {}) }, '清除練功點 [' + tgt.label + ']');
   };
   if ($('btn-ma-set-cspot')) $('btn-ma-set-cspot').onclick = () => {
-    const mRaw = $('ma-map')?.value?.trim();
-    const mapId = mRaw !== '' && Number.isFinite(Number(mRaw)) ? Math.round(Number(mRaw)) : null;
+    const parsed = parseSpotCoordInputsUi($('ma-map')?.value, $('ma-x')?.value, $('ma-y')?.value);
+    if (!parsed.ok) { showToast('⚠ ' + parsed.error, 'warn', 4200); return; }
+    const mapId = parsed.mapId;
     if (mapId == null) { showToast('⚠ 請先在全體前往選擇目的地或輸入地圖 ID', 'warn'); return; }
-    const xRaw = $('ma-x')?.value?.trim();
-    const yRaw = $('ma-y')?.value?.trim();
+    if (parsed.x != null && parsed.y != null) {
+      if ($('ma-x')) $('ma-x').value = String(parsed.x);
+      if ($('ma-y')) $('ma-y').value = String(parsed.y);
+    }
     const selOpt = $('ma-dest')?.selectedOptions?.[0]?.textContent || '';
     const spotName = (selOpt && !selOpt.startsWith('📍 手動')) ? selOpt.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/, '').slice(0, 40) : ('地圖 ' + mapId);
     const maAuto = $('ma-automode')?.value || 'game';
@@ -13119,8 +13197,8 @@
       slot: 'primary',
       spot: {
         spotName, mapId, mapName: spotName,
-        x: xRaw !== '' && Number(xRaw) > 0 ? Math.round(Number(xRaw)) : null,
-        y: yRaw !== '' && Number(yRaw) > 0 ? Math.round(Number(yRaw)) : null,
+        x: parsed.x,
+        y: parsed.y,
         teleportId: 0, toiFloor: (mapId >= 101 && mapId <= 200) ? (mapId - 100) : 0,
         autoMode: maAuto === 'none' ? 'game' : maAuto, patrolRadius: 16, arriveRadius: 2
       },

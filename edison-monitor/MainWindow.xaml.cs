@@ -8,6 +8,7 @@ using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -85,6 +86,7 @@ public partial class MainWindow : Window
     private string _charSpotPlanSig = "";
     private string _spotTacCatalogSig = "";
     private string _spotTacChipsSig = "";
+    private int? _spotTacSelectedMapId;
     private int _spotTacSelectedTpId;
     private int _spotTacSelectedToiFloor;
     private string _spotTacSelectedName = "";
@@ -6304,17 +6306,20 @@ public partial class MainWindow : Window
             var xy = $"({x.Value},{y.Value})";
             return nm.Contains(xy, StringComparison.Ordinal) ? nm : $"{nm} {xy}";
         }
+        static (int? X, int? Y) CleanXy(int? x, int? y) =>
+            (x.HasValue && y.HasValue && x.Value > 0 && y.Value > 0) ? (x, y) : (null, null);
         foreach (var l in _customLocations)
         {
             var hasAuto = l.NativeAutoConfig.HasValue && l.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object;
+            var (lx, ly) = CleanXy(l.X, l.Y);
             list.Add(new SpotCatalogChoice
             {
                 Key = $"cu:{l.Id}",
-                Label = $"⭐ [常用] {FormatSpotXy(l.Name, l.X, l.Y)} [圖{l.MapId}]{(hasAuto ? " ⚙專屬AUTO" : "")}",
+                Label = $"⭐ [常用] {FormatSpotXy(l.Name, lx, ly)} [圖{l.MapId}]{(hasAuto ? " ⚙專屬AUTO" : "")}",
                 Dest = new CharSpotDest
                 {
-                    SpotName = l.Name, MapId = l.MapId, MapName = string.IsNullOrWhiteSpace(l.MapName) ? l.Name : l.MapName,
-                    X = l.X, Y = l.Y, TeleportId = l.TeleportId, ToiFloor = l.ToiFloor,
+                    SpotName = l.Name, MapId = l.MapId >= 0 ? l.MapId : (l.ToiFloor > 0 ? 100 + l.ToiFloor : (int?)null), MapName = string.IsNullOrWhiteSpace(l.MapName) ? l.Name : l.MapName,
+                    X = lx, Y = ly, TeleportId = l.TeleportId, ToiFloor = l.ToiFloor,
                     AutoMode = string.IsNullOrWhiteSpace(l.DefaultAutoMode) ? "game" : l.DefaultAutoMode,
                     PatrolRadius = 16, ArriveRadius = 2,
                     NativeAutoPreset = l.NativeAutoPreset ?? "",
@@ -6324,31 +6329,32 @@ public partial class MainWindow : Window
         }
         foreach (var b in _huntBookmarks)
         {
-            var bx = b.X > 0 ? b.X : (int?)null;
-            var by = b.Y > 0 ? b.Y : (int?)null;
+            var (bx, by) = CleanXy(b.X, b.Y);
             list.Add(new SpotCatalogChoice
             {
                 Key = $"bm:{b.Name}",
                 Label = $"🔖 [記憶] {FormatSpotXy(b.Name, bx, by)} [圖{b.Map}]",
-                Dest = new CharSpotDest { SpotName = b.Name, MapId = b.Map, MapName = b.Name, X = bx, Y = by, TeleportId = 0, ToiFloor = b.Map is >= 101 and <= 200 ? b.Map - 100 : 0, AutoMode = "game", PatrolRadius = 16, ArriveRadius = 2 }
+                Dest = new CharSpotDest { SpotName = b.Name, MapId = b.Map >= 0 ? b.Map : (int?)null, MapName = b.Name, X = bx, Y = by, TeleportId = 0, ToiFloor = b.Map is >= 101 and <= 200 ? b.Map - 100 : 0, AutoMode = "game", PatrolRadius = 16, ArriveRadius = 2 }
             });
         }
         foreach (var r in _recentLocations)
         {
+            var (rx, ry) = CleanXy(r.X, r.Y);
             list.Add(new SpotCatalogChoice
             {
                 Key = $"rc:{r.Id}",
-                Label = $"🕘 [最近] {FormatSpotXy(r.Name, r.X, r.Y)} [圖{r.MapId}]",
-                Dest = new CharSpotDest { SpotName = r.Name, MapId = r.MapId, MapName = r.MapName, X = r.X, Y = r.Y, TeleportId = r.TeleportId, ToiFloor = r.ToiFloor, AutoMode = string.IsNullOrWhiteSpace(r.DefaultAutoMode) ? "game" : r.DefaultAutoMode, PatrolRadius = 16, ArriveRadius = 2 }
+                Label = $"🕘 [最近] {FormatSpotXy(r.Name, rx, ry)} [圖{r.MapId}]",
+                Dest = new CharSpotDest { SpotName = r.Name, MapId = r.MapId >= 0 ? r.MapId : (r.ToiFloor > 0 ? 100 + r.ToiFloor : (int?)null), MapName = r.MapName, X = rx, Y = ry, TeleportId = r.TeleportId, ToiFloor = r.ToiFloor, AutoMode = string.IsNullOrWhiteSpace(r.DefaultAutoMode) ? "game" : r.DefaultAutoMode, PatrolRadius = 16, ArriveRadius = 2 }
             });
         }
         foreach (var t in _huntTeleports)
         {
+            var (tx, ty) = CleanXy(t.X, t.Y);
             list.Add(new SpotCatalogChoice
             {
                 Key = $"tp:{t.Id}",
-                Label = $"✈ [傳送] {FormatSpotXy(t.Name, t.X, t.Y)}" + (t.Map >= 0 ? $" [圖{t.Map}]" : ""),
-                Dest = new CharSpotDest { SpotName = t.Name, MapId = t.Map >= 0 ? t.Map : null, MapName = t.Name, X = t.X, Y = t.Y, TeleportId = t.Id, ToiFloor = t.ToiFloor, AutoMode = "game", PatrolRadius = 16, ArriveRadius = 2 }
+                Label = $"✈ [傳送] {FormatSpotXy(t.Name, tx, ty)}" + (t.Map >= 0 ? $" [圖{t.Map}]" : ""),
+                Dest = new CharSpotDest { SpotName = t.Name, MapId = t.Map >= 0 ? t.Map : null, MapName = t.Name, X = tx, Y = ty, TeleportId = t.Id, ToiFloor = t.ToiFloor, AutoMode = "game", PatrolRadius = 16, ArriveRadius = 2 }
             });
         }
         for (int f = 1; f <= 10; f++)
@@ -6375,7 +6381,10 @@ public partial class MainWindow : Window
             using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(txt) ? "{}" : txt);
             if (!doc.RootElement.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.True)
             {
-                var err = doc.RootElement.TryGetProperty("error", out var ee) ? ee.GetString() : $"HTTP {(int)resp.StatusCode}";
+                var serverMsg = doc.RootElement.TryGetProperty("msg", out var me) ? me.GetString() : null;
+                var err = !string.IsNullOrWhiteSpace(serverMsg)
+                    ? serverMsg
+                    : (doc.RootElement.TryGetProperty("error", out var ee) ? ee.GetString() : $"HTTP {(int)resp.StatusCode}");
                 ShowToast($"⚠ 操作失敗：{err}", 4.5);
                 return null;
             }
@@ -6829,10 +6838,11 @@ public partial class MainWindow : Window
                             var preset = (SpotTacPresetCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "__active__";
                             if (preset == "__active__" && !string.IsNullOrWhiteSpace(item.NativeAutoPreset)) preset = item.NativeAutoPreset;
                             var cfg = hasLocAuto ? item.NativeAutoConfig!.Value.Clone() : _spotTacAutoCfg;
+                            var hasXy = item.X.HasValue && item.Y.HasValue && item.X.Value > 0 && item.Y.Value > 0;
                             return new CharSpotDest
                             {
-                                SpotName = item.Name, MapId = item.MapId, MapName = string.IsNullOrWhiteSpace(item.MapName) ? item.Name : item.MapName,
-                                X = item.X, Y = item.Y, TeleportId = item.TeleportId, ToiFloor = item.ToiFloor,
+                                SpotName = item.Name, MapId = item.MapId >= 0 ? item.MapId : (item.ToiFloor > 0 ? 100 + item.ToiFloor : (int?)null), MapName = string.IsNullOrWhiteSpace(item.MapName) ? item.Name : item.MapName,
+                                X = hasXy ? item.X : null, Y = hasXy ? item.Y : null, TeleportId = item.TeleportId, ToiFloor = item.ToiFloor,
                                 AutoMode = auto, PatrolRadius = 16, ArriveRadius = 2, NativeAutoPreset = preset,
                                 NativeAutoConfig = cfg
                             };
@@ -7147,12 +7157,14 @@ public partial class MainWindow : Window
     private void SpotTacDestCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (SpotTacDestCombo?.SelectedItem is not SpotCatalogChoice ch) return;
+        _spotTacSelectedMapId = ch.Dest.MapId;
         _spotTacSelectedTpId = ch.Dest.TeleportId;
         _spotTacSelectedToiFloor = ch.Dest.ToiFloor;
         _spotTacSelectedName = ch.Dest.SpotName ?? "";
         SpotTacMapBox.Text = ch.Dest.MapId?.ToString() ?? "";
-        SpotTacXBox.Text = ch.Dest.X?.ToString() ?? "";
-        SpotTacYBox.Text = ch.Dest.Y?.ToString() ?? "";
+        var hasXy = ch.Dest.X.HasValue && ch.Dest.Y.HasValue && ch.Dest.X.Value > 0 && ch.Dest.Y.Value > 0;
+        SpotTacXBox.Text = hasXy ? ch.Dest.X!.Value.ToString() : "";
+        SpotTacYBox.Text = hasXy ? ch.Dest.Y!.Value.ToString() : "";
         _spotTacAutoCfg = (ch.Dest.NativeAutoConfig.HasValue && ch.Dest.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object)
             ? ch.Dest.NativeAutoConfig.Value.Clone()
             : null;
@@ -7203,15 +7215,17 @@ public partial class MainWindow : Window
     {
         var vm = GetSelectedRow() ?? _rows.FirstOrDefault(r => r.IsChecked) ?? _rows.FirstOrDefault(r => r.Raw.MapId.HasValue);
         if (vm == null || !vm.Raw.MapId.HasValue) { ShowToast("⚠ 找不到有有效座標的角色"); return; }
+        _spotTacSelectedMapId = vm.Raw.MapId;
         _spotTacSelectedTpId = 0;
         _spotTacSelectedToiFloor = vm.Raw.MapId is >= 101 and <= 200 ? vm.Raw.MapId.Value - 100 : 0;
         _spotTacSelectedName = string.IsNullOrWhiteSpace(vm.Raw.MapName) ? $"地圖 {vm.Raw.MapId}" : vm.Raw.MapName;
         SpotTacMapBox.Text = vm.Raw.MapId.Value.ToString();
-        SpotTacXBox.Text = vm.Raw.X?.ToString() ?? "";
-        SpotTacYBox.Text = vm.Raw.Y?.ToString() ?? "";
+        var hasXy = vm.Raw.X.HasValue && vm.Raw.Y.HasValue && vm.Raw.X.Value > 0 && vm.Raw.Y.Value > 0;
+        SpotTacXBox.Text = hasXy ? vm.Raw.X!.Value.ToString() : "";
+        SpotTacYBox.Text = hasXy ? vm.Raw.Y!.Value.ToString() : "";
         _spotTacAutoCfg = null;
         RefreshSpotTacAutoBtnVisual();
-        ShowToast($"📍 已帶入「{vm.DisplayCharName}」位置：{_spotTacSelectedName} ({SpotTacXBox.Text},{SpotTacYBox.Text})", 3.2);
+        ShowToast($"📍 已帶入「{vm.DisplayCharName}」位置：{_spotTacSelectedName}" + (hasXy ? $" ({SpotTacXBox.Text},{SpotTacYBox.Text})" : "（全圖）"), 3.2);
     }
 
     private (string mode, int radius) ReadSpotTacDriftPolicy()
@@ -7457,15 +7471,128 @@ public partial class MainWindow : Window
             : $"🎯 [{scopeLbl}] 已一鍵設為{slotLbl}「{dest.SpotName}」" + (spread > 0 ? $"（防疊點散開 {spread} 格）" : ""));
     }
 
-    private CharSpotDest? ReadSpotTacDest()
+    internal static bool TryParseSpotCoordInputs(
+        string? mapRaw,
+        string? xRaw,
+        string? yRaw,
+        out int? mapId,
+        out int? x,
+        out int? y,
+        out string? errorMsg)
     {
-        int? mapId = int.TryParse(SpotTacMapBox?.Text?.Trim(), out var m) ? m : null;
-        int? x = int.TryParse(SpotTacXBox?.Text?.Trim(), out var xv) && xv > 0 ? xv : null;
-        int? y = int.TryParse(SpotTacYBox?.Text?.Trim(), out var yv) && yv > 0 ? yv : null;
-        int tp = _spotTacSelectedTpId;
-        int toi = _spotTacSelectedToiFloor > 0 ? _spotTacSelectedToiFloor : (mapId is >= 101 and <= 200 ? mapId.Value - 100 : 0);
-        if (!mapId.HasValue && tp <= 0) return null;
-        var name = !string.IsNullOrWhiteSpace(_spotTacSelectedName) ? _spotTacSelectedName : (mapId.HasValue ? $"地圖 {mapId}" : $"傳送 #{tp}");
+        mapId = null; x = null; y = null; errorMsg = null;
+        var ms = (mapRaw ?? "").Trim();
+        var xs = (xRaw ?? "").Trim();
+        var ys = (yRaw ?? "").Trim();
+
+        // Allow pasting "(32751,32786)" or "32751 32786" into X or Y box
+        static bool TrySplitPair(string s, out int px, out int py)
+        {
+            px = 0; py = 0;
+            if (string.IsNullOrWhiteSpace(s)) return false;
+            var m = Regex.Match(s.Trim(), @"^\(?\s*(\d{1,6})\s*[,，\s:/]+\s*(\d{1,6})\s*\)?$");
+            if (!m.Success) return false;
+            if (!int.TryParse(m.Groups[1].Value, out px) || !int.TryParse(m.Groups[2].Value, out py)) return false;
+            return px > 0 && py > 0;
+        }
+
+        if (!string.IsNullOrEmpty(ms))
+        {
+            var cleanedMap = Regex.Replace(ms, @"^(?:地圖|圖|map)\s*", "", RegexOptions.IgnoreCase);
+            var triple = Regex.Match(cleanedMap, @"^(-?\d+)\s*(?:[\(\[（\s,，:/]+)(\d{1,6})\s*[,，\s:/]+\s*(\d{1,6})\s*[\)\]）]?$");
+            if (triple.Success && int.TryParse(triple.Groups[1].Value, out var tm))
+            {
+                mapId = tm;
+                if (string.IsNullOrEmpty(xs) && string.IsNullOrEmpty(ys)
+                    && int.TryParse(triple.Groups[2].Value, out var tx) && tx > 0
+                    && int.TryParse(triple.Groups[3].Value, out var ty) && ty > 0)
+                {
+                    xs = tx.ToString();
+                    ys = ty.ToString();
+                }
+            }
+            else if (int.TryParse(cleanedMap, out var mv))
+            {
+                mapId = mv;
+            }
+            else
+            {
+                errorMsg = "地圖 ID 格式無效（請輸入 ≥ 0 的數字）";
+                return false;
+            }
+            if (mapId < 0)
+            {
+                errorMsg = "地圖 ID 不可為負數（請輸入 ≥ 0 的數字）";
+                return false;
+            }
+        }
+
+        var yIsEmptyOrZero = string.IsNullOrEmpty(ys) || ys == "0";
+        var xIsEmptyOrZero = string.IsNullOrEmpty(xs) || xs == "0";
+        if (yIsEmptyOrZero && TrySplitPair(xs, out var spX1, out var spY1))
+        {
+            xs = spX1.ToString();
+            ys = spY1.ToString();
+        }
+        else if (xIsEmptyOrZero && TrySplitPair(ys, out var spX2, out var spY2))
+        {
+            xs = spX2.ToString();
+            ys = spY2.ToString();
+        }
+
+        if (!string.IsNullOrEmpty(xs) && xs != "0")
+        {
+            if (!int.TryParse(xs, out var xv) || xv <= 0)
+            {
+                errorMsg = "X 座標格式無效（請輸入正整數，或 X／Y 同時留空改為全圖掛機）";
+                return false;
+            }
+            x = xv;
+        }
+        if (!string.IsNullOrEmpty(ys) && ys != "0")
+        {
+            if (!int.TryParse(ys, out var yv) || yv <= 0)
+            {
+                errorMsg = "Y 座標格式無效（請輸入正整數，或 X／Y 同時留空改為全圖掛機）";
+                return false;
+            }
+            y = yv;
+        }
+        if (x.HasValue != y.HasValue)
+        {
+            errorMsg = "座標 X 與 Y 必須同時填寫（大於 0），或同時留空改為全圖掛機";
+            return false;
+        }
+        return true;
+    }
+
+    private CharSpotDest? ReadSpotTacDest(out string? errMsg)
+    {
+        errMsg = null;
+        if (!TryParseSpotCoordInputs(SpotTacMapBox?.Text, SpotTacXBox?.Text, SpotTacYBox?.Text, out var mapId, out var x, out var y, out errMsg))
+            return null;
+        // Reflect parsed "x,y" or "圖28" back into boxes so user sees clean values
+        if (mapId.HasValue && SpotTacMapBox != null && SpotTacMapBox.Text.Trim() != mapId.Value.ToString())
+            SpotTacMapBox.Text = mapId.Value.ToString();
+        if (x.HasValue && y.HasValue)
+        {
+            if (SpotTacXBox != null && SpotTacXBox.Text.Trim() != x.Value.ToString()) SpotTacXBox.Text = x.Value.ToString();
+            if (SpotTacYBox != null && SpotTacYBox.Text.Trim() != y.Value.ToString()) SpotTacYBox.Text = y.Value.ToString();
+        }
+        // Drop stale combo teleport/name if user manually typed a different map ID or cleared it
+        var mapChanged = (mapId.HasValue && (!_spotTacSelectedMapId.HasValue || _spotTacSelectedMapId.Value != mapId.Value))
+            || (!mapId.HasValue && _spotTacSelectedMapId.HasValue);
+        int tp = mapChanged ? 0 : _spotTacSelectedTpId;
+        int toi = mapChanged
+            ? (mapId is >= 101 and <= 200 ? mapId.Value - 100 : 0)
+            : (_spotTacSelectedToiFloor > 0 ? _spotTacSelectedToiFloor : (mapId is >= 101 and <= 200 ? mapId.Value - 100 : 0));
+        if (!mapId.HasValue && tp <= 0)
+        {
+            errMsg = "請先選擇地點、按「📍 帶入」或輸入地圖 ID";
+            return null;
+        }
+        var selName = mapChanged ? "" : _spotTacSelectedName;
+        var name = !string.IsNullOrWhiteSpace(selName) ? selName : (mapId.HasValue ? $"地圖 {mapId}" : $"傳送 #{tp}");
         var auto = (SpotTacAutoCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "game";
         var preset = (SpotTacPresetCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "__active__";
         var (driftMode, _) = ReadSpotTacDriftPolicy();
@@ -7531,8 +7658,8 @@ public partial class MainWindow : Window
 
     private async void SpotTacSaveCustom_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
-        var dest = ReadSpotTacDest();
-        if (dest == null) { ShowToast("⚠ 請先選擇地點、按「📍 帶入」或輸入地圖 ID"); return; }
+        var dest = ReadSpotTacDest(out var errMsg);
+        if (dest == null) { ShowToast($"⚠ {errMsg ?? "請先選擇地點、按「📍 帶入」或輸入地圖 ID"}", 4.5); return; }
         await SaveDestAsGlobalCustomLocationAsync(dest);
     }, "儲存為常用練功點");
 
@@ -7571,8 +7698,8 @@ public partial class MainWindow : Window
 
     private async void SpotTacAssignBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
-        var dest = ReadSpotTacDest();
-        if (dest == null) { ShowToast("⚠ 請先選擇地點或輸入地圖 ID"); return; }
+        var dest = ReadSpotTacDest(out var errMsg);
+        if (dest == null) { ShowToast($"⚠ {errMsg ?? "請先選擇地點或輸入地圖 ID"}", 4.5); return; }
         var slot = (SpotTacSlotCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "primary";
         var spread = int.TryParse((SpotTacSpreadCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
         await ExecuteSpotTacAssignAsync(dest, slot, spread, false);
@@ -7580,8 +7707,8 @@ public partial class MainWindow : Window
 
     private async void SpotTacAssignGoBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
-        var dest = ReadSpotTacDest();
-        if (dest == null) { ShowToast("⚠ 請先選擇地點或輸入地圖 ID"); return; }
+        var dest = ReadSpotTacDest(out var errMsg);
+        if (dest == null) { ShowToast($"⚠ {errMsg ?? "請先選擇地點或輸入地圖 ID"}", 4.5); return; }
         var slot = (SpotTacSlotCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "primary";
         var spread = int.TryParse((SpotTacSpreadCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var sr) ? sr : 2;
         await ExecuteSpotTacAssignAsync(dest, slot, spread, true);
@@ -7589,10 +7716,17 @@ public partial class MainWindow : Window
 
     private async void MaSetAsCharSpotBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
-        int? mapId = int.TryParse(MaMapBox?.Text?.Trim(), out var m) ? m : null;
-        int? x = int.TryParse(MaXBox?.Text?.Trim(), out var xv) && xv > 0 ? xv : null;
-        int? y = int.TryParse(MaYBox?.Text?.Trim(), out var yv) && yv > 0 ? yv : null;
-        if (!mapId.HasValue) { ShowToast("⚠ 請先在全體前往選擇目的地或輸入地圖 ID"); return; }
+        if (!TryParseSpotCoordInputs(MaMapBox?.Text, MaXBox?.Text, MaYBox?.Text, out var mapId, out var x, out var y, out var errMsg))
+        {
+            ShowToast($"⚠ {errMsg}", 4.5);
+            return;
+        }
+        if (!mapId.HasValue) { ShowToast("⚠ 請先在全體前往選擇目的地或輸入地圖 ID", 4.5); return; }
+        if (x.HasValue && y.HasValue)
+        {
+            if (MaXBox != null && MaXBox.Text.Trim() != x.Value.ToString()) MaXBox.Text = x.Value.ToString();
+            if (MaYBox != null && MaYBox.Text.Trim() != y.Value.ToString()) MaYBox.Text = y.Value.ToString();
+        }
         var autoRaw = (MaAutoModeCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "game";
         var auto = autoRaw == "none" ? "game" : autoRaw;
         var destLabel = (MaDestCombo?.SelectedItem?.ToString() ?? "").Trim();

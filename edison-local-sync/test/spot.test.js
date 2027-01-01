@@ -1932,4 +1932,90 @@ test('anti-loss intelligence: deterministic resource/access failures fast-fail o
   assert.equal(trkSp.stage, 'resting');
 });
 
+test('assign-spot and char-spots/set validate coordinates cleanly, parse x,y pairs, support virtual teleports & mapId 0, and return clear msg on INVALID_SPOT', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const postRaw = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    return { status: r.status, data: await r.json() };
+  };
+
+  // Register a live character so assign-spot has a target
+  const rep = await postRaw('report', {
+    tabId: 'tab-val-1', server: 's3', charId: 7701, charName: '測試驗證角',
+    inWorld: true, mapId: 400, x: 32867, y: 32886, hp: 1000, maxHp: 1000
+  });
+  assert.equal(rep.status, 200);
+
+  // 1) Partial X/Y (null or 0) -> 400 INVALID_SPOT with descriptive Chinese msg
+  const partial1 = await postRaw('char-spots/batch', { op: 'assign-spot', targets: ['s3:7701'], spot: { mapId: 28, x: 32751, y: null } });
+  assert.equal(partial1.status, 400);
+  assert.equal(partial1.data.error, 'INVALID_SPOT');
+  assert.match(partial1.data.msg, /同時填寫/);
+
+  const partial2 = await postRaw('char-spots/batch', { op: 'assign-spot', targets: ['s3:7701'], spot: { mapId: 400, x: 32867, y: 0 } });
+  assert.equal(partial2.status, 400);
+  assert.equal(partial2.data.error, 'INVALID_SPOT');
+  assert.match(partial2.data.msg, /同時填寫/);
+
+  // 2) Negative mapId -> 400 INVALID_SPOT with clear msg
+  const negMap = await postRaw('char-spots/batch', { op: 'assign-spot', targets: ['s3:7701'], spot: { mapId: -1 } });
+  assert.equal(negMap.status, 400);
+  assert.equal(negMap.data.error, 'INVALID_SPOT');
+  assert.match(negMap.data.msg, /不可為負數/);
+
+  // 3) Empty mapId & teleportId -> 400 INVALID_SPOT with clear msg
+  const emptyDest = await postRaw('char-spots/batch', { op: 'assign-spot', targets: ['s3:7701'], spot: { mapId: null, teleportId: 0 } });
+  assert.equal(emptyDest.status, 400);
+  assert.equal(emptyDest.data.error, 'INVALID_SPOT');
+  assert.match(emptyDest.data.msg, /地圖 ID/);
+
+  // 4) Virtual teleport (x:0, y:0) -> 200 ok, normalized to full-map (x:null, y:null)
+  const virtTp = await postRaw('char-spots/batch', {
+    op: 'assign-spot', targets: ['s3:7701'],
+    spot: { spotName: '大洞穴·北區（拉門進入）', mapId: 400, x: 0, y: 0, teleportId: 93400 }
+  });
+  assert.equal(virtTp.status, 200);
+  assert.equal(virtTp.data.ok, true);
+  assert.equal(virtTp.data.charSpots.spots['s3:7701'].primary.x, null);
+  assert.equal(virtTp.data.charSpots.spots['s3:7701'].primary.y, null);
+
+  // 5) Talking Island mapId: 0 -> 200 ok
+  const mapZero = await postRaw('char-spots/batch', {
+    op: 'assign-spot', targets: ['s3:7701'],
+    spot: { spotName: '說話之島', mapId: 0, x: null, y: null }
+  });
+  assert.equal(mapZero.status, 200);
+  assert.equal(mapZero.data.charSpots.spots['s3:7701'].primary.mapId, 0);
+
+  // 6) Pasted "32751,32786" in x with empty y + "圖28" in mapId -> 200 ok, parsed cleanly
+  const pasted = await postRaw('char-spots/batch', {
+    op: 'assign-spot', targets: ['s3:7701'],
+    spot: { mapId: '圖28', x: '32751,32786', y: '' }
+  });
+  assert.equal(pasted.status, 200);
+  assert.equal(pasted.data.charSpots.spots['s3:7701'].primary.mapId, 28);
+  assert.equal(pasted.data.charSpots.spots['s3:7701'].primary.x, 32751);
+  assert.equal(pasted.data.charSpots.spots['s3:7701'].primary.y, 32786);
+
+  // 7) /char-spots/set with partial primary X/Y -> 400 INVALID_SPOT_PROFILE with clear msg
+  const badSet = await postRaw('char-spots/set', {
+    charKey: 's3:7701', charName: '測試驗證角', server: 's3',
+    primary: { mapId: 28, x: 32751, y: null }
+  });
+  assert.equal(badSet.status, 400);
+  assert.equal(badSet.data.error, 'INVALID_SPOT_PROFILE');
+  assert.match(badSet.data.msg, /主練功點無效.*同時填寫/);
+});
+
+
 

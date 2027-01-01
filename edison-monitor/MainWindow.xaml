@@ -1112,9 +1112,9 @@
                                             <TextBlock Text="圖" FontSize="11" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,2.5,0"/>
                                             <TextBox x:Name="SpotTacMapBox" Style="{StaticResource DarkInput}" Width="44" Margin="0,0,4,0" ToolTip="目標地圖 ID"/>
                                             <TextBlock Text="X" FontSize="11" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,2,0"/>
-                                            <TextBox x:Name="SpotTacXBox" Style="{StaticResource DarkInput}" Width="52" Margin="0,0,4,0" ToolTip="X 座標（可留空）"/>
+                                            <TextBox x:Name="SpotTacXBox" Style="{StaticResource DarkInput}" Width="52" Margin="0,0,4,0" ToolTip="X 座標（與 Y 同時留空＝全圖掛機；支援直接貼上 X,Y）"/>
                                             <TextBlock Text="Y" FontSize="11" Foreground="#7E8DA6" VerticalAlignment="Center" Margin="0,0,2,0"/>
-                                            <TextBox x:Name="SpotTacYBox" Style="{StaticResource DarkInput}" Width="52" Margin="0,0,5,0" ToolTip="Y 座標（可留空）"/>
+                                            <TextBox x:Name="SpotTacYBox" Style="{StaticResource DarkInput}" Width="52" Margin="0,0,5,0" ToolTip="Y 座標（與 X 同時留空＝全圖掛機）"/>
                                             <Button Content="🎯 雷達" Style="{StaticResource PrimaryBtn}" Padding="6.5,2.5" FontSize="10.5" Margin="0,0,4,0" Click="SpotTacOpenCoordEditor_Click" ToolTip="開啟 2D 視覺化座標雷達編輯器"/>
                                             <Button Content="📍 帶入" Style="{StaticResource DarkBtn}" Padding="6.5,2.5" FontSize="10.5" Margin="0,0,4,0" Click="SpotTacPickChar_Click" ToolTip="帶入目前選中（或首位勾選）角色的所在座標"/>
                                             <Button Content="⭐ 存常用" Style="{StaticResource GoldBtn}" Padding="6.5,2.5" FontSize="10.5" Click="SpotTacSaveCustom_Click" ToolTip="將目前地點與座標儲存為全域常用點"/>

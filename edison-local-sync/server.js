@@ -2830,17 +2830,64 @@ function startServer(opts = {}) {
       updatedAt: Number(raw.updatedAt) || Date.now()
     };
   };
+  const parseSpotCoordInputs = (raw) => {
+    let mapVal = raw?.mapId != null && raw.mapId !== '' ? raw.mapId : (raw?.map != null && raw.map !== '' ? raw.map : null);
+    if (typeof mapVal === 'string') {
+      const cleaned = mapVal.trim().replace(/^(?:地圖|圖|map)\s*/i, '');
+      const mMatch = cleaned.match(/^-?\d+/);
+      mapVal = mMatch ? Number(mMatch[0]) : NaN;
+    }
+    const rawMap = mapVal != null && Number.isFinite(Number(mapVal)) ? Math.round(Number(mapVal)) : null;
+    let rawX = raw?.x;
+    let rawY = raw?.y;
+    const trySplitPair = (s) => {
+      if (typeof s !== 'string') return null;
+      const m = s.trim().match(/^\(?\s*(\d{1,6})\s*[,，\s:/]+\s*(\d{1,6})\s*\)?$/);
+      if (!m) return null;
+      const px = Number(m[1]), py = Number(m[2]);
+      return (px > 0 && py > 0) ? [px, py] : null;
+    };
+    const yEmpty = rawY == null || rawY === '' || Number(rawY) === 0;
+    const xEmpty = rawX == null || rawX === '' || Number(rawX) === 0;
+    if (yEmpty) {
+      const pair = trySplitPair(rawX);
+      if (pair) { rawX = pair[0]; rawY = pair[1]; }
+    } else if (xEmpty) {
+      const pair = trySplitPair(rawY);
+      if (pair) { rawX = pair[0]; rawY = pair[1]; }
+    }
+    const xProvided = rawX != null && String(rawX).trim() !== '' && Number(rawX) !== 0;
+    const yProvided = rawY != null && String(rawY).trim() !== '' && Number(rawY) !== 0;
+    const xNum = rawX != null && rawX !== '' && Number.isFinite(Number(rawX)) ? Math.round(Number(rawX)) : null;
+    const yNum = rawY != null && rawY !== '' && Number.isFinite(Number(rawY)) ? Math.round(Number(rawY)) : null;
+    const x = xNum != null && xNum > 0 ? xNum : null;
+    const y = yNum != null && yNum > 0 ? yNum : null;
+    const xBad = xProvided && x == null;
+    const yBad = yProvided && y == null;
+    return { rawMap, x, y, xBad, yBad, mapBad: (raw?.mapId != null && String(raw.mapId).trim() !== '' && rawMap == null) };
+  };
+  const diagnoseCharSpotDestError = (raw) => {
+    if (!raw || typeof raw !== 'object') return '練功點資料格式無效';
+    const { rawMap, x, y, xBad, yBad, mapBad } = parseSpotCoordInputs(raw);
+    if (mapBad) return '地圖 ID 格式無效（請填寫 ≥ 0 的整數）';
+    const toiFloor = Math.max(0, Math.min(100, Math.round(Number(raw.toiFloor) || 0)));
+    const mapId = rawMap != null ? rawMap : (toiFloor > 0 ? (100 + toiFloor) : null);
+    const teleportId = Math.max(0, Math.round(Number(raw.teleportId) || 0));
+    if (mapId != null && mapId < 0) return '地圖 ID 不可為負數（請填寫 ≥ 0 的整數）';
+    if (mapId == null && teleportId <= 0) return '請先選擇地點，或填寫有效的地圖 ID／傳送 ID';
+    if (!Number.isSafeInteger(teleportId)) return '傳送點 ID 無效';
+    if (xBad || yBad) return '座標 X／Y 格式無效（請填寫正整數，或兩欄同時留空改為全圖掛機）';
+    if ((x == null) !== (y == null)) return '座標 X 與 Y 必須同時填寫（大於 0），或同時留空改為全圖掛機';
+    return '練功點參數無效，請檢查地圖 ID 與座標';
+  };
   const sanitizeCharSpotDest = (raw) => {
     if (!raw || typeof raw !== 'object') return null;
-    const rawMap = raw.mapId != null && raw.mapId !== '' && Number.isFinite(Number(raw.mapId))
-      ? Math.round(Number(raw.mapId))
-      : (raw.map != null && raw.map !== '' && Number.isFinite(Number(raw.map)) ? Math.round(Number(raw.map)) : null);
+    const { rawMap, x, y, xBad, yBad, mapBad } = parseSpotCoordInputs(raw);
+    if (mapBad || xBad || yBad) return null;
     const toiFloor = Math.max(0, Math.min(100, Math.round(Number(raw.toiFloor) || 0)));
     const mapId = rawMap != null ? rawMap : (toiFloor > 0 ? (100 + toiFloor) : null);
     const teleportId = Math.max(0, Math.round(Number(raw.teleportId) || 0));
     if ((mapId == null && teleportId <= 0) || (mapId != null && mapId < 0) || !Number.isSafeInteger(teleportId)) return null;
-    const x = raw.x != null && raw.x !== '' && Number.isFinite(Number(raw.x)) && Number(raw.x) > 0 ? Math.round(Number(raw.x)) : null;
-    const y = raw.y != null && raw.y !== '' && Number.isFinite(Number(raw.y)) && Number(raw.y) > 0 ? Math.round(Number(raw.y)) : null;
     if ((x == null) !== (y == null)) return null;
     const mapName = String(raw.mapName || '').trim().slice(0, 48) || (mapId != null ? resolveKnownMapName(mapId) : '');
     const rawSpotName = String(raw.spotName || raw.name || '').trim().slice(0, 48);
@@ -20789,7 +20836,17 @@ function startServer(opts = {}) {
       const prev = monitorCharSpotsState.spots[ck] || null;
       const clean = sanitizeCharSpotProfile(ck, body?.dispatchNow ? { ...body, runState: 'running' } : body, prev, now);
       if (!clean || (body.primary && !clean.primary) || (body.backup?.enabled && !clean.backup)) {
-        return sendJson(res, 400, { ok: false, error: 'INVALID_SPOT_PROFILE' });
+        const msg = !clean
+          ? '角色練功點設定格式無效'
+          : (body.primary && !clean.primary
+            ? ('主練功點無效：' + diagnoseCharSpotDestError(body.primary))
+            : ('備用練功點無效：' + diagnoseCharSpotDestError(body.backup)));
+        eventLog.add('warn', 'spot', 'invalid-spot-profile', msg, null, {
+          charKey: ck,
+          primary: body?.primary ? { mapId: body.primary.mapId, x: body.primary.x, y: body.primary.y, teleportId: body.primary.teleportId } : null,
+          backup: body?.backup?.enabled ? { mapId: body.backup.mapId, x: body.backup.x, y: body.backup.y, teleportId: body.backup.teleportId } : null
+        });
+        return sendJson(res, 400, { ok: false, error: 'INVALID_SPOT_PROFILE', msg });
       }
       const prevSpotCfgSet = { ...monitorCharSpotsState.config, guardTargets: Array.isArray(monitorCharSpotsState.config.guardTargets) ? monitorCharSpotsState.config.guardTargets.slice() : monitorCharSpotsState.config.guardTargets };
       monitorCharSpotsState.spots[ck] = clean;
@@ -20900,8 +20957,19 @@ function startServer(opts = {}) {
           }
         }
       } else if (op === 'assign-spot') {
-        const baseDest = sanitizeCharSpotDest(body?.spot || body?.primary || body);
-        if (!baseDest) return sendJson(res, 400, { ok: false, error: 'INVALID_SPOT' });
+        const rawSpot = body?.spot || body?.primary || body;
+        const baseDest = sanitizeCharSpotDest(rawSpot);
+        if (!baseDest) {
+          const msg = diagnoseCharSpotDestError(rawSpot);
+          eventLog.add('warn', 'spot', 'invalid-spot', msg, null, {
+            op,
+            mapId: rawSpot?.mapId ?? rawSpot?.map ?? null,
+            x: rawSpot?.x ?? null,
+            y: rawSpot?.y ?? null,
+            teleportId: rawSpot?.teleportId ?? 0
+          });
+          return sendJson(res, 400, { ok: false, error: 'INVALID_SPOT', msg });
+        }
         const slot = body?.slot === 'backup' ? 'backup' : 'primary';
         const spreadRad = Math.max(0, Math.min(8, Math.round(Number(body?.autoSpreadRadius) || 0)));
         const seed = now % 997;
@@ -21168,7 +21236,10 @@ function startServer(opts = {}) {
       } else if (op === 'distribute-spots') {
         const rawSpots = Array.isArray(body?.spots) ? body.spots : [];
         const cleanSpots = rawSpots.map(s => sanitizeCharSpotDest(s)).filter(Boolean);
-        if (!cleanSpots.length) return sendJson(res, 400, { ok: false, error: 'INVALID_SPOTS' });
+        if (!cleanSpots.length) {
+          const msg = rawSpots.length ? diagnoseCharSpotDestError(rawSpots[0]) : '請至少指定一個有效的練功點';
+          return sendJson(res, 400, { ok: false, error: 'INVALID_SPOTS', msg });
+        }
         const slot = body?.slot === 'backup' ? 'backup' : 'primary';
         const spreadRad = Math.max(0, Math.min(8, Math.round(Number(body?.autoSpreadRadius) || 0)));
         const seed = now % 997;

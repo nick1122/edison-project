@@ -222,8 +222,9 @@ public partial class CharSpotEditorWindow : Window
     {
         PNameBox.Text = d.SpotName ?? "";
         PMapBox.Text = d.MapId?.ToString() ?? "";
-        PXBox.Text = d.X?.ToString() ?? "";
-        PYBox.Text = d.Y?.ToString() ?? "";
+        var hasXy = d.X.HasValue && d.Y.HasValue && d.X.Value > 0 && d.Y.Value > 0;
+        PXBox.Text = hasXy ? d.X!.Value.ToString() : "";
+        PYBox.Text = hasXy ? d.Y!.Value.ToString() : "";
         PTpBox.Text = d.TeleportId.ToString();
         PToiBox.Text = d.ToiFloor.ToString();
         SelectComboTag(PAutoCombo, d.AutoMode ?? "game");
@@ -240,8 +241,9 @@ public partial class CharSpotEditorWindow : Window
     {
         BNameBox.Text = d.SpotName ?? "";
         BMapBox.Text = d.MapId?.ToString() ?? "";
-        BXBox.Text = d.X?.ToString() ?? "";
-        BYBox.Text = d.Y?.ToString() ?? "";
+        var hasXy = d.X.HasValue && d.Y.HasValue && d.X.Value > 0 && d.Y.Value > 0;
+        BXBox.Text = hasXy ? d.X!.Value.ToString() : "";
+        BYBox.Text = hasXy ? d.Y!.Value.ToString() : "";
         BTpBox.Text = d.TeleportId.ToString();
         SelectComboTag(BAutoCombo, d.AutoMode ?? "game");
         BPatrolBox.Text = d.PatrolRadius.ToString();
@@ -283,20 +285,23 @@ public partial class CharSpotEditorWindow : Window
         }
     }
 
-    private CharSpotDest? ReadPrimary()
+    private CharSpotDest? ReadPrimary(out string? errMsg)
     {
-        int? mapId = int.TryParse(PMapBox.Text.Trim(), out var m) ? m : null;
+        errMsg = null;
+        if (!MainWindow.TryParseSpotCoordInputs(PMapBox.Text, PXBox.Text, PYBox.Text, out var mapId, out var x, out var y, out errMsg))
+            return null;
         int toi = int.TryParse(PToiBox.Text.Trim(), out var tf) ? Math.Clamp(tf, 0, 100) : 0;
         int tp = int.TryParse(PTpBox.Text.Trim(), out var t) ? Math.Max(0, t) : 0;
         if (!mapId.HasValue && toi > 0) mapId = 100 + toi;
-        if (!mapId.HasValue && tp <= 0) return null;
+        if (!mapId.HasValue && tp <= 0) { errMsg = "請輸入有效的主練功點（地圖 ID 或傳送 ID）。"; return null; }
+        if (x.HasValue && y.HasValue) { PXBox.Text = x.Value.ToString(); PYBox.Text = y.Value.ToString(); }
         var preset = PresetComboToValue(PPresetCombo);
         return new CharSpotDest
         {
             SpotName = PNameBox.Text.Trim(),
             MapId = mapId,
-            X = int.TryParse(PXBox.Text.Trim(), out var x) && x > 0 ? x : null,
-            Y = int.TryParse(PYBox.Text.Trim(), out var y) && y > 0 ? y : null,
+            X = x,
+            Y = y,
             TeleportId = tp,
             ToiFloor = toi,
             AutoMode = GetComboTag(PAutoCombo, "game"),
@@ -308,19 +313,24 @@ public partial class CharSpotEditorWindow : Window
         };
     }
 
-    private CharSpotDest? ReadBackup()
+    private CharSpotDest? ReadPrimary() => ReadPrimary(out _);
+
+    private CharSpotDest? ReadBackup(out string? errMsg)
     {
-        int? mapId = int.TryParse(BMapBox.Text.Trim(), out var m) ? m : null;
+        errMsg = null;
+        if (!MainWindow.TryParseSpotCoordInputs(BMapBox.Text, BXBox.Text, BYBox.Text, out var mapId, out var x, out var y, out errMsg))
+            return null;
         int tp = int.TryParse(BTpBox.Text.Trim(), out var t) ? Math.Max(0, t) : 0;
         if (!mapId.HasValue && tp <= 0) return null;
+        if (x.HasValue && y.HasValue) { BXBox.Text = x.Value.ToString(); BYBox.Text = y.Value.ToString(); }
         var preset = PresetComboToValue(BPresetCombo);
         return new CharSpotDest
         {
             Enabled = ChkBackupEn.IsChecked == true,
             SpotName = BNameBox.Text.Trim(),
             MapId = mapId,
-            X = int.TryParse(BXBox.Text.Trim(), out var x) && x > 0 ? x : null,
-            Y = int.TryParse(BYBox.Text.Trim(), out var y) && y > 0 ? y : null,
+            X = x,
+            Y = y,
             TeleportId = tp,
             ToiFloor = mapId is >= 101 and <= 200 ? mapId.Value - 100 : 0,
             AutoMode = GetComboTag(BAutoCombo, "game"),
@@ -330,6 +340,8 @@ public partial class CharSpotEditorWindow : Window
             NativeAutoConfig = _backupAutoCfg
         };
     }
+
+    private CharSpotDest? ReadBackup() => ReadBackup(out _);
 
     private void RenderFavs()
     {
@@ -674,8 +686,14 @@ public partial class CharSpotEditorWindow : Window
 
     private async Task SubmitAsync(bool dispatchNow, bool alsoCopyToChecked = false)
     {
-        var p = ReadPrimary();
-        if (p == null) { MessageBox.Show("請輸入有效的主練功點（地圖 ID 或傳送 ID）。", "提示"); return; }
+        var p = ReadPrimary(out var pErr);
+        if (p == null) { MessageBox.Show(pErr ?? "請輸入有效的主練功點（地圖 ID 或傳送 ID）。", "提示"); return; }
+        var bk = ReadBackup(out var bErr);
+        if (!string.IsNullOrEmpty(bErr) && ChkBackupEn.IsChecked == true)
+        {
+            MessageBox.Show($"備用練功點無效：{bErr}", "提示");
+            return;
+        }
         SaveOnlyBtn.IsEnabled = false;
         SaveGoBtn.IsEnabled = false;
         if (SaveApplyCheckedBtn != null) SaveApplyCheckedBtn.IsEnabled = false;
@@ -692,7 +710,7 @@ public partial class CharSpotEditorWindow : Window
                 ["groupTag"] = GroupBox.Text.Trim(),
                 ["note"] = NoteBox.Text.Trim(),
                 ["primary"] = p,
-                ["backup"] = ReadBackup(),
+                ["backup"] = bk,
                 ["favorites"] = _favs,
                 ["driftMode"] = GetComboTag(DriftModeCombo, ""),
                 ["driftRadius"] = int.TryParse(DriftBox.Text.Trim(), out var dr) ? (object)(dr <= 0 ? 0 : Math.Clamp(dr, 6, 300)) : null,

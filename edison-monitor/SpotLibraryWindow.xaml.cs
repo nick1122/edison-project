@@ -326,8 +326,9 @@ public partial class SpotLibraryWindow : Window
             ChkPinned.IsChecked = it.Pinned;
             MapIdBox.Text = it.MapId >= 0 ? it.MapId.ToString() : "";
             MapNameBox.Text = it.MapName ?? "";
-            XBox.Text = it.X?.ToString() ?? "";
-            YBox.Text = it.Y?.ToString() ?? "";
+            var hasXy = it.X.HasValue && it.Y.HasValue && it.X.Value > 0 && it.Y.Value > 0;
+            XBox.Text = hasXy ? it.X!.Value.ToString() : "";
+            YBox.Text = hasXy ? it.Y!.Value.ToString() : "";
             TpIdBox.Text = it.TeleportId.ToString();
             ToiFloorBox.Text = it.ToiFloor.ToString();
 
@@ -443,14 +444,17 @@ public partial class SpotLibraryWindow : Window
     private Dictionary<string, object?>? ReadDetailPayload()
     {
         var name = (NameBox.Text ?? "").Trim();
-        int? mapId = int.TryParse((MapIdBox.Text ?? "").Trim(), out var m) ? m : null;
+        if (string.IsNullOrWhiteSpace(name)) { MessageBox.Show("請輸入練功點名稱。", "提示"); return null; }
+        if (!MainWindow.TryParseSpotCoordInputs(MapIdBox.Text, XBox.Text, YBox.Text, out var mapId, out var x, out var y, out var errMsg))
+        {
+            MessageBox.Show(errMsg ?? "練功點地圖 ID 或座標無效。", "提示");
+            return null;
+        }
         int toi = int.TryParse((ToiFloorBox.Text ?? "").Trim(), out var tf) ? Math.Clamp(tf, 0, 100) : 0;
         if (!mapId.HasValue && toi > 0) mapId = 100 + toi;
-        if (string.IsNullOrWhiteSpace(name)) { MessageBox.Show("請輸入練功點名稱。", "提示"); return null; }
         if (!mapId.HasValue || mapId.Value < 0) { MessageBox.Show("請輸入有效的地圖 ID（或從下拉快選）。", "提示"); return null; }
+        if (x.HasValue && y.HasValue) { XBox.Text = x.Value.ToString(); YBox.Text = y.Value.ToString(); }
 
-        int? x = int.TryParse((XBox.Text ?? "").Trim(), out var xv) && xv > 0 ? xv : null;
-        int? y = int.TryParse((YBox.Text ?? "").Trim(), out var yv) && yv > 0 ? yv : null;
         int tp = int.TryParse((TpIdBox.Text ?? "").Trim(), out var tv) ? Math.Max(0, tv) : 0;
         var rawSel = PresetCombo.SelectedItem?.ToString() ?? "";
         var preset = rawSel == FollowActivePresetLabel ? "__active__" : (rawSel == NoPresetLabel ? "" : rawSel);
@@ -603,8 +607,9 @@ public partial class SpotLibraryWindow : Window
         if (string.IsNullOrWhiteSpace(NameBox.Text)) NameBox.Text = ch.Dest.SpotName ?? "";
         MapIdBox.Text = ch.Dest.MapId?.ToString() ?? "";
         MapNameBox.Text = ch.Dest.MapName ?? ch.Dest.SpotName ?? "";
-        XBox.Text = ch.Dest.X?.ToString() ?? "";
-        YBox.Text = ch.Dest.Y?.ToString() ?? "";
+        var hasXy = ch.Dest.X.HasValue && ch.Dest.Y.HasValue && ch.Dest.X.Value > 0 && ch.Dest.Y.Value > 0;
+        XBox.Text = hasXy ? ch.Dest.X!.Value.ToString() : "";
+        YBox.Text = hasXy ? ch.Dest.Y!.Value.ToString() : "";
         TpIdBox.Text = ch.Dest.TeleportId.ToString();
         ToiFloorBox.Text = ch.Dest.ToiFloor.ToString();
     }
@@ -616,8 +621,9 @@ public partial class SpotLibraryWindow : Window
         if (string.IsNullOrWhiteSpace(NameBox.Text)) NameBox.Text = string.IsNullOrWhiteSpace(ch.MapName) ? $"地圖 {ch.MapId}" : ch.MapName;
         MapIdBox.Text = ch.MapId.Value.ToString();
         MapNameBox.Text = ch.MapName ?? "";
-        XBox.Text = ch.X?.ToString() ?? "";
-        YBox.Text = ch.Y?.ToString() ?? "";
+        var hasXy = ch.X.HasValue && ch.Y.HasValue && ch.X.Value > 0 && ch.Y.Value > 0;
+        XBox.Text = hasXy ? ch.X!.Value.ToString() : "";
+        YBox.Text = hasXy ? ch.Y!.Value.ToString() : "";
         ToiFloorBox.Text = ch.MapId is >= 101 and <= 200 ? (ch.MapId.Value - 100).ToString() : "0";
     }
 
