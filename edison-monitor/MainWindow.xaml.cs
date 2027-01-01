@@ -7445,6 +7445,7 @@ public partial class MainWindow : Window
             && SpotTacAdvDrawer?.Visibility == Visibility.Visible;
         var (driftMode, driftRad) = ReadSpotTacDriftPolicy();
         if (isPrimary && driftMode == "anchor") dest.PatrolRadius = 0;
+        if (spread == 0 && dest.X.HasValue && dest.Y.HasValue) dest.TightPack = true;
         var body = new Dictionary<string, object?>
         {
             ["op"] = "assign-spot",
@@ -7471,9 +7472,10 @@ public partial class MainWindow : Window
         if (targets is not string) body["targets"] = targets;
         var slotLbl = slot == "backup" ? "備用點" : "專屬練功點";
         var anchorNote = isPrimary && driftMode == "anchor" ? " · 內建AUTO範圍=0" : "";
+        var spreadNote = spread > 0 ? $"（防疊點散開 {spread} 格）" : (dest.X.HasValue && dest.Y.HasValue ? "（散0緊密靠攏目標座標）" : "");
         await PostCharSpotsApiAsync("/batch", body, dispatchAfter
-            ? $"🚀 [{scopeLbl}] 已一鍵設為{slotLbl}「{dest.SpotName}」並擬人錯峰出發{anchorNote}！"
-            : $"🎯 [{scopeLbl}] 已一鍵設為{slotLbl}「{dest.SpotName}」" + (spread > 0 ? $"（防疊點散開 {spread} 格）" : "") + anchorNote);
+            ? $"🚀 [{scopeLbl}] 已一鍵設為{slotLbl}「{dest.SpotName}」{spreadNote}並擬人錯峰出發{anchorNote}！"
+            : $"🎯 [{scopeLbl}] 已一鍵設為{slotLbl}「{dest.SpotName}」{spreadNote}{anchorNote}");
     }
 
     internal static bool TryParseSpotCoordInputs(

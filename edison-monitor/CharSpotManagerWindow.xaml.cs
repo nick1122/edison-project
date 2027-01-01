@@ -781,7 +781,7 @@ public partial class CharSpotManagerWindow : Window
             AutoMode = auto,
             PatrolRadius = ch.Dest.PatrolRadius,
             ArriveRadius = ch.Dest.ArriveRadius > 0 ? ch.Dest.ArriveRadius : 2,
-            TightPack = ch.Dest.TightPack,
+            TightPack = spread == 0 || ch.Dest.TightPack,
             NativeAutoPreset = ch.Dest.NativeAutoPreset,
             NativeAutoConfig = ch.Dest.NativeAutoConfig.HasValue && ch.Dest.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object
                 ? ch.Dest.NativeAutoConfig.Value.Clone()
@@ -803,7 +803,9 @@ public partial class CharSpotManagerWindow : Window
             HydrateState(ns, false);
             FooterStatusText.Text = dispatchAfter
                 ? $"🚀 已將角色平均分流至 {spots.Count} 個練功點並立即錯峰出發！"
-                : $"🎲 已將角色平均分流至 {spots.Count} 個練功點（同點自動防疊散開 {spread} 格）";
+                : (spread == 0
+                    ? $"🎲 已將角色平均分流至 {spots.Count} 個練功點（散0緊密靠攏設定座標）"
+                    : $"🎲 已將角色平均分流至 {spots.Count} 個練功點（同點自動防疊散開 {spread} 格）");
         }
     }
 
@@ -1041,7 +1043,7 @@ public partial class CharSpotManagerWindow : Window
             AutoMode = auto,
             PatrolRadius = ch.Dest.PatrolRadius,
             ArriveRadius = ch.Dest.ArriveRadius > 0 ? ch.Dest.ArriveRadius : 2,
-            TightPack = ch.Dest.TightPack,
+            TightPack = spread == 0 || ch.Dest.TightPack,
             NativeAutoPreset = ch.Dest.NativeAutoPreset,
             NativeAutoConfig = ch.Dest.NativeAutoConfig.HasValue && ch.Dest.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object
                 ? ch.Dest.NativeAutoConfig.Value.Clone()

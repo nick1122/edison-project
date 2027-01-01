@@ -2123,6 +2123,108 @@ test('anchor guard mode (嚴格原地) forces game native AUTO range to 0 on dis
   assert.equal(guardNa.payload.chase, 1);
 });
 
+test('autoSpreadRadius=0 (散0格) enables tightPack convergence with exact coords, packSlots, and >=9-char overflow protection', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    const data = await r.json();
+    assert.equal(data.ok, true, route + ' ' + data.error);
+    return data;
+  };
+
+  await api('char-spots/config', { guardEnabled: true, autoStartOnBoot: false, respectHumanStagger: false });
+
+  // Register 3 online characters
+  const chars = [1, 2, 3].map(i => ({
+    tabId: 'tab-tp-' + i, server: 's3', charId: 9100 + i, charName: '緊密' + i,
+    inWorld: true, controlCapable: true, mapId: 28, x: 32720, y: 32720, hp: 1000, maxHp: 1000, hpPct: 100
+  }));
+  for (const c of chars) await api('report', c);
+
+  // 1) Assign with autoSpreadRadius: 0 (even when spot.tightPack is false!) -> tightPack becomes true, exact (32751, 32786), packSlots 0..2
+  const res3 = await api('char-spots/batch', {
+    op: 'assign-spot',
+    targets: chars.map(c => 's3:' + c.charId),
+    slot: 'primary',
+    autoSpreadRadius: 0,
+    dispatchAfter: true,
+    spot: { spotName: '四通路核心', mapId: 28, x: 32751, y: 32786, autoMode: 'game', tightPack: false, arriveRadius: 2 }
+  });
+  for (const c of chars) {
+    const p = res3.charSpots.spots['s3:' + c.charId].primary;
+    assert.equal(p.x, 32751);
+    assert.equal(p.y, 32786);
+    assert.equal(p.tightPack, true, 'autoSpreadRadius=0 must enable tightPack automatically');
+    assert.equal(p.arriveRadius, 2);
+  }
+  const slots = [];
+  for (const c of chars) {
+    const rep = await api('report', c);
+    const gh = rep.commands.find(cmd => cmd.action === 'group-hunt');
+    assert.ok(gh, 'char must receive group-hunt');
+    assert.equal(gh.payload.tightPack, true);
+    assert.equal(gh.payload.x, 32751);
+    assert.equal(gh.payload.y, 32786);
+    assert.equal(gh.payload.packTotal, 3);
+    slots.push(gh.payload.packSlot);
+  }
+  assert.deepEqual(slots.sort((a, b) => a - b), [0, 1, 2], 'multi-char tightPack dispatch must assign unique packSlots');
+
+  // 2) adjust-coords with autoSpreadRadius: 2 disables tightPack and spreads; autoSpreadRadius: 0 re-enables tightPack with exact coords
+  const adjSpread = await api('char-spots/batch', {
+    op: 'adjust-coords', mode: 'set', slot: 'primary', targets: chars.map(c => 's3:' + c.charId),
+    mapId: 28, x: 32760, y: 32790, autoSpreadRadius: 2, dispatchAfter: false
+  });
+  for (const c of chars) {
+    assert.equal(adjSpread.charSpots.spots['s3:' + c.charId].primary.tightPack, false);
+  }
+  const adjTight = await api('char-spots/batch', {
+    op: 'adjust-coords', mode: 'set', slot: 'primary', targets: chars.map(c => 's3:' + c.charId),
+    mapId: 28, x: 32760, y: 32790, autoSpreadRadius: 0, dispatchAfter: false
+  });
+  for (const c of chars) {
+    const p = adjTight.charSpots.spots['s3:' + c.charId].primary;
+    assert.equal(p.x, 32760);
+    assert.equal(p.y, 32790);
+    assert.equal(p.tightPack, true);
+  }
+
+  // 3) 9+ characters with autoSpreadRadius: 0 keep tightPack:true and expand arriveRadius to 3 for narrow-corridor overflow safety
+  const extra = [];
+  for (let i = 4; i <= 10; i++) {
+    const c = {
+      tabId: 'tab-tp-' + i, server: 's3', charId: 9100 + i, charName: '緊密' + i,
+      inWorld: true, controlCapable: true, mapId: 28, x: 32720, y: 32720, hp: 1000, maxHp: 1000, hpPct: 100
+    };
+    extra.push(c);
+    await api('report', c);
+  }
+  const all10 = [...chars, ...extra];
+  const res10 = await api('char-spots/batch', {
+    op: 'assign-spot', targets: all10.map(c => 's3:' + c.charId), slot: 'primary',
+    autoSpreadRadius: 0, dispatchAfter: false,
+    spot: { spotName: '四通路10角', mapId: 28, x: 32751, y: 32786, autoMode: 'game', arriveRadius: 2 }
+  });
+  for (const c of all10) {
+    const p = res10.charSpots.spots['s3:' + c.charId].primary;
+    assert.equal(p.x, 32751);
+    assert.equal(p.y, 32786);
+    assert.equal(p.tightPack, true);
+    assert.equal(p.arriveRadius, 3, '9+ chars tight-packed onto 1 tile must get arriveRadius=3 overflow protection');
+  }
+});
+
+
 
 
 

@@ -12823,9 +12823,10 @@
               const advF = $('spot-tac-inc-adv')?.checked ? readSpotTacAdvFields() : null;
               const curMode = $('spot-tac-drift-mode')?.value || 'free-map';
               const slotVal = $('spot-tac-slot')?.value || 'primary';
+              const spreadVal = parseClampedInt($('spot-tac-spread')?.value, 0, 4, 2);
               const spotP = advF ? advF.patrolRadius : (curMode === 'anchor' ? 0 : parseClampedInt($('spot-tac-patrol')?.value, 0, 60, 16));
               const spotA = advF ? advF.arriveRadius : parseClampedInt($('spot-tac-arrive')?.value, 1, 20, 2);
-              const spotT = advF ? advF.tightPack : !!$('spot-tac-tight')?.checked;
+              const spotT = spreadVal === 0 || (advF ? advF.tightPack : !!$('spot-tac-tight')?.checked);
               const driftExtra = advF
                 ? (() => { const c = { ...advF }; delete c.patrolRadius; delete c.arriveRadius; delete c.tightPack; return c; })()
                 : (slotVal === 'primary' ? {
@@ -13019,6 +13020,7 @@
     const spotName = (mapChanged ? '' : spotTacSelectedName) || (mapId != null ? ('地圖 ' + mapId) : ('傳送 #' + effTp));
     const advF = $('spot-tac-inc-adv')?.checked ? readSpotTacAdvFields() : null;
     const curMode = $('spot-tac-drift-mode')?.value || 'free-map';
+    const spreadVal = parseClampedInt($('spot-tac-spread')?.value, 0, 4, 2);
     batchCharSpotsApi({
       op: 'assign-spot',
       ...(Array.isArray(tgt.targets) ? { targets: tgt.targets } : {}),
@@ -13033,7 +13035,7 @@
         nativeAutoConfig: spotTacAutoCfg || null,
         patrolRadius: advF ? advF.patrolRadius : (curMode === 'anchor' ? 0 : parseClampedInt($('spot-tac-patrol')?.value, 0, 60, 16)),
         arriveRadius: advF ? advF.arriveRadius : parseClampedInt($('spot-tac-arrive')?.value, 1, 20, 2),
-        tightPack: advF ? advF.tightPack : !!$('spot-tac-tight')?.checked
+        tightPack: spreadVal === 0 || (advF ? advF.tightPack : !!$('spot-tac-tight')?.checked)
       },
       ...(advF ? (() => {
         const f = { ...advF };
@@ -13049,9 +13051,9 @@
         freeHuntReturnMin: parseClampedInt($('spot-tac-freehunt-min')?.value, 1, 720, 10),
         countLeashAsDrift: false
       }),
-      autoSpreadRadius: parseClampedInt($('spot-tac-spread')?.value, 0, 4, 2),
+      autoSpreadRadius: spreadVal,
       dispatchAfter: !!dispatchAfter
-    }, (dispatchAfter ? '一鍵設點並出發' : '一鍵設練功點') + ' [' + spotName + ' → ' + tgt.label + ']');
+    }, (dispatchAfter ? '一鍵設點並出發' : '一鍵設練功點') + ' [' + spotName + (spreadVal === 0 && parsed.x != null ? ' · 散0緊密靠攏' : '') + ' → ' + tgt.label + ']');
   };
   if ($('spot-tac-drift-mode')) $('spot-tac-drift-mode').onchange = () => {
     const m = $('spot-tac-drift-mode').value;
@@ -13424,14 +13426,15 @@
     if (!spot) { showToast('⚠ 請先選擇要批次指派的目的地', 'warn'); return; }
     const tgt = getCsmBatchTargetPayload();
     if (!tgt.ok) return;
+    const csmSpread = parseClampedInt($('csm-batch-spread')?.value, 0, 4, 2);
     batchCharSpotsApi({
       op: 'assign-spot',
       ...(Array.isArray(tgt.targets) ? { targets: tgt.targets } : {}),
       slot: $('csm-batch-slot')?.value || 'primary',
-      spot: { ...spot, autoMode: $('csm-batch-auto')?.value || 'game' },
-      autoSpreadRadius: parseClampedInt($('csm-batch-spread')?.value, 0, 4, 2),
+      spot: { ...spot, autoMode: $('csm-batch-auto')?.value || 'game', tightPack: csmSpread === 0 || !!spot.tightPack },
+      autoSpreadRadius: csmSpread,
       dispatchAfter: !!dispatchAfter
-    }, '批次指派 [' + spot.spotName + ' → ' + tgt.label + ']');
+    }, '批次指派 [' + spot.spotName + (csmSpread === 0 ? ' · 散0緊密靠攏' : '') + ' → ' + tgt.label + ']');
   };
   if ($('csm-batch-search')) $('csm-batch-search').oninput = (e) => populateSpotSelect($('csm-batch-picker'), e.target.value, '— 選擇批次指派目的地 —');
   if ($('btn-csm-batch-assign')) $('btn-csm-batch-assign').onclick = () => runCsmBatchAssign(false);

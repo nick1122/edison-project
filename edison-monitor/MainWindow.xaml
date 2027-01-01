@@ -1143,7 +1143,7 @@
                                             <ComboBox x:Name="SpotTacPresetCombo" Style="{StaticResource DarkCombo}" Width="126" Margin="0,0,4,0" ToolTip="指派練功點時順便綁定的遊戲內建 AUTO 預設（預設「按照內建AUTO」會動態套用「⚙ 內建AUTO」分頁目前配置）"/>
                                             <Button x:Name="SpotTacAutoCfgBtn" Content="⚙ 詳設此點AUTO" Style="{StaticResource DarkBtn}" Padding="6.5,2.5" FontSize="10.5" Margin="0,0,2,0" Click="SpotTacAutoCfg_Click" ToolTip="為目前這個練功點單獨設定完整 6 大分區遊戲內建 AUTO 參數"/>
                                             <Button x:Name="SpotTacAutoClearBtn" Content="✕" Style="{StaticResource DangerBtn}" Padding="5,2.5" FontSize="10" Margin="0,0,4,0" Visibility="Collapsed" Click="SpotTacAutoClear_Click" ToolTip="清除目前戰術列暫存的專屬 AUTO 設定"/>
-                                            <ComboBox x:Name="SpotTacSpreadCombo" Style="{StaticResource DarkCombo}" Width="62" SelectedIndex="1" Margin="0,0,6,0" ToolTip="多角色批次指派時的防疊點座標散開半徑">
+                                            <ComboBox x:Name="SpotTacSpreadCombo" Style="{StaticResource DarkCombo}" Width="62" SelectedIndex="1" Margin="0,0,6,0" ToolTip="多角色批次指派時的防疊點座標散開半徑（散0格＝自動啟用緊密靠攏，盡量貼近設定座標）">
                                                 <ComboBoxItem Content="散0格" Tag="0"/>
                                                 <ComboBoxItem Content="散2格" Tag="2"/>
                                                 <ComboBoxItem Content="散3格" Tag="3"/>

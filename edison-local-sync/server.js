@@ -2239,6 +2239,15 @@ function startServer(opts = {}) {
     !c.nativeAuto.noMobTpOn &&
     !c.nativeAuto.follow
   );
+  const applyZeroSpreadTightPack = (dest, groupCount = 1) => {
+    if (!dest || dest.x == null || dest.y == null) return dest;
+    dest.tightPack = true;
+    // Tight-pack always fills strictly from d²=0 outward (0 -> 1 -> 2 -> 4...).
+    // Allow radius 3 overflow only when 9+ chars stack on the exact same tile
+    // so narrow-corridor walls never cause blocked-goal while inner chars stay dist 0..1.
+    if (groupCount >= 9 && (dest.arriveRadius || 2) < 3) dest.arriveRadius = 3;
+    return dest;
+  };
   const buildDestFromCustomLocation = (loc) => {
     if (!loc || typeof loc !== 'object') return null;
     const beh = sanitizeSpotBehavior(loc.behavior);
@@ -2280,7 +2289,7 @@ function startServer(opts = {}) {
       autoMode: ['game', 'edison', 'path', 'none'].includes(loc.defaultAutoMode) ? loc.defaultAutoMode : autoMode,
       patrolRadius: isAnchorLoc ? 0 : beh.patrolRadius,
       arriveRadius: beh.arriveRadius,
-      tightPack: beh.formation === 'tight',
+      tightPack: beh.formation === 'tight' || beh.spreadRadius === 0,
       nativeAutoPreset: loc.nativeAutoPreset || '',
       ...(autoCfg ? { nativeAutoConfig: autoCfg } : {})
     });
@@ -21079,6 +21088,7 @@ function startServer(opts = {}) {
           return sendJson(res, 400, { ok: false, error: 'INVALID_SPOT', msg });
         }
         const slot = body?.slot === 'backup' ? 'backup' : 'primary';
+        const hasSpreadOpt = body?.autoSpreadRadius !== undefined && body?.autoSpreadRadius !== null && body?.autoSpreadRadius !== '';
         const spreadRad = Math.max(0, Math.min(8, Math.round(Number(body?.autoSpreadRadius) || 0)));
         const seed = now % 997;
         for (let idx = 0; idx < pool.length; idx++) {
@@ -21092,6 +21102,8 @@ function startServer(opts = {}) {
             const off = computeAntiStackOffset(idx, pool.length, Math.min(4, spreadRad), seed);
             dest.x = Math.max(1, dest.x + off.dx);
             dest.y = Math.max(1, dest.y + off.dy);
+          } else if (hasSpreadOpt && spreadRad === 0) {
+            applyZeroSpreadTightPack(dest, pool.length);
           }
           const patch = {
             charName: stripRemoteCharTag(c.charName),
@@ -21212,6 +21224,7 @@ function startServer(opts = {}) {
         const copySchedule = body?.copySchedule !== false;
         const copyGroupTag = body?.copyGroupTag !== false;
         const copyFavorites = body?.copyFavorites === true;
+        const hasSpreadOpt = body?.autoSpreadRadius !== undefined && body?.autoSpreadRadius !== null && body?.autoSpreadRadius !== '';
         const spreadRad = Math.max(0, Math.min(8, Math.round(Number(body?.autoSpreadRadius) || 0)));
         const seed = now % 997;
         const targetPool = pool.filter(c => {
@@ -21233,6 +21246,8 @@ function startServer(opts = {}) {
               const off = computeAntiStackOffset(idx + 1, targetPool.length + 1, Math.min(4, spreadRad), seed);
               pDest.x = Math.max(1, pDest.x + off.dx);
               pDest.y = Math.max(1, pDest.y + off.dy);
+            } else if (hasSpreadOpt && spreadRad === 0) {
+              applyZeroSpreadTightPack(pDest, targetPool.length + 1);
             }
             patch.primary = pDest;
           }
@@ -21243,6 +21258,8 @@ function startServer(opts = {}) {
                 const off = computeAntiStackOffset(idx + 1, targetPool.length + 1, Math.min(4, spreadRad), seed);
                 bDest.x = Math.max(1, bDest.x + off.dx);
                 bDest.y = Math.max(1, bDest.y + off.dy);
+              } else if (hasSpreadOpt && spreadRad === 0) {
+                applyZeroSpreadTightPack(bDest, targetPool.length + 1);
               }
               patch.backup = bDest;
             } else {
@@ -21352,6 +21369,7 @@ function startServer(opts = {}) {
           return sendJson(res, 400, { ok: false, error: 'INVALID_SPOTS', msg });
         }
         const slot = body?.slot === 'backup' ? 'backup' : 'primary';
+        const hasSpreadOpt = body?.autoSpreadRadius !== undefined && body?.autoSpreadRadius !== null && body?.autoSpreadRadius !== '';
         const spreadRad = Math.max(0, Math.min(8, Math.round(Number(body?.autoSpreadRadius) || 0)));
         const seed = now % 997;
         const perSpotCounts = new Array(cleanSpots.length).fill(0);
@@ -21371,6 +21389,8 @@ function startServer(opts = {}) {
             const off = computeAntiStackOffset(localIdx, groupTotal, Math.min(4, spreadRad), seed + spotIdx * 31);
             dest.x = Math.max(1, dest.x + off.dx);
             dest.y = Math.max(1, dest.y + off.dy);
+          } else if (hasSpreadOpt && spreadRad === 0) {
+            applyZeroSpreadTightPack(dest, groupTotal);
           }
           const patch = {
             charName: stripRemoteCharTag(c.charName),
@@ -21448,6 +21468,8 @@ function startServer(opts = {}) {
             const off = computeAntiStackOffset(idx, pool.length, Math.min(4, spreadRad), seed);
             dest.x = Math.max(1, dest.x + off.dx);
             dest.y = Math.max(1, dest.y + off.dy);
+          } else if (spreadRad === 0) {
+            applyZeroSpreadTightPack(dest, pool.length);
           }
           const patch = {
             charName: stripRemoteCharTag(c.charName || prev?.charName || ''),
@@ -21461,6 +21483,8 @@ function startServer(opts = {}) {
               const offB = computeAntiStackOffset(idx, pool.length, Math.min(4, fbSpreadRad), seed + 47);
               fbDest.x = Math.max(1, fbDest.x + offB.dx);
               fbDest.y = Math.max(1, fbDest.y + offB.dy);
+            } else if (fbSpreadRad === 0) {
+              applyZeroSpreadTightPack(fbDest, pool.length);
             }
             patch.backup = { enabled: true, ...fbDest };
           }
@@ -21569,6 +21593,8 @@ function startServer(opts = {}) {
             const off = computeAntiStackOffset(localIdx, groupTotal, Math.min(4, spreadRad), seed + locIdx * 31);
             dest.x = Math.max(1, dest.x + off.dx);
             dest.y = Math.max(1, dest.y + off.dy);
+          } else if (spreadRad === 0) {
+            applyZeroSpreadTightPack(dest, groupTotal);
           }
           const prev = monitorCharSpotsState.spots[ck] || null;
           const patch = {
@@ -21588,6 +21614,8 @@ function startServer(opts = {}) {
                 const offB = computeAntiStackOffset(localIdx, groupTotal, Math.min(4, fbSpread), seed + locIdx * 31 + 47);
                 fbDest.x = Math.max(1, fbDest.x + offB.dx);
                 fbDest.y = Math.max(1, fbDest.y + offB.dy);
+              } else if (fbSpread === 0) {
+                applyZeroSpreadTightPack(fbDest, groupTotal);
               }
               patch.backup = { enabled: true, ...fbDest };
             }
@@ -21736,6 +21764,7 @@ function startServer(opts = {}) {
         const mode = ['set', 'shift', 're-scatter'].includes(String(body?.mode || '')) ? String(body.mode) : 'set';
         const dx = Math.max(-200, Math.min(200, Math.round(Number(body?.dx) || 0)));
         const dy = Math.max(-200, Math.min(200, Math.round(Number(body?.dy) || 0)));
+        const hasSpreadOpt = body?.autoSpreadRadius !== undefined && body?.autoSpreadRadius !== null && body?.autoSpreadRadius !== '';
         const spreadRad = Math.max(0, Math.min(6, Math.round(Number(body?.autoSpreadRadius) || 0)));
         const clearXY = body?.clearXY === true;
         const setMapId = body?.mapId != null && body.mapId !== '' && Number.isFinite(Number(body.mapId)) ? Math.round(Number(body.mapId)) : null;
@@ -21799,6 +21828,10 @@ function startServer(opts = {}) {
               }
               nextDest.x = nx;
               nextDest.y = ny;
+              if (hasSpreadOpt) {
+                if (spreadRad === 0) applyZeroSpreadTightPack(nextDest, eligible.length);
+                else nextDest.tightPack = false;
+              }
             }
           } else if (mode === 'shift') {
             if (nextDest.x == null || nextDest.y == null) continue;
