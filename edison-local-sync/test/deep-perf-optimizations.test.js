@@ -229,3 +229,271 @@ test('userscript and local loader performance hardening invariants hold', () => 
   assert.ok(userSrc.includes('webglcontextlost'), 'WebGL context loss monitoring must be installed');
   assert.ok(userSrc.includes('const stepBytes=stride*4') && userSrc.includes('idx+=stepBytes'), 'perturbPixels must step directly by stride*4');
 });
+
+test('Zero-handshake bridge WS control fast-path skips HTTP POST and fails closed on mid-RPC socket drop', async t => {
+  // 1) Real upstream + real hub: control goes over warm bridge WS with zero HTTP /api/monitor/control requests
+  let remoteHttpCtrlHits = 0;
+  const upDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edison-wsctrl-up-'));
+  const hubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edison-wsctrl-hub-'));
+  fs.writeFileSync(path.join(upDir, 'chrome-shortcuts.json'), '{"accounts":[{"account":"remoteAcct1"}]}');
+  fs.writeFileSync(path.join(upDir, 'remote-nodes.json'), '{"nodes":[]}');
+  const upInst = startServer({ dataDir: upDir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => {
+    await new Promise(resolve => upInst.shutdown(resolve));
+    fs.rmSync(upDir, { recursive: true, force: true });
+  });
+  await once(upInst.server, 'listening');
+  upInst.server.on('request', (req) => {
+    if (String(req.url || '').startsWith('/api/monitor/control')) remoteHttpCtrlHits++;
+  });
+  const upUrl = 'http://127.0.0.1:' + upInst.server.address().port;
+  const upTk = upInst.keys.token;
+  await fetch(upUrl + '/api/monitor/report', {
+    method: 'POST',
+    headers: { 'X-Edison-Token': upTk, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: 'telemetry', server: 's2', tabId: 'tab-r1', charId: 501, charName: '快徑騎士',
+      hp: 950, maxHp: 1000, inWorld: true, controlCapable: true, reportSeq: 1, sessionStartedAt: Date.now() - 5000
+    })
+  });
+
+  fs.writeFileSync(path.join(hubDir, 'chrome-shortcuts.json'), '{"accounts":[]}');
+  fs.writeFileSync(path.join(hubDir, 'remote-nodes.json'), JSON.stringify({
+    nodes: [{ id: 'up1', label: '測試遠端', url: upUrl, token: upTk, enabled: true }]
+  }));
+  const hubInst = startServer({ dataDir: hubDir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => {
+    await new Promise(resolve => hubInst.shutdown(resolve));
+    fs.rmSync(hubDir, { recursive: true, force: true });
+  });
+  await once(hubInst.server, 'listening');
+  const hubUrl = 'http://127.0.0.1:' + hubInst.server.address().port;
+  const hubTk = hubInst.keys.token;
+  const hubApi = async (route, body) => {
+    const r = await fetch(hubUrl + route, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'X-Edison-Token': hubTk, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    return r.json();
+  };
+
+  const snap = await waitUntil(async () => {
+    const s = await hubApi('/api/monitor/snapshot');
+    const rn = (s.serverStats?.remoteNodes || []).find(n => n.id === 'up1');
+    return (rn && rn.connected && rn.wsControlCapable && (s.characters || []).length === 1) ? s : null;
+  });
+  const remoteTabId = snap.characters[0].tabId;
+  assert.ok(remoteTabId.startsWith('remote:up1:'));
+  assert.ok(Number.isFinite(snap.characters[0].ageMs) && snap.characters[0].ageMs >= 0);
+  assert.ok(Number.isFinite(snap.characters[0].sessionMs) && snap.characters[0].sessionMs >= 1000);
+
+  const ctrlRes = await hubApi('/api/monitor/control', {
+    action: 'ping-title', targets: [remoteTabId], payload: {}, humanStagger: false
+  });
+  assert.equal(ctrlRes.ok, true);
+  assert.equal(ctrlRes.dispatchedCount, 1);
+  assert.equal(remoteHttpCtrlHits, 0, 'remote control must travel over warm bridge WS without HTTP POST');
+
+  // Verify the command actually arrived on the upstream tab
+  const drain = await (await fetch(upUrl + '/api/monitor/report', {
+    method: 'POST',
+    headers: { 'X-Edison-Token': upTk, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: 'telemetry', server: 's2', tabId: 'tab-r1', charId: 501, charName: '快徑騎士',
+      hp: 940, maxHp: 1000, inWorld: true, controlCapable: true, reportSeq: 2
+    })
+  })).json();
+  assert.equal(drain.commands.length, 1);
+  assert.equal(drain.commands[0].action, 'ping-title');
+
+  // 2) Mid-RPC WS disconnect settles immediately with REMOTE_RESULT_UNKNOWN (no 6s hang, no blind HTTP replay)
+  const dropHubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edison-wsctrl-drop-'));
+  fs.writeFileSync(path.join(dropHubDir, 'chrome-shortcuts.json'), '{"accounts":[]}');
+  fs.writeFileSync(path.join(dropHubDir, 'remote-nodes.json'), JSON.stringify({
+    nodes: [{ id: 'drop1', label: '斷線模擬', url: 'http://127.0.0.1:1', token: 'tok', enabled: true }]
+  }));
+  const sockets = [];
+  let dropHttpHits = 0;
+  const origWs = globalThis.WebSocket;
+  const origFetch = globalThis.fetch;
+  globalThis.WebSocket = class FakeWs {
+    constructor(u) {
+      this.url = u; this.readyState = 0; this.sent = [];
+      sockets.push(this);
+      queueMicrotask(() => {
+        if (this.readyState !== 0) return;
+        this.readyState = 1;
+        this.onopen?.();
+        this.onmessage?.({
+          data: JSON.stringify({
+            type: 'snapshot', ok: true, now: Date.now(), bootId: 'boot-drop-1', bridge: true, wsControl: 1,
+            serverStats: { shortcutAccounts: ['accDrop'] },
+            characters: [{ tabId: 't-drop', charId: 9, charKey: 's2:9', charName: '斷線測試', hp: 100, inWorld: true, online: true, controlCapable: true, updatedAt: Date.now() }]
+          })
+        });
+      });
+    }
+    send(raw) {
+      this.sent.push(raw);
+      const parsed = JSON.parse(raw);
+      if (parsed.type === 'control') {
+        // Simulate abrupt socket drop AFTER remote received the control frame
+        queueMicrotask(() => { this.readyState = 3; this.onclose?.(); });
+      }
+    }
+    close() { this.readyState = 3; }
+  };
+  globalThis.fetch = async (u, init) => {
+    if (String(u).startsWith('http://127.0.0.1:1/api/monitor/control')) {
+      dropHttpHits++;
+      throw new Error('should not retry over HTTP');
+    }
+    if (String(u).startsWith('http://127.0.0.1:1/')) throw new Error('offline fixture');
+    return origFetch(u, init);
+  };
+  t.after(() => { globalThis.WebSocket = origWs; globalThis.fetch = origFetch; });
+
+  const dropHub = startServer({ dataDir: dropHubDir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => {
+    await new Promise(resolve => dropHub.shutdown(resolve));
+    fs.rmSync(dropHubDir, { recursive: true, force: true });
+  });
+  await once(dropHub.server, 'listening');
+  const dropUrl = 'http://127.0.0.1:' + dropHub.server.address().port;
+  const dropTk = dropHub.keys.token;
+  await waitUntil(async () => {
+    const r = await origFetch(dropUrl + '/api/monitor/snapshot', { headers: { 'X-Edison-Token': dropTk } });
+    const s = await r.json();
+    const rn = (s.serverStats?.remoteNodes || []).find(n => n.id === 'drop1');
+    return rn && rn.connected && rn.wsControlCapable && s.characters.length === 1;
+  });
+  const t0 = Date.now();
+  const rDrop = await (await origFetch(dropUrl + '/api/monitor/control', {
+    method: 'POST',
+    headers: { 'X-Edison-Token': dropTk, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'ping-title', targets: ['remote:drop1:t-drop'], humanStagger: false })
+  })).json();
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed < 2000, `mid-RPC disconnect must settle fast, took ${elapsed}ms`);
+  assert.equal(dropHttpHits, 0, 'mid-RPC WS disconnect must never replay over HTTP');
+  assert.ok(JSON.stringify(rDrop).includes('REMOTE_RESULT_UNKNOWN'), 'must surface REMOTE_RESULT_UNKNOWN');
+});
+
+test('Compact bridge delta omits unchanged traces, shortcutAccounts, sessionMs & ageMs and honors refresh', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edison-bridge-slim-'));
+  fs.writeFileSync(path.join(dir, 'chrome-shortcuts.json'), '{"accounts":[{"account":"acctAlpha"},{"account":"acctBeta"}]}');
+  fs.writeFileSync(path.join(dir, 'remote-nodes.json'), '{"nodes":[]}');
+  const inst = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => {
+    await new Promise(resolve => inst.shutdown(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await once(inst.server, 'listening');
+  const url = 'http://127.0.0.1:' + inst.server.address().port;
+  const tk = inst.keys.token;
+  const api = async (route, body) => (await fetch(url + route, {
+    method: 'POST',
+    headers: { 'X-Edison-Token': tk, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  })).json();
+
+  await api('/api/monitor/report', {
+    type: 'telemetry', server: 's2', tabId: 'tab-slim-1', charId: 202, charName: '精簡測試',
+    hp: 900, maxHp: 1000, inWorld: true, controlCapable: true, reportSeq: 1, sessionStartedAt: Date.now() - 8000
+  });
+  await api('/api/monitor/trace', {
+    server: 's2', ch: 1, cmdId: 'tr-1', cmd: 'follow', tabId: 'tab-slim-1', leaderName: '隊長'
+  });
+
+  const frames = [];
+  const ws = new WebSocket(url.replace('http:', 'ws:') + '/api/monitor/ws?role=bridge&delta=1&compact=1&tk=' + tk);
+  ws.addEventListener('message', e => frames.push(JSON.parse(e.data)));
+  t.after(() => { try { ws.close(); } catch (_) {} });
+
+  await waitUntil(() => frames.length >= 1);
+  const f0 = frames[0];
+  assert.equal(f0.wsControl, 1);
+  assert.equal(f0.compact, 1);
+  assert.deepEqual(f0.serverStats.shortcutAccounts, ['acctAlpha', 'acctBeta']);
+  assert.ok(Array.isArray(f0.squadTraces) && f0.squadTraces.length >= 1);
+  assert.equal(f0.characters[0]._rev, 1);
+  assert.equal(f0.characters[0]._base, undefined);
+  assert.equal(f0.characters[0].sessionMs, undefined);
+  assert.equal(f0.characters[0].ageMs, undefined);
+
+  // Trigger a small HP change; unchanged shortcutAccounts & squadTraces must be omitted on compact delta
+  await api('/api/monitor/report', {
+    type: 'telemetry', server: 's2', tabId: 'tab-slim-1', charId: 202, charName: '精簡測試',
+    hp: 860, maxHp: 1000, inWorld: true, controlCapable: true, reportSeq: 2
+  });
+  await waitUntil(() => frames.some(f => f.characters?.[0]?.hp === 860));
+  const f1 = frames.findLast(f => f.characters?.[0]?.hp === 860);
+  assert.equal(f1.serverStats.shortcutAccounts, undefined, 'unchanged shortcutAccounts should be omitted on delta');
+  assert.equal(f1.squadTraces, undefined, 'unchanged squadTraces should be omitted on delta');
+  assert.equal(f1.characters[0]._base, 1);
+  assert.equal(f1.characters[0].sessionMs, undefined);
+  assert.equal(f1.characters[0].ageMs, undefined);
+
+  // Explicit refresh must reset baseline (_rev: 1, _base: undefined) and re-include traces & shortcuts
+  const prevLen = frames.length;
+  ws.send('{"type":"refresh"}');
+  await waitUntil(() => frames.length > prevLen);
+  const fRef = frames[frames.length - 1];
+  assert.deepEqual(fRef.serverStats.shortcutAccounts, ['acctAlpha', 'acctBeta']);
+  assert.ok(Array.isArray(fRef.squadTraces) && fRef.squadTraces.length >= 1);
+  assert.equal(fRef.characters[0]._rev, 1);
+  assert.equal(fRef.characters[0]._base, undefined);
+});
+
+test('SSH tunnel uses Compression=no, IPQoS=lowdelay and alternates to fallbackHost on failed exits', async t => {
+  const { EventEmitter } = require('node:events');
+  const childProcess = require('node:child_process');
+  const spawned = [];
+  t.mock.method(childProcess, 'spawn', (cmd, args) => {
+    const proc = Object.assign(new EventEmitter(), {
+      pid: 9000 + spawned.length,
+      stderr: new EventEmitter(),
+      kill() { this.killed = true; queueMicrotask(() => this.emit('exit', null)); }
+    });
+    spawned.push({ cmd, args: [...args], proc });
+    return proc;
+  });
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edison-ssh-fb-'));
+  fs.writeFileSync(path.join(dir, 'chrome-shortcuts.json'), '{"accounts":[]}');
+  fs.writeFileSync(path.join(dir, 'remote-nodes.json'), JSON.stringify({
+    nodes: [{
+      id: 'gcp1', label: 'GCP雙路徑', localPort: 38991, token: 'tok', enabled: true,
+      ssh: { enabled: true, user: 'User', host: '34.87.84.39', fallbackHost: '100.106.241.29', remotePort: 38945 }
+    }]
+  }));
+  const inst = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => {
+    await new Promise(resolve => inst.shutdown(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await once(inst.server, 'listening');
+  await waitUntil(() => spawned.length >= 1);
+
+  // First SSH spawn: Compression=no, IPQoS=lowdelay, primary host
+  const first = spawned[0];
+  assert.equal(first.cmd, 'ssh');
+  assert.ok(first.args.includes('Compression=no'), 'SSH must disable zlib compression by default');
+  assert.ok(first.args.includes('IPQoS=lowdelay'), 'SSH must set IPQoS=lowdelay');
+  assert.equal(first.args.at(-1), 'User@34.87.84.39');
+
+  // Unhealthy exit must flip to fallbackHost on the next reconnect attempt
+  first.proc.emit('exit', 255);
+  await waitUntil(() => spawned.length >= 2, 5000);
+  const second = spawned[1];
+  assert.equal(second.args.at(-1), 'User@100.106.241.29', 'failed primary SSH exit must switch to fallbackHost');
+
+  const url = 'http://127.0.0.1:' + inst.server.address().port;
+  const snap = await (await fetch(url + '/api/monitor/snapshot', {
+    headers: { 'X-Edison-Token': inst.keys.token }
+  })).json();
+  const rn = (snap.serverStats?.remoteNodes || []).find(n => n.id === 'gcp1');
+  assert.equal(rn.usingFallbackHost, true);
+  assert.equal(rn.host, '100.106.241.29');
+});

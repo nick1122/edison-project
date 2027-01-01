@@ -6728,6 +6728,7 @@ function startServer(opts = {}) {
     return /ECONNRESET|EPIPE|ETIMEDOUT|UND_ERR_SOCKET|fetch failed|other side closed/i.test(msg);
   };
 
+  let bridgeCtrlSeq = 0;
   const forwardMonitorControlToNode = async (nodeState, reqBody, remoteTargets) => {
     // Earlier nodes ignore skipPk for this action. Freeze the known tab
     // selection here as well. New nodes still recheck PK at dispatch time.
@@ -6757,7 +6758,49 @@ function startServer(opts = {}) {
     }
     const token = nodeState.cfg.token || keys.token;
     const baseUrl = String(nodeState.cfg.url || ('http://127.0.0.1:' + nodeState.cfg.localPort)).replace(/\/+$/, '');
-    const payloadStr = JSON.stringify({ ...reqBody, targets: remoteTargets, _localOnly: true });
+    const ctrlObj = { ...reqBody, targets: remoteTargets, _localOnly: true };
+    const payloadStr = JSON.stringify(ctrlObj);
+    const applySkipped = (j) => {
+      if (skipped.length) {
+        j.totalMatched = (Number(j.totalMatched) || 0) + skipped.length;
+        j.skippedPkCount = (Number(j.skippedPkCount) || 0) + skipped.length;
+        j.skippedPk = [...(j.skippedPk || []), ...skipped];
+      }
+      return j;
+    };
+    // Zero-handshake WS fast-path: reuse the already-open TCP_NODELAY bridge WS when remote advertises wsControl
+    if (nodeState.wsControlCapable && nodeState.connected && nodeState.ws && nodeState.ws.readyState === 1 && Buffer.byteLength(payloadStr, 'utf8') <= 262144) {
+      const reqId = 'bctl_' + Date.now() + '_' + (++bridgeCtrlSeq);
+      const wsMsg = JSON.stringify({ type: 'control', reqId, ...ctrlObj });
+      let sentOverWs = false;
+      const wsPromise = new Promise((resolve) => {
+        const t0 = Date.now();
+        const timer = setTimeout(() => {
+          nodeState.pendingControlReqs?.delete(reqId);
+          resolve({ ok: false, error: 'REMOTE_RESULT_UNKNOWN' });
+        }, 6000);
+        if (typeof timer.unref === 'function') timer.unref();
+        nodeState.pendingControlReqs.set(reqId, { resolve, timer, t0 });
+        try {
+          nodeState.ws.send(wsMsg);
+          sentOverWs = true;
+        } catch (_) {
+          clearTimeout(timer);
+          nodeState.pendingControlReqs.delete(reqId);
+          resolve(null);
+        }
+      });
+      if (sentOverWs) {
+        const j = await wsPromise;
+        if (j && j.ok) {
+          nodeState.wsControlCount = (nodeState.wsControlCount || 0) + 1;
+          return applySkipped(j);
+        }
+        const errCode = (j && j.error) ? String(j.error) : 'REMOTE_RESULT_UNKNOWN';
+        if (errCode === 'REMOTE_RESULT_UNKNOWN') nodeState.lastError = ('控制轉發失敗: ' + errCode).slice(0, 140);
+        return { ok: false, error: errCode };
+      }
+    }
     // A delayed POST may already have run. Keep the entire RPC within one
     // budget, retrying only confirmed pre-connect failures.
     const deadline = Date.now() + 6000;
@@ -6783,12 +6826,7 @@ function startServer(opts = {}) {
           }
         }
         if (!resp.ok || !j?.ok) return { ok: false, error: j?.error || ('HTTP_' + resp.status) };
-        if (skipped.length) {
-          j.totalMatched = (Number(j.totalMatched) || 0) + skipped.length;
-          j.skippedPkCount = (Number(j.skippedPkCount) || 0) + skipped.length;
-          j.skippedPk = [...(j.skippedPk || []), ...skipped];
-        }
-        return j;
+        return applySkipped(j);
       } catch (err) {
         const notSent = controlConnectFailed(err);
         if (attempt < 2 && notSent && deadline - Date.now() > 500) {
@@ -9916,7 +9954,9 @@ function startServer(opts = {}) {
         remoteNodesSummary.push({
           id: ns.cfg.id,
           label: ns.cfg.label,
-          host: ns.activeHost || '',
+          host: ns.currentSshHost || ns.activeHost || '',
+          usingFallbackHost: !!ns.usingFallbackHost,
+          wsControlCapable: !!ns.wsControlCapable,
           publicIp: rNodeIp,
           connected: liveFresh,
           reconnecting,
@@ -10137,8 +10177,9 @@ function startServer(opts = {}) {
     if (bridgeMode) {
       const memB = process.memoryUsage();
       let bridgeChars = characters;
+      let nextSent = null;
       if (deltaMode) {
-        const nextSent = new Map();
+        nextSent = new Map();
         bridgeChars = characters.map(c => {
           const tid = String(c.tabId || '');
           const hv = tid ? monitorHeavyRevs.get(tid) : null;
@@ -10177,11 +10218,25 @@ function startServer(opts = {}) {
           if (omit & 2) delete slimC.nativeAuto;
           if (omit & 4) delete slimC.petState;
           if (omit & 8) delete slimC.autoLootItems;
+          if (clientState.compact) {
+            delete slimC.sessionMs;
+            if (!slimC.stale && Number(slimC.updatedAt) > 0) delete slimC.ageMs;
+          }
           return slimC;
         });
-        if (optsSnap) {
-          optsSnap.pendingCommit = { sentHeavy: nextSent, huntTpRev: needTeleports ? monitorHuntCatalogRev : clientState.huntTpRev };
-        }
+      }
+      const shortcutAccts = readLocalChromeShortcuts(now).map(x => String(x?.account || '').trim()).filter(Boolean);
+      const curShortcutSig = shortcutAccts.join(',');
+      const curTracesSig = mergedTraces.length + ':' + (mergedTraces[0]?.cmdId || '') + ':' + (mergedTraces[0]?.responses?.length || 0) + ':' + (mergedTraces[mergedTraces.length - 1]?.cmdId || '') + ':' + (mergedTraces[mergedTraces.length - 1]?.responses?.length || 0);
+      const includeShortcuts = !deltaMode || clientState.shortcutSig !== curShortcutSig;
+      const includeTraces = !deltaMode || clientState.tracesSig !== curTracesSig;
+      if (deltaMode && optsSnap) {
+        optsSnap.pendingCommit = {
+          sentHeavy: nextSent,
+          huntTpRev: needTeleports ? monitorHuntCatalogRev : clientState.huntTpRev,
+          tracesSig: curTracesSig,
+          shortcutSig: curShortcutSig
+        };
       } else if (optsSnap && clientState && needTeleports) {
         optsSnap.pendingCommit = { huntTpRev: monitorHuntCatalogRev };
       }
@@ -10190,6 +10245,7 @@ function startServer(opts = {}) {
         now,
         bootId: SERVER_BOOT_ID,
         bridge: true,
+        wsControl: 1,
         serverVersion: snap ? snap.version : 'unknown',
         serverStats: {
           wsSquadTotal,
@@ -10201,14 +10257,22 @@ function startServer(opts = {}) {
           pid: process.pid,
           rssMb: Math.round((memB.rss / 1048576) * 10) / 10,
           nodePublicIp: localNodeIpState.publicIp || (localNodeIpState.lanIp ? ('內網 ' + localNodeIpState.lanIp) : ''),
-          shortcutAccounts: readLocalChromeShortcuts(now).map(x => String(x?.account || '').trim()).filter(Boolean)
+          ...(includeShortcuts ? { shortcutAccounts: shortcutAccts } : {})
         },
         characters: bridgeChars,
-        squadTraces: mergedTraces
+        ...(includeTraces ? { squadTraces: mergedTraces } : {})
       };
       if (deltaMode && clientState.compact) {
         bridgeRes.compact = 1;
-        bridgeRes.characters = compactBridgeRows(bridgeChars, clientState.sentHeavy, optsSnap.pendingCommit.sentHeavy);
+        // Strip per-tick volatile sessionMs/ageMs from non-stale initial rows too so compact delta stays minimal
+        const compactIn = bridgeChars.map(c => {
+          if (!c || (!('sessionMs' in c) && (c.stale || !('ageMs' in c)))) return c;
+          const outC = { ...c };
+          delete outC.sessionMs;
+          if (!outC.stale && Number(outC.updatedAt) > 0) delete outC.ageMs;
+          return outC;
+        });
+        bridgeRes.characters = compactBridgeRows(compactIn, clientState.sentHeavy, optsSnap.pendingCommit.sentHeavy);
       }
       if (needTeleports && mergedTeleports.length) bridgeRes.huntTeleports = mergedTeleports;
       return bridgeRes;
@@ -11551,6 +11615,8 @@ function startServer(opts = {}) {
         if (pendingCommit.spotCfgRev !== undefined) mc.spotCfgRev = pendingCommit.spotCfgRev;
         if (pendingCommit.presetsSig !== undefined) mc.presetsSig = pendingCommit.presetsSig;
         if (pendingCommit.acctFltSig !== undefined) mc.acctFltSig = pendingCommit.acctFltSig;
+        if (pendingCommit.tracesSig !== undefined) mc.tracesSig = pendingCommit.tracesSig;
+        if (pendingCommit.shortcutSig !== undefined) mc.shortcutSig = pendingCommit.shortcutSig;
       }
       return true;
     }
@@ -15079,6 +15145,7 @@ function startServer(opts = {}) {
       publicIp: charIp,
       publicIpSource: c.publicIp ? (c.publicIpSource || 'remote-tab') : (fallbackNodeIp ? 'remote-node' : ''),
       squadRelayTransport: String(c.squadRelayTransport || 'ws'),
+      sessionMs: Number.isFinite(Number(c.sessionMs)) ? Number(c.sessionMs) : (Number(c.sessionStartedAt) > 0 ? Math.max(0, Date.now() - Number(c.sessionStartedAt)) : 0),
       remoteNodeId: ns.cfg.id,
       remoteNodeLabel: ns.cfg.label
     };
@@ -15179,6 +15246,11 @@ function startServer(opts = {}) {
     const ns = {
       cfg,
       activeHost: String(cfg.ssh?.host || '').trim(),
+      currentSshHost: String(cfg.ssh?.host || '').trim(),
+      usingFallbackHost: false,
+      wsControlCapable: false,
+      wsControlCount: 0,
+      pendingControlReqs: new Map(),
       connected: false,
       connectedSinceAt: 0,
       lastRxAt: 0, // last accepted snapshot, regardless of transport
@@ -15248,7 +15320,7 @@ function startServer(opts = {}) {
       const source = fromHttp ? 'http' : 'ws';
       if (newBoot && boot === ns.previousBootId) return false;
       // Allow remote NTP clock step-back recovery on live WS (>1s) or when a requested full refresh arrives.
-      const isFullRefreshReply = !fromHttp && ns.refreshPending && (!msg.compact || msg.characters.every(c => c && c._base === 1));
+      const isFullRefreshReply = !fromHttp && ns.refreshPending && (!msg.compact || msg.characters.every(c => c && c._rev === 1 && c._base === undefined));
       const clockSteppedBack = !fromHttp && stamp > 0 && ns.snapshotTime > 0 && (ns.snapshotTime - stamp) > 1000;
       if (!newBoot && !clockSteppedBack && !isFullRefreshReply && stamp && stamp < ns.snapshotTime && (boot || ns.snapshotSource !== source)) return false;
       // A delta without its matching tab/character baseline must not inherit
@@ -15314,8 +15386,14 @@ function startServer(opts = {}) {
         cancelFallback();
         if (ns.spotSyncDirty) reconcileRemoteSpotsIfDirty(ns);
       }
+      if (!fromHttp && msg.wsControl === 1) ns.wsControlCapable = true;
       ns.serverVersion = String(msg.serverVersion || ns.serverVersion || '');
-      if (msg.serverStats) ns.serverStats = msg.serverStats;
+      if (msg.serverStats) {
+        const prevShortcuts = ns.serverStats?.shortcutAccounts;
+        ns.serverStats = (!Array.isArray(msg.serverStats.shortcutAccounts) && Array.isArray(prevShortcuts))
+          ? { ...msg.serverStats, shortcutAccounts: prevShortcuts }
+          : msg.serverStats;
+      }
       const incoming = [];
       ns.compact = compact;
       for (const rawC of decoded) {
@@ -15525,32 +15603,39 @@ function startServer(opts = {}) {
       if (ns.sshTimer) { clearTimeout(ns.sshTimer); ns.sshTimer = null; }
       const spawnSshNow = (expectedGen) => {
         if (remoteBridgeStopped || expectedGen !== ns.generation) return;
-        const targetHost = String(ns.activeHost || cfg.ssh.host || '').trim();
+        const primaryHost = String(ns.activeHost || cfg.ssh.host || '').trim();
+        const fallbackHost = String(cfg.ssh.fallbackHost || '').trim();
+        const useFallback = !!(ns.usingFallbackHost && fallbackHost && fallbackHost !== primaryHost);
+        const targetHost = useFallback ? fallbackHost : primaryHost;
         if (!targetHost) return;
+        ns.currentSshHost = targetHost;
         if (ns.hasSshStartedOnce) ns.sshReconnects++;
         ns.hasSshStartedOnce = true;
         ns.sshReady = ns.sshHasSnapshot = false;
         ns.wsFailStreak = 0;
         const remotePort = Math.max(1024, Math.min(65535, Number(cfg.ssh.remotePort) || 38945));
+        const sshComp = cfg.ssh.compression === true ? 'yes' : 'no';
         const args = [
           '-N',
           '-L', '127.0.0.1:' + cfg.localPort + ':127.0.0.1:' + remotePort,
           '-o', 'BatchMode=yes',
-          '-o', 'ConnectTimeout=7',
+          '-o', 'ConnectTimeout=10',
           '-o', 'ConnectionAttempts=2',
           '-o', 'ControlMaster=no',
           '-o', 'ControlPath=none',
-          '-o', 'Compression=yes',
+          '-o', 'Compression=' + sshComp,
           '-o', 'TCPKeepAlive=yes',
-          '-o', 'IPQoS=throughput',
+          '-o', 'IPQoS=lowdelay',
           '-o', 'ServerAliveInterval=8',
           '-o', 'ServerAliveCountMax=3',
           '-o', 'ExitOnForwardFailure=yes',
           '-o', 'StrictHostKeyChecking=accept-new'
         ];
         if (cfg.ssh.keyPath) args.push('-i', String(cfg.ssh.keyPath));
-        if (cfg.ssh.port) args.push('-p', String(cfg.ssh.port));
-        args.push('--', String(cfg.ssh.user || 'User') + '@' + targetHost);
+        const sshPort = useFallback && cfg.ssh.fallbackPort ? cfg.ssh.fallbackPort : cfg.ssh.port;
+        if (sshPort) args.push('-p', String(sshPort));
+        const sshUser = useFallback && cfg.ssh.fallbackUser ? cfg.ssh.fallbackUser : (cfg.ssh.user || 'User');
+        args.push('--', String(sshUser) + '@' + targetHost);
         try {
           const proc = childProcess.spawn('ssh', args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
           ns.sshProc = proc;
@@ -15586,7 +15671,13 @@ function startServer(opts = {}) {
           if (cleanErr) ns.lastError = ('SSH 斷開: ' + cleanErr).slice(0, 140);
           else if (code && code !== 0) ns.lastError = 'SSH 通道異常結束 (code ' + code + ')';
           if (wasHealthy) ns.sshFailStreak = 0;
-          else ns.sshFailStreak = Math.min(6, ns.sshFailStreak + 1);
+          else {
+            ns.sshFailStreak = Math.min(6, ns.sshFailStreak + 1);
+            const fbHost = String(cfg.ssh?.fallbackHost || '').trim();
+            if (fbHost && fbHost !== String(ns.activeHost || cfg.ssh?.host || '').trim()) {
+              ns.usingFallbackHost = !ns.usingFallbackHost;
+            }
+          }
           const canAutoResolve = !!(cfg.ssh?.gcloudInstance && ns.sshFailStreak >= 1 && !ns.resolvingIp && (Date.now() - ns.lastIpResolveAt) >= 20000);
           if (canAutoResolve) {
             ns.resolvingIp = true;
@@ -15679,6 +15770,14 @@ function startServer(opts = {}) {
       const prev = ns.ws;
       ns.ws = null;
       ns.connected = false;
+      ns.wsControlCapable = false;
+      if (ns.pendingControlReqs && ns.pendingControlReqs.size > 0) {
+        for (const [rid, entry] of ns.pendingControlReqs) {
+          clearTimeout(entry.timer);
+          try { entry.resolve({ ok: false, error: 'REMOTE_RESULT_UNKNOWN' }); } catch (_) {}
+        }
+        ns.pendingControlReqs.clear();
+      }
       ns.connectedSinceAt = 0;
       ns.lastWsSnapAt = 0;
       ns.snapshotTime = 0;
@@ -15744,8 +15843,18 @@ function startServer(opts = {}) {
         if (!msg || typeof msg !== 'object') return;
         try {
           if (msg.type === 'pong') {
+            if (msg.wsControl === 1) ns.wsControlCapable = true;
             if (ns.lastPingSentAt > 0) recordRtt(tRx - ns.lastPingSentAt);
             ns.lastPingSentAt = 0;
+            return;
+          }
+          if (msg.type === 'control-result' && msg.reqId && ns.pendingControlReqs?.has(msg.reqId)) {
+            const entry = ns.pendingControlReqs.get(msg.reqId);
+            ns.pendingControlReqs.delete(msg.reqId);
+            clearTimeout(entry.timer);
+            if (entry.t0 > 0) recordRtt(tRx - entry.t0);
+            const { type: _t, reqId: _r, ...cleanRes } = msg;
+            try { entry.resolve(cleanRes); } catch (_) {}
             return;
           }
           if (msg.type === 'snapshot') {
@@ -15789,9 +15898,9 @@ function startServer(opts = {}) {
         probeLocalTcpPort(cfg.localPort, 500).then(async (portOpen) => {
           if (remoteBridgeStopped || generation !== ns.generation || owner !== ns.sshProc) return;
           let tunnelDead = !portOpen;
-          if (!tunnelDead && ns.wsFailStreak >= 3) {
+          if (!tunnelDead && ns.wsFailStreak >= 2) {
             try {
-              const pr = await ns.probeHealth(1500);
+              const pr = await ns.probeHealth(3000);
               if (!pr || !pr.ok) tunnelDead = true;
             } catch (_) { tunnelDead = true; }
           }
@@ -17868,7 +17977,7 @@ function startServer(opts = {}) {
     }
   };
 
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer({ noDelay: true, keepAlive: true, keepAliveInitialDelay: 15000 }, async (req, res) => {
     req.on('error', () => {});
     res.on('error', () => {});
     try {
@@ -23784,7 +23893,7 @@ function startServer(opts = {}) {
         const useExtDelta = !isBridge && (deltaParam === '2' || (useDelta && parsedUrl.searchParams.get('ext') === '1'));
         const isMasterToken = tokenEquals(tk, keys.token);
         const nowOpen = Date.now();
-        const mc = { socket, openedAt: nowOpen, lastSeenAt: nowOpen, lastSentAt: 0, lastSentMono: 0, isBridge, useDelta, useExtDelta, isMasterToken, bpSkips: 0, huntTpRev: -1, bagCatRev: -1, petCatRev: -1, locSig: '', spotCfgRev: -1, presetsSig: '', acctFltSig: '', sentHeavy: new Map() };
+        const mc = { socket, openedAt: nowOpen, lastSeenAt: nowOpen, lastSentAt: 0, lastSentMono: 0, isBridge, useDelta, useExtDelta, isMasterToken, bpSkips: 0, huntTpRev: -1, bagCatRev: -1, petCatRev: -1, locSig: '', spotCfgRev: -1, presetsSig: '', acctFltSig: '', tracesSig: '', shortcutSig: '', sentHeavy: new Map() };
         mc.compact = isBridge && useDelta && parsedUrl.searchParams.get('compact') === '1';
         monitorWsClients.add(mc);
         const initOpts = isBridge ? { localOnly: true, bridge: true, delta: useDelta, clientState: mc, pendingCommit: null } : null;
@@ -23804,6 +23913,8 @@ function startServer(opts = {}) {
             if (initCommit.spotCfgRev !== undefined) mc.spotCfgRev = initCommit.spotCfgRev;
             if (initCommit.presetsSig !== undefined) mc.presetsSig = initCommit.presetsSig;
             if (initCommit.acctFltSig !== undefined) mc.acctFltSig = initCommit.acctFltSig;
+            if (initCommit.tracesSig !== undefined) mc.tracesSig = initCommit.tracesSig;
+            if (initCommit.shortcutSig !== undefined) mc.shortcutSig = initCommit.shortcutSig;
           }
         }
         let mbuf = (head && head.length) ? Buffer.from(head) : Buffer.alloc(0);
@@ -23812,7 +23923,7 @@ function startServer(opts = {}) {
         const handleMonText = (text) => {
           try {
             const msg = JSON.parse(text);
-            if (msg?.type === 'ping') wsSendText(socket, { type: 'pong', ts: Date.now() });
+            if (msg?.type === 'ping') wsSendText(socket, { type: 'pong', ts: Date.now(), wsControl: 1 });
             else if (msg?.type === 'refresh') {
               mc.sentHeavy.clear();
               mc.huntTpRev = -1;
@@ -23822,6 +23933,8 @@ function startServer(opts = {}) {
               mc.spotCfgRev = -1;
               mc.presetsSig = '';
               mc.acctFltSig = '';
+              mc.tracesSig = '';
+              mc.shortcutSig = '';
               const nowR = Date.now();
               const rOpts = mc.isBridge ? { localOnly: true, bridge: true, delta: mc.useDelta, clientState: mc, pendingCommit: null } : null;
               const rawRSnap = buildMonitorSnapshot(nowR, rOpts);
@@ -23840,6 +23953,8 @@ function startServer(opts = {}) {
                   if (rCommit.spotCfgRev !== undefined) mc.spotCfgRev = rCommit.spotCfgRev;
                   if (rCommit.presetsSig !== undefined) mc.presetsSig = rCommit.presetsSig;
                   if (rCommit.acctFltSig !== undefined) mc.acctFltSig = rCommit.acctFltSig;
+                  if (rCommit.tracesSig !== undefined) mc.tracesSig = rCommit.tracesSig;
+                  if (rCommit.shortcutSig !== undefined) mc.shortcutSig = rCommit.shortcutSig;
                 }
               }
             }
@@ -23859,14 +23974,20 @@ function startServer(opts = {}) {
               scheduleMonitorBroadcast(true);
             }
             else if (msg?.type === 'control') {
+              const reqId = String(msg.reqId || '');
               if (msg?.action === 'ai-exec' && !mc.isMasterToken) {
-                wsSendText(socket, { type: 'control-result', reqId: String(msg.reqId || ''), ok: false, error: 'MASTER_TOKEN_REQUIRED' });
+                wsSendText(socket, { type: 'control-result', reqId, ok: false, error: 'MASTER_TOKEN_REQUIRED' });
                 return;
               }
-              Promise.resolve(dispatchMonitorControl(msg)).then(ctrlRes => {
-                wsSendText(socket, { type: 'control-result', reqId: String(msg.reqId || ''), ...(ctrlRes && typeof ctrlRes === 'object' ? ctrlRes : { ok: false }) });
+              if (msg?.action === 'native-auto-settings' && Array.isArray(msg?.payload?.sections) && msg.payload.sections.length === 0) {
+                wsSendText(socket, { type: 'control-result', reqId, ok: false, error: 'EMPTY_SECTIONS' });
+                return;
+              }
+              const { type: _t, reqId: _r, ...ctrlReq } = msg;
+              Promise.resolve(dispatchMonitorControl(ctrlReq)).then(ctrlRes => {
+                wsSendText(socket, { ...(ctrlRes && typeof ctrlRes === 'object' ? ctrlRes : { ok: false }), type: 'control-result', reqId });
               }).catch(err => {
-                wsSendText(socket, { type: 'control-result', reqId: String(msg.reqId || ''), ok: false, error: String(err?.message || err) });
+                wsSendText(socket, { type: 'control-result', reqId, ok: false, error: String(err?.message || err) });
               });
             }
           } catch (_) {}
@@ -23879,7 +24000,7 @@ function startServer(opts = {}) {
             let len = b1 & 0x7f, offset = 2;
             if (len === 126) { if (mbuf.length < 4) break; len = mbuf.readUInt16BE(2); offset = 4; }
             else if (len === 127) { if (mbuf.length < 10) break; len = mbuf.readUInt32BE(2) * 0x100000000 + mbuf.readUInt32BE(6); offset = 10; }
-            if (len > 65536) { try { socket.destroy(); } catch (_) {} return; }
+            if (len > 524288) { try { socket.destroy(); } catch (_) {} return; }
             const maskLen = masked ? 4 : 0, total = offset + maskLen + len;
             if (mbuf.length < total) break;
             let payload = mbuf.subarray(offset + maskLen, total);
@@ -23904,7 +24025,7 @@ function startServer(opts = {}) {
               }
             } else if (opcode === 0x0 && mFragChunks) {
               mFragBytes += payload.length;
-              if (mFragBytes > 131072 || mFragChunks.length >= 64) { mFragChunks = null; mFragBytes = 0; try { socket.destroy(); } catch (_) {} return; }
+              if (mFragBytes > 524288 || mFragChunks.length >= 64) { mFragChunks = null; mFragBytes = 0; try { socket.destroy(); } catch (_) {} return; }
               mFragChunks.push(payload);
               if (fin) {
                 const joined = Buffer.concat(mFragChunks).toString('utf8');
@@ -23917,7 +24038,7 @@ function startServer(opts = {}) {
         };
         const dropMon = () => { clearSnapshotWait(mc); monitorWsClients.delete(mc); };
         socket.on('data', (chunk) => {
-          if (mbuf.length + chunk.length > 131072) { try { socket.destroy(); } catch (_) {} return; }
+          if (mbuf.length + chunk.length > 655360) { try { socket.destroy(); } catch (_) {} return; }
           mbuf = mbuf.length ? Buffer.concat([mbuf, chunk]) : chunk;
           procMon();
         });

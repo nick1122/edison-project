@@ -7,7 +7,7 @@ use IO::Socket::INET;
 use IO::Poll qw(POLLIN POLLOUT POLLHUP POLLERR);
 use IPC::Open2;
 use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
-use Socket qw(IPPROTO_TCP TCP_NODELAY);
+use Socket qw(IPPROTO_TCP TCP_NODELAY SOL_SOCKET SO_KEEPALIVE);
 use Errno qw(EAGAIN EWOULDBLOCK EINTR);
 use POSIX qw(:sys_wait_h);
 
@@ -260,6 +260,7 @@ while (1) {
                     binmode($client);
                     set_nonblock($client);
                     eval { setsockopt($client, IPPROTO_TCP, TCP_NODELAY, 1); };
+                    eval { setsockopt($client, SOL_SOCKET, SO_KEEPALIVE, 1); };
                     my $id = $next_id++;
                     $next_id = 1 if $next_id > 0x7fffffff;
                     my $add_r = $clients_reading ? 1 : 0;
