@@ -868,8 +868,16 @@ public partial class MainWindow
             midDp.Children.Add(v1);
             sp.Children.Add(midDp);
 
-            sp.Children.Add(new ProgressBar { Minimum = 0, Maximum = 100, Value = bar1Pct, Height = 3.5, Background = Fmt.BrushOf("#171E2C"), BorderThickness = new Thickness(0), Foreground = Fmt.BrushOf(bar1Hex), Margin = new Thickness(0, 0, 0, 2) });
-            sp.Children.Add(new ProgressBar { Minimum = 0, Maximum = 100, Value = bar2Pct, Height = 3, Background = Fmt.BrushOf("#171E2C"), BorderThickness = new Thickness(0), Foreground = Fmt.BrushOf(bar2Hex) });
+            static Border MakeMiniBar(double pct, double height, string fillHex, Thickness margin)
+            {
+                var fillW = Math.Round(102.0 * Math.Clamp(pct, 0, 100) / 100.0);
+                var track = new Border { Width = 102, Height = height, Background = Fmt.BrushOf("#171E2C"), CornerRadius = new CornerRadius(1.5), Margin = margin, HorizontalAlignment = HorizontalAlignment.Left };
+                if (fillW > 0)
+                    track.Child = new Border { Width = fillW, Height = height, Background = Fmt.BrushOf(fillHex), CornerRadius = new CornerRadius(1.5), HorizontalAlignment = HorizontalAlignment.Left };
+                return track;
+            }
+            sp.Children.Add(MakeMiniBar(bar1Pct, 3.5, bar1Hex, new Thickness(0, 0, 0, 2)));
+            sp.Children.Add(MakeMiniBar(bar2Pct, 3.0, bar2Hex, new Thickness(0)));
 
             tile.Child = sp;
             var captured = c;

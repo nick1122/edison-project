@@ -995,6 +995,7 @@ public sealed class SpotPlanScheduleItem
 
 public sealed class MonitorCharSpotsState
 {
+    [JsonPropertyName("_spotsOmitted")] public bool SpotsOmitted { get; set; }
     [JsonPropertyName("config")] public CharSpotConfig? Config { get; set; }
     [JsonPropertyName("summary")] public CharSpotSummary? Summary { get; set; }
     [JsonPropertyName("spotStats")] public List<CharSpotStatItem>? SpotStats { get; set; }
@@ -2504,42 +2505,44 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         Raw = t;
         var csKey = t.CharSpot;
         var mtTick = t.ManualTakeover ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() : 0L;
+        var staleSec = t.Stale ? (long)Math.Round(t.AgeMs / 1000.0) : 0L;
         var renderSig = string.Concat(
             t.Server, "|", t.CharName, "|", t.RemoteNodeId, "|", t.RemoteNodeLabel, "|", t.Ver, "|", latestServerVer, "|",
-            t.Online ? "1" : "0", t.Stale ? "1" : "0", t.Reconnecting ? "1" : "0", t.InWorld ? "1" : "0", t.Dead ? "1" : "0",
-            t.PkEnabled ? "1" : "0", t.GameAutoOn ? "1" : "0", t.EdisonAutoOn ? "1" : "0", t.ManualTakeover ? "1" : "0", "|", mtTick, "|",
+            t.Online ? "1" : "0", t.Stale ? "1" : "0", t.Reconnecting ? "1" : "0", t.InWorld ? "1" : "0", t.Dead ? "1" : "0", t.IsEffectivelyDead ? "1" : "0",
+            t.PkEnabled ? "1" : "0", t.GameAutoOn ? "1" : "0", t.EdisonAutoOn ? "1" : "0", t.ManualTakeover ? "1" : "0", "|", mtTick, "|", staleSec, "|",
             t.Hp, "/", t.MaxHp, "/", t.HpPct, "|", t.Mp, "/", t.MaxMp, "/", t.MpPct, "|",
             t.MapId, ":", t.MapName, ":", t.X, ",", t.Y, ":", t.ZoneKind, "|",
-            t.WeightPct, ":", t.WeightWarn, ":", t.BagPct, ":", t.Ac, ":", t.Mr, "|",
+            t.WeightPct, ":", t.WeightWarn, ":", t.BagPct, ":", t.Ac, ":", t.Mr, ":", t.Lawful, ":", t.NearbyPc, ":", t.Debuffs?.Count ?? 0, "|",
             t.ExpPct, ":", t.Exp10m, ":", t.ExpPerHour, "|",
             t.Gold, ":", t.Gold10m, ":", t.GoldNet10m, ":", t.GoldPerHour, ":", t.GoldNetPerHour, ":", t.GoldNetSession, ":", t.GoldLootSession, ":", t.GoldSinceAuto, "|",
-            t.AutoLootCount, ":", t.Kills10m, ":", t.DeathsSession, ":", t.Level, ":", t.ClassName, "|",
-            t.StateSummary, "|", t.AutoMessage, "|", t.AutoHuntMode, "|", t.ManualTakeoverReason, "|",
+            t.AutoLootCount, ":", t.Kills10m, ":", t.KillsSession, ":", t.DeathsSession, ":", t.Level, ":", t.ClassName, "|",
+            t.StateSummary, "|", t.AutoMessage, "|", t.AutoHuntMode, "|", t.ManualTakeoverReason, "|", t.PkTargetName, "|", t.PkReason, "|", t.PolyName, "|", t.ProfileName, "|",
             t.SquadRole, ":", t.SquadActive ? "1" : "0", ":", t.SquadChannel, ":", t.SquadCmdLagMs, ":", t.SquadBlocker, ":", t.SquadStatus, ":", t.SquadFollowAllActive ? "1" : "0", ":", t.SquadFollowAllPhase, ":", t.SquadPendingState, ":", t.SquadHumanProfile, ":", t.HumanBreaking ? "1" : "0", ":", t.HumanBreaks, "|",
             t.InParty ? "1" : "0", ":", t.PartyCount, ":", t.PartyIsLeader ? "1" : "0", ":", t.PartyRecruitOpen ? "1" : "0", ":", t.AutoPartyStage, "|",
-            t.DevSpec, ":", t.DevDupCount, ":", t.PublicIp, ":", t.IpDupCount, "|",
+            t.DevSpec, ":", t.DevDupCount, ":", t.PublicIp, ":", t.IpDupCount, ":", t.DevMode, ":", t.PrivacyShieldOn, ":", t.DeepHardened ? "1" : "0", ":", t.NeedsReloadForNewIdentity ? "1" : "0", ":", t.BeaconBlockedCount, "|",
             t.PathHuntStage, ":", t.GroupHuntStage, ":", t.GroupHuntOutcome, ":", t.GroupHuntCmdId, ":", t.GroupHuntStatus, ":", t.GroupHuntReason, "|",
             t.FollowCharStage, ":", t.TripStage, ":", t.DeathReturnStage, ":", t.AiExecStage, ":", t.HitReturnStage, ":", t.SustainedStage, "|",
-            t.HotUpdateCap ? "1" : "0", ":", t.HotUpdateCount, ":", t.ControlCapable ? "1" : "0", ":", t.BasicOnly ? "1" : "0", ":", t.UpdatedAt / 1000, "|",
+            t.HotUpdateCap ? "1" : "0", ":", t.HotUpdateCount, ":", t.ControlCapable ? "1" : "0", ":", t.BasicOnly ? "1" : "0", "|",
             csKey == null ? "" : $"{csKey.Assigned}:{csKey.Enabled}:{csKey.Stage}:{csKey.StageLabel}:{csKey.ActiveSlot}:{csKey.SpotLabel}:{csKey.SpotName}:{csKey.AutoMode}:{csKey.ReturnCount}:{csKey.MaxReturns}:{csKey.Dist}:{csKey.DriftRadius}:{csKey.BackupEnabled}:{csKey.ProgressText}:{csKey.LastDriftReason}:{csKey.Note}:{csKey.RoutePolicy}");
         if (renderSig == _lastRenderSig) return;
         _lastRenderSig = renderSig;
 
         var slowSig = string.Concat(
             t.Server, "|", t.CharName, "|", t.RemoteNodeId, "|", t.RemoteNodeLabel, "|", t.Ver, "|", latestServerVer, "|",
-            t.Online ? "1" : "0", t.Stale ? "1" : "0", t.Reconnecting ? "1" : "0", t.InWorld ? "1" : "0", t.Dead ? "1" : "0",
+            t.Online ? "1" : "0", t.Stale ? "1" : "0", t.Reconnecting ? "1" : "0", t.InWorld ? "1" : "0", t.Dead ? "1" : "0", t.IsEffectivelyDead ? "1" : "0",
             t.PkEnabled ? "1" : "0", t.GameAutoOn ? "1" : "0", t.EdisonAutoOn ? "1" : "0", t.ManualTakeover ? "1" : "0",
-            t.HasRosterAlert ? "1" : "0", IsCharLowGold(t) ? "1" : "0", "|", mtTick, "|",
+            t.HasRosterAlert ? "1" : "0", IsCharLowGold(t) ? "1" : "0", "|", staleSec, "|",
             t.ZoneKind, "|", t.WeightWarn, "|", t.Level, ":", t.ClassName, "|",
-            t.StateSummary, "|", t.AutoMessage, "|", t.AutoHuntMode, "|", t.ManualTakeoverReason, "|",
-            t.SquadRole, ":", t.SquadActive ? "1" : "0", ":", t.SquadChannel, ":", t.SquadBlocker, ":", t.SquadStatus, ":", t.SquadFollowAllActive ? "1" : "0", ":", t.SquadFollowAllPhase, ":", t.SquadPendingState, ":", t.SquadRelayTransport, ":", t.SquadHumanProfile, ":", t.HumanBreaking ? "1" : "0", ":", t.HumanBreaks, "|",
+            t.StateSummary, "|", t.AutoMessage, "|", t.AutoHuntMode, "|", t.ManualTakeoverReason, "|", t.PkTargetName, "|", t.PkReason, "|", t.AutoStopReason, "|",
+            t.SquadRole, ":", t.SquadActive ? "1" : "0", ":", t.SquadChannel, ":", t.SquadBlocker, ":", t.SquadStatus, ":", t.SquadFollowAllActive ? "1" : "0", ":", t.SquadFollowAllPhase, ":", t.SquadPendingState, ":", t.SquadRelayTransport, ":", t.SquadRelayConnected ? "1" : "0", ":", t.SquadSupportOnly ? "1" : "0", ":", t.SquadFollowMode, ":", t.SquadHumanProfile, ":", t.HumanBreaking ? "1" : "0", ":", t.HumanBreaks, "|",
             t.InParty ? "1" : "0", ":", t.PartyCount, ":", t.PartyIsLeader ? "1" : "0", ":", t.PartyRecruitOpen ? "1" : "0", ":", t.AutoPartyStage, "|",
-            t.DevSpec, ":", t.DevDupCount, ":", t.PublicIp, ":", t.IpDupCount, "|",
-            t.PathHuntStage, ":", t.GroupHuntStage, ":", t.GroupHuntOutcome, ":", t.GroupHuntCmdId, ":", t.GroupHuntStatus, ":", t.GroupHuntReason, "|",
-            t.FollowCharStage, ":", t.TripStage, ":", t.DeathReturnStage, ":", t.AiExecStage, ":", t.HitReturnStage, ":", t.SustainedStage, "|",
+            t.DevSpec, ":", t.DevFp, ":", t.DevDupCount, ":", t.PublicIp, ":", t.IpDupCount, ":", t.PublicIpSource, ":", t.DevMode, ":", t.PrivacyShieldOn, ":", t.DeepHardened ? "1" : "0", ":", t.NeedsReloadForNewIdentity ? "1" : "0", ":", t.BeaconBlockedCount, "|",
+            t.PathHuntStage, ":", t.GroupHuntStage, ":", t.GroupHuntOutcome, ":", t.GroupHuntCmdId, ":", t.GroupHuntStatus, ":", t.GroupHuntReason, ":", t.GroupHuntTarget, "|",
+            t.FollowCharStage, ":", t.FollowCharTarget, ":", t.GroupFindStage, ":", t.GroupFindTarget, ":", t.TripStage, ":", t.DeathReturnStage, ":", t.AiExecStage, ":", t.AiExecStatus, ":", t.AiExecStepIdx, ":", t.HitReturnStage, ":", t.HitReturnCount, ":", t.SustainedStage, ":", t.SustainedReturnCount, "|",
             t.HotUpdateCap ? "1" : "0", ":", t.HotUpdateCount, ":", t.ControlCapable ? "1" : "0", ":", t.BasicOnly ? "1" : "0", ":", t.BrowserId, "|",
             csKey == null ? "" : $"{csKey.Assigned}:{csKey.Enabled}:{csKey.Stage}:{csKey.StageLabel}:{csKey.ActiveSlot}:{csKey.SpotLabel}:{csKey.SpotName}:{csKey.AutoMode}:{csKey.ReturnCount}:{csKey.MaxReturns}:{csKey.Dist}:{csKey.DriftRadius}:{csKey.BackupEnabled}:{csKey.ProgressText}:{csKey.LastDriftReason}:{csKey.Note}:{csKey.RoutePolicy}");
         var fastOnlyDiff = slowSig == _lastSlowSig && _lastSlowSig.Length > 0;
+        var prevStateBadge = StateBadge;
         var prevLoc = LocationText;
         var prevHpT = HpText; var prevHpS = HpShortText; var prevHpP = HpPct; var prevHpB = HpBrush;
         var prevMpT = MpText; var prevMpS = MpShortText; var prevMpP = MpPct;
@@ -2553,6 +2556,147 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         var prevSqDet = SquadDetailText; var prevSqTr = SquadTransportText;
         var prevD1 = DetailLine1; var prevD2 = DetailLine2; var prevD3 = DetailLine3;
 
+        var live = t.HasLiveState;
+        var fresh = t.Online && !t.Stale && !t.Reconnecting;
+        var badWt = t.WeightWarn == "over" || t.WeightWarn == "no-attack";
+
+        // Fast-changing fields: always updated (location, HP/MP/vitals, exp, gold, loot, K/D, manual-takeover clock)
+        var mapStr = !string.IsNullOrWhiteSpace(t.MapName) ? t.MapName : (t.MapId.HasValue ? $"地圖 {t.MapId}" : "未在地圖");
+        var xyStr = (t.X.HasValue && t.Y.HasValue) ? $" ({t.X},{t.Y})" : "";
+        LocationText = mapStr + xyStr;
+
+        static string FormatVital(int? current, int? maximum, int? pct) =>
+            current >= 0 && maximum > 0 && pct.HasValue ? $"{current}/{maximum} ({pct}%)" : pct.HasValue ? $"{pct}%" : "—";
+        int? hp = t.EffectiveHpPct, mp = t.EffectiveMpPct;
+        HpPct = hp ?? 0;
+        HpShortText = FormatVital(t.Hp, t.MaxHp, hp);
+        HpText = "HP " + HpShortText;
+        HpBrush = hp == null || !fresh ? CMuted : HpPct < 35 ? CRed : (HpPct < 65 ? COrange : CGreen);
+
+        MpPct = mp ?? 0;
+        MpShortText = FormatVital(t.Mp, t.MaxMp, mp);
+        MpText = "MP " + MpShortText;
+
+        var extras = new List<string>(3);
+        if (t.WeightPct.HasValue) extras.Add($"重 {t.WeightPct.Value:0}%");
+        if (t.Debuffs != null && t.Debuffs.Count > 0) extras.Add(string.Join("/", t.Debuffs));
+        if (t.NearbyPc > 0) extras.Add($"附近人 {t.NearbyPc}");
+        VitalsExtra = string.Join(" · ", extras);
+        VitalsExtraBrush = (badWt || (t.Debuffs?.Count ?? 0) > 0) ? COrange : CMuted;
+
+        ExpPctVal = t.ExpPct ?? 0;
+        ExpPctText = t.ExpPct.HasValue ? $"{t.ExpPct.Value:0.00}%" : (t.BasicOnly ? "需升級" : "—");
+        Exp10mText = t.Exp10m > 0 ? $"10分 +{Fmt.Compact(t.Exp10m)}" : "10分 +0";
+        Exp10mShort = t.Exp10m > 0 ? $"+{Fmt.Compact(t.Exp10m)}" : "+0";
+        ExpRateText = t.ExpPerHour > 0 ? $"{Fmt.Compact(t.ExpPerHour)}/時 · {t.Kills10m}殺" : (t.KillsSession > 0 ? $"本場 {t.KillsSession}殺" : "");
+        var expFootParts = new List<string>(3);
+        if (t.ExpPerHour > 0) expFootParts.Add($"{Fmt.Compact(t.ExpPerHour)}/時");
+        if (t.Kills10m > 0) expFootParts.Add($"{t.Kills10m}殺");
+        else if (t.KillsSession > 0) expFootParts.Add($"場{t.KillsSession}殺");
+        if (t.AutoLootCount > 0) expFootParts.Add($"📦{t.AutoLootCount}");
+        ExpFooterLine = expFootParts.Count > 0 ? string.Join(" · ", expFootParts) : "—";
+
+        IsLowGold = IsCharLowGold(t);
+        GoldExactText = t.Gold.HasValue ? Fmt.Exact(t.Gold.Value) : "—";
+        GoldShortText = t.Gold.HasValue ? Fmt.Compact(t.Gold.Value) : (t.BasicOnly ? "需7.0.165" : "");
+        GoldHoldLine = IsLowGold
+            ? $"⚠ 持 {Fmt.Exact(t.Gold!.Value)}"
+            : (t.Gold.HasValue ? $"持 {Fmt.Compact(t.Gold.Value)}" : "持 —");
+        GoldHoldBrush = IsLowGold ? CRed : Fmt.BrushOf("#B4C6DF");
+        if (t.GoldSinceAuto.HasValue)
+        {
+            var dg = t.GoldSinceAuto.Value;
+            GoldSinceAutoText = $"AUTO {(dg >= 0 ? "+" : "")}{Fmt.Compact(dg)}";
+            GoldSinceAutoBrush = dg < 0 ? CRed : (dg > 0 ? CGreen : CMuted);
+        }
+        else
+        {
+            GoldSinceAutoText = "";
+            GoldSinceAutoBrush = CMuted;
+        }
+
+        Gold10mText = $"+{t.Gold10m:N0}";
+        Gold10mBrush = t.Gold10m > 0 ? CGold : CMuted;
+        GoldPerHourText = t.GoldPerHour > 0 ? $"預估 {Fmt.Compact(t.GoldPerHour)}/時" : "預估 0/時";
+        var net10 = t.GoldNet10m;
+        var netHr = t.EffectiveGoldNetPerHour;
+        GoldNet10mText = Fmt.Exact(net10, signed: true);
+        GoldNet10mBrush = net10 > 0 ? CGreen : (net10 < 0 ? CRed : CMuted);
+        GoldNetPerHourText = $"預估 {Fmt.Compact(netHr, signed: true)}/時";
+        GoldNetPerHourBrush = netHr > 0 ? Fmt.BrushOf("#6EE7B7") : (netHr < 0 ? Fmt.BrushOf("#FDA4AF") : CMuted);
+        GoldNetInlineLine = $"盈虧 {Fmt.Compact(net10, signed: true)} · {Fmt.Compact(netHr, signed: true)}/時";
+        GoldDetailTooltip =
+            (IsLowGold ? $"⚠ 金幣過低警告：目前僅剩 {GoldExactText} 金幣（低於 {LowGoldWarnThreshold:N0}）\n" : "") +
+            $"持有金幣：{GoldExactText}\n" +
+            $"10分鐘打幣獲取：+{t.Gold10m:N0}（預估 {Fmt.Compact(t.GoldPerHour)}/時）\n" +
+            $"10分鐘金幣盈虧：{Fmt.Exact(net10, signed: true)}（預估 {Fmt.Compact(netHr, signed: true)}/時）\n" +
+            $"本場淨盈虧：{Fmt.Exact(t.GoldNetSession, signed: true)}";
+        GoldSessionText = $"+{t.GoldLootSession:N0}";
+        AutoLootText = t.AutoLootCount > 0 ? $"📦 {t.AutoLootCount:N0}件" : "—";
+        KillsDeathsText = $"{t.Kills10m} / {t.DeathsSession}";
+
+        var autoGoldSeg = string.IsNullOrEmpty(GoldSinceAutoText) ? "" : $" · {GoldSinceAutoText}";
+        var autoLootSeg = t.AutoLootCount > 0 ? $" · 📦本次物品 {t.AutoLootCount:N0}件" : "";
+        DetailLine2 = $"能力：AC {(t.Ac?.ToString() ?? "—")} / MR {(t.Mr?.ToString() ?? "—")} / 正義 {(t.Lawful?.ToString() ?? "—")} · 負重 {(t.WeightPct.HasValue ? t.WeightPct.Value.ToString("0.0") + "%" : "—")} / 背包 {(t.BagPct.HasValue ? t.BagPct + "%" : "—")} · 角色檔：{(string.IsNullOrEmpty(t.ProfileName) ? "—" : t.ProfileName)} · 變身：{(string.IsNullOrEmpty(t.PolyName) ? "—" : t.PolyName)} · 本場打幣 +{t.GoldLootSession:N0}{autoGoldSeg}{autoLootSeg}";
+
+        if (fastOnlyDiff)
+        {
+            if (live && t.SquadRole != "off")
+            {
+                var modeStr = t.SquadFollowAllActive ? $"跟隨({t.SquadFollowAllPhase})" : (t.SquadActive ? (t.SquadSupportOnly ? "純補守護" : "執勤聯防") : "未執勤");
+                var relayStr = (t.SquadRelayTransport ?? "").StartsWith("ws", StringComparison.OrdinalIgnoreCase)
+                    ? (t.SquadCmdLagMs >= 0 ? $"⚡WS {t.SquadCmdLagMs}ms" : "⚡WS")
+                    : (t.SquadRelayConnected ? "🌐HTTP" : "單瀏覽器");
+                SquadDetailText = $"{modeStr} · {relayStr}";
+                SquadTransportText = $"{relayStr} · {BrowserGroupShort}";
+            }
+            if (!t.Reconnecting && !t.Stale && t.Online && t.InWorld && !t.IsEffectivelyDead && t.ManualTakeover)
+            {
+                var mtDur = Fmt.ElapsedSinceMs(t.ManualTakeoverAt);
+                var mtTail = string.IsNullOrWhiteSpace(t.ManualTakeoverReason) ? "" : $"·{t.ManualTakeoverReason}";
+                StateBadge = string.IsNullOrEmpty(mtDur) ? $"🖐 手動接管{mtTail}" : $"🖐 接管 {mtDur}{mtTail}";
+            }
+            if (StateBadge != prevStateBadge) OnPropertyChanged(nameof(StateBadge));
+            if (LocationText != prevLoc) OnPropertyChanged(nameof(LocationText));
+            if (HpText != prevHpT) OnPropertyChanged(nameof(HpText));
+            if (HpShortText != prevHpS) OnPropertyChanged(nameof(HpShortText));
+            if (Math.Abs(HpPct - prevHpP) > 0.0001) OnPropertyChanged(nameof(HpPct));
+            if (!ReferenceEquals(HpBrush, prevHpB)) OnPropertyChanged(nameof(HpBrush));
+            if (MpText != prevMpT) OnPropertyChanged(nameof(MpText));
+            if (MpShortText != prevMpS) OnPropertyChanged(nameof(MpShortText));
+            if (Math.Abs(MpPct - prevMpP) > 0.0001) OnPropertyChanged(nameof(MpPct));
+            if (VitalsExtra != prevVit) OnPropertyChanged(nameof(VitalsExtra));
+            if (!ReferenceEquals(VitalsExtraBrush, prevVitB)) OnPropertyChanged(nameof(VitalsExtraBrush));
+            if (ExpPctText != prevExpP) OnPropertyChanged(nameof(ExpPctText));
+            if (Math.Abs(ExpPctVal - prevExpV) > 0.0001) OnPropertyChanged(nameof(ExpPctVal));
+            if (Exp10mText != prevExp10) OnPropertyChanged(nameof(Exp10mText));
+            if (Exp10mShort != prevExp10S) OnPropertyChanged(nameof(Exp10mShort));
+            if (ExpRateText != prevExpR) OnPropertyChanged(nameof(ExpRateText));
+            if (ExpFooterLine != prevExpF) OnPropertyChanged(nameof(ExpFooterLine));
+            if (GoldExactText != prevGoldEx) OnPropertyChanged(nameof(GoldExactText));
+            if (GoldShortText != prevGoldSh) OnPropertyChanged(nameof(GoldShortText));
+            if (GoldHoldLine != prevGoldHl) OnPropertyChanged(nameof(GoldHoldLine));
+            if (GoldSinceAutoText != prevGoldSa) OnPropertyChanged(nameof(GoldSinceAutoText));
+            if (!ReferenceEquals(GoldSinceAutoBrush, prevGoldSaB)) OnPropertyChanged(nameof(GoldSinceAutoBrush));
+            if (Gold10mText != prevGold10) OnPropertyChanged(nameof(Gold10mText));
+            if (!ReferenceEquals(Gold10mBrush, prevGold10B)) OnPropertyChanged(nameof(Gold10mBrush));
+            if (GoldPerHourText != prevGoldHr) OnPropertyChanged(nameof(GoldPerHourText));
+            if (GoldNet10mText != prevNet10) OnPropertyChanged(nameof(GoldNet10mText));
+            if (!ReferenceEquals(GoldNet10mBrush, prevNet10B)) OnPropertyChanged(nameof(GoldNet10mBrush));
+            if (GoldNetPerHourText != prevNetHr) OnPropertyChanged(nameof(GoldNetPerHourText));
+            if (!ReferenceEquals(GoldNetPerHourBrush, prevNetHrB)) OnPropertyChanged(nameof(GoldNetPerHourBrush));
+            if (GoldNetInlineLine != prevNetIn) OnPropertyChanged(nameof(GoldNetInlineLine));
+            if (GoldDetailTooltip != prevGoldTip) OnPropertyChanged(nameof(GoldDetailTooltip));
+            if (GoldSessionText != prevGoldSes) OnPropertyChanged(nameof(GoldSessionText));
+            if (AutoLootText != prevLoot) OnPropertyChanged(nameof(AutoLootText));
+            if (KillsDeathsText != prevKd) OnPropertyChanged(nameof(KillsDeathsText));
+            if (SquadDetailText != prevSqDet) OnPropertyChanged(nameof(SquadDetailText));
+            if (SquadTransportText != prevSqTr) OnPropertyChanged(nameof(SquadTransportText));
+            if (DetailLine2 != prevD2) OnPropertyChanged(nameof(DetailLine2));
+            return;
+        }
+
+        // Slow fields: only recomputed when status/badges/host/spot/squad/privacy/version change
         var srv = string.IsNullOrWhiteSpace(t.Server) ? "S2" : t.Server.ToUpperInvariant();
         ServerBadge = srv;
         ServerBrush = srv == "S3" ? CPurple : CCyan;
@@ -2587,12 +2731,10 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             HostBg = Fmt.BrushOf("#152A45"); HostBorder = Fmt.BrushOf("#3B82F6"); HostFg = Fmt.BrushOf("#93C5FD");
         }
 
-        var live = t.HasLiveState;
         IsPathHuntActive = live && !string.IsNullOrWhiteSpace(t.PathHuntStage) && t.PathHuntStage != "idle";
         VerShort = Fmt.ShortVer(t.Ver);
         var srvVerClean = (latestServerVer ?? "").Trim();
         var versionOrder = Fmt.CompareScriptVersion(t.Ver, srvVerClean);
-        var fresh = t.Online && !t.Stale && !t.Reconnecting;
         IsOutdatedVer = fresh && versionOrder < 0;
         BrowserGroupShort = "瀏覽器 #" + Fmt.ShortBrowserId(t.BrowserId);
         var canHotUpdate = t.ControlCapable && t.HotUpdateCap;
@@ -2611,19 +2753,14 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         var lvPart = t.Level > 0 ? $"Lv.{t.Level}" : (t.BasicOnly ? "待升級" : "Lv.?");
         ClassLevelText = clsPart + lvPart;
 
-        var mapStr = !string.IsNullOrWhiteSpace(t.MapName) ? t.MapName : (t.MapId.HasValue ? $"地圖 {t.MapId}" : "未在地圖");
-        var xyStr = (t.X.HasValue && t.Y.HasValue) ? $" ({t.X},{t.Y})" : "";
-        LocationText = mapStr + xyStr;
         ZoneTag = t.ZoneKind switch { "safe" => "安全區", "combat" => "戰鬥區", _ => "" };
 
         IsPkActive = live && t.PkEnabled;
         IsAutoActive = live && (t.EdisonAutoOn || t.GameAutoOn);
-        var badWt = t.WeightWarn == "over" || t.WeightWarn == "no-attack";
         var isExposed = string.Equals(t.DevMode, "real", StringComparison.OrdinalIgnoreCase) || t.PrivacyShieldOn == false;
         var devWarn = t.DevDupWarn || t.DevDupCount > 3 || isExposed;
         var ipWarn = t.IpDupWarn || t.IpDupCount > 3;
         IsDupWarn = devWarn || ipWarn;
-        IsLowGold = IsCharLowGold(t);
         IsAlert = t.HasRosterAlert;
 
         var rawSpec = (t.DevSpec ?? "").Trim();
@@ -2732,75 +2869,6 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             RowBackground = IsAlert ? BgAlert : BgNormal;
         }
         else { StateBadge = !string.IsNullOrWhiteSpace(t.StateSummary) ? t.StateSummary : "🛡 待命中"; StateBrush = CMuted; RowBackground = IsAlert ? BgAlert : BgNormal; }
-
-        static string FormatVital(int? current, int? maximum, int? pct) =>
-            current >= 0 && maximum > 0 && pct.HasValue ? $"{current}/{maximum} ({pct}%)" : pct.HasValue ? $"{pct}%" : "—";
-        int? hp = t.EffectiveHpPct, mp = t.EffectiveMpPct;
-        HpPct = hp ?? 0;
-        HpShortText = FormatVital(t.Hp, t.MaxHp, hp);
-        HpText = "HP " + HpShortText;
-        HpBrush = hp == null || !fresh ? CMuted : HpPct < 35 ? CRed : (HpPct < 65 ? COrange : CGreen);
-
-        MpPct = mp ?? 0;
-        MpShortText = FormatVital(t.Mp, t.MaxMp, mp);
-        MpText = "MP " + MpShortText;
-
-        var extras = new List<string>();
-        if (t.WeightPct.HasValue) extras.Add($"重 {t.WeightPct.Value:0}%");
-        if (t.Debuffs != null && t.Debuffs.Count > 0) extras.Add(string.Join("/", t.Debuffs));
-        if (t.NearbyPc > 0) extras.Add($"附近人 {t.NearbyPc}");
-        VitalsExtra = string.Join(" · ", extras);
-        VitalsExtraBrush = (badWt || (t.Debuffs?.Count ?? 0) > 0) ? COrange : CMuted;
-
-        ExpPctVal = t.ExpPct ?? 0;
-        ExpPctText = t.ExpPct.HasValue ? $"{t.ExpPct.Value:0.00}%" : (t.BasicOnly ? "需升級" : "—");
-        Exp10mText = t.Exp10m > 0 ? $"10分 +{Fmt.Compact(t.Exp10m)}" : "10分 +0";
-        Exp10mShort = t.Exp10m > 0 ? $"+{Fmt.Compact(t.Exp10m)}" : "+0";
-        ExpRateText = t.ExpPerHour > 0 ? $"{Fmt.Compact(t.ExpPerHour)}/時 · {t.Kills10m}殺" : (t.KillsSession > 0 ? $"本場 {t.KillsSession}殺" : "");
-        var expFootParts = new List<string>();
-        if (t.ExpPerHour > 0) expFootParts.Add($"{Fmt.Compact(t.ExpPerHour)}/時");
-        if (t.Kills10m > 0) expFootParts.Add($"{t.Kills10m}殺");
-        else if (t.KillsSession > 0) expFootParts.Add($"場{t.KillsSession}殺");
-        if (t.AutoLootCount > 0) expFootParts.Add($"📦{t.AutoLootCount}");
-        ExpFooterLine = expFootParts.Count > 0 ? string.Join(" · ", expFootParts) : "—";
-
-        GoldExactText = t.Gold.HasValue ? Fmt.Exact(t.Gold.Value) : "—";
-        GoldShortText = t.Gold.HasValue ? Fmt.Compact(t.Gold.Value) : (t.BasicOnly ? "需7.0.165" : "");
-        GoldHoldLine = IsLowGold
-            ? $"⚠ 持 {Fmt.Exact(t.Gold!.Value)}"
-            : (t.Gold.HasValue ? $"持 {Fmt.Compact(t.Gold.Value)}" : "持 —");
-        GoldHoldBrush = IsLowGold ? CRed : Fmt.BrushOf("#B4C6DF");
-        if (t.GoldSinceAuto.HasValue)
-        {
-            var dg = t.GoldSinceAuto.Value;
-            GoldSinceAutoText = $"AUTO {(dg >= 0 ? "+" : "")}{Fmt.Compact(dg)}";
-            GoldSinceAutoBrush = dg < 0 ? CRed : (dg > 0 ? CGreen : CMuted);
-        }
-        else
-        {
-            GoldSinceAutoText = "";
-            GoldSinceAutoBrush = CMuted;
-        }
-
-        Gold10mText = $"+{t.Gold10m:N0}";
-        Gold10mBrush = t.Gold10m > 0 ? CGold : CMuted;
-        GoldPerHourText = t.GoldPerHour > 0 ? $"預估 {Fmt.Compact(t.GoldPerHour)}/時" : "預估 0/時";
-        var net10 = t.GoldNet10m;
-        var netHr = t.EffectiveGoldNetPerHour;
-        GoldNet10mText = Fmt.Exact(net10, signed: true);
-        GoldNet10mBrush = net10 > 0 ? CGreen : (net10 < 0 ? CRed : CMuted);
-        GoldNetPerHourText = $"預估 {Fmt.Compact(netHr, signed: true)}/時";
-        GoldNetPerHourBrush = netHr > 0 ? Fmt.BrushOf("#6EE7B7") : (netHr < 0 ? Fmt.BrushOf("#FDA4AF") : CMuted);
-        GoldNetInlineLine = $"盈虧 {Fmt.Compact(net10, signed: true)} · {Fmt.Compact(netHr, signed: true)}/時";
-        GoldDetailTooltip =
-            (IsLowGold ? $"⚠ 金幣過低警告：目前僅剩 {GoldExactText} 金幣（低於 {LowGoldWarnThreshold:N0}）\n" : "") +
-            $"持有金幣：{GoldExactText}\n" +
-            $"10分鐘打幣獲取：+{t.Gold10m:N0}（預估 {Fmt.Compact(t.GoldPerHour)}/時）\n" +
-            $"10分鐘金幣盈虧：{Fmt.Exact(net10, signed: true)}（預估 {Fmt.Compact(netHr, signed: true)}/時）\n" +
-            $"本場淨盈虧：{Fmt.Exact(t.GoldNetSession, signed: true)}";
-        GoldSessionText = $"+{t.GoldLootSession:N0}";
-        AutoLootText = t.AutoLootCount > 0 ? $"📦 {t.AutoLootCount:N0}件" : "—";
-        KillsDeathsText = $"{t.Kills10m} / {t.DeathsSession}";
 
         SquadRoleText = t.SquadRole switch
         {
@@ -2946,12 +3014,9 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
 
         UpdateMovementDetail(t);
         var ctrlTag = !fresh ? "等待分頁回報" : t.ControlCapable ? "⚡可背景遙控" : "目前不支援遙控";
-        var autoGoldSeg = string.IsNullOrEmpty(GoldSinceAutoText) ? "" : $" · {GoldSinceAutoText}";
-        var autoLootSeg = t.AutoLootCount > 0 ? $" · 📦本次物品 {t.AutoLootCount:N0}件" : "";
         var devSeg = string.IsNullOrWhiteSpace(t.DevSpec) ? "待F5讀規格" : (t.DevSpec + (string.IsNullOrWhiteSpace(t.DevFp) ? "" : $" #{t.DevFp}") + (t.DevDupCount > 3 ? $" [⚠重複×{t.DevDupCount}]" : ""));
         var ipSeg = string.IsNullOrWhiteSpace(t.PublicIp) ? "偵測中" : (t.PublicIp + (t.IpDupCount > 3 ? $" [⚠重複×{t.IpDupCount}]" : ""));
         DetailLine1 = $"角色：{CharName} ({ClassLevelText}) · {ServerBadge} · {(string.IsNullOrEmpty(RemoteNodeTag) ? "本機" : RemoteNodeTag)} · {ctrlTag} · 💻 裝置：{devSeg} · 🌐 IP：{ipSeg} · 版本：{(string.IsNullOrEmpty(t.Ver) ? "—" : t.Ver)}";
-        DetailLine2 = $"能力：AC {(t.Ac?.ToString() ?? "—")} / MR {(t.Mr?.ToString() ?? "—")} / 正義 {(t.Lawful?.ToString() ?? "—")} · 負重 {(t.WeightPct.HasValue ? t.WeightPct.Value.ToString("0.0") + "%" : "—")} / 背包 {(t.BagPct.HasValue ? t.BagPct + "%" : "—")} · 角色檔：{(string.IsNullOrEmpty(t.ProfileName) ? "—" : t.ProfileName)} · 變身：{(string.IsNullOrEmpty(t.PolyName) ? "—" : t.PolyName)} · 本場打幣 +{t.GoldLootSession:N0}{autoGoldSeg}{autoLootSeg}";
         DetailLine3 = live ? $"節奏 {PaceLabel}   ｜   組隊 {t.SquadStatus}   ｜   AUTO/PK {(t.PkEnabled ? t.PkReason : AutoDetailText)}"
             : AutoDetailText;
 
@@ -3095,7 +3160,7 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             CharSpotTooltip = string.Join("\n", new[]
             {
                 $"練功點1：{cs.PrimaryLabel}（{cs.AutoMode}）",
-                $"守點模式：{driftModeTxt}",
+                $"防偏模式：{driftModeTxt}",
                 $"尋路策略：{routeTxt}",
                 cs.BackupEnabled ? $"備用點：{cs.BackupLabel}（達上限：{limTxt}{(cs.SwitchBackupOnPvpTown ? " · 被打回村自動換點" : "")}）" : "備用點：未設定",
                 $"守衛狀態：{(unconfirmed ? StateBadge : cs.StageLabel)} · {driftRadDisp} · 回點 {cs.ReturnCount}/{retLim}",
@@ -3126,52 +3191,8 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             CharSpotTooltip = "尚未設定此角色的專屬練功點；點擊「🎯」設點或右鍵「📌 鎖定目前位置為專屬練功點」";
         }
 
-        if (fastOnlyDiff)
-        {
-            if (LocationText != prevLoc) OnPropertyChanged(nameof(LocationText));
-            if (HpText != prevHpT) OnPropertyChanged(nameof(HpText));
-            if (HpShortText != prevHpS) OnPropertyChanged(nameof(HpShortText));
-            if (Math.Abs(HpPct - prevHpP) > 0.0001) OnPropertyChanged(nameof(HpPct));
-            if (!ReferenceEquals(HpBrush, prevHpB)) OnPropertyChanged(nameof(HpBrush));
-            if (MpText != prevMpT) OnPropertyChanged(nameof(MpText));
-            if (MpShortText != prevMpS) OnPropertyChanged(nameof(MpShortText));
-            if (Math.Abs(MpPct - prevMpP) > 0.0001) OnPropertyChanged(nameof(MpPct));
-            if (VitalsExtra != prevVit) OnPropertyChanged(nameof(VitalsExtra));
-            if (!ReferenceEquals(VitalsExtraBrush, prevVitB)) OnPropertyChanged(nameof(VitalsExtraBrush));
-            if (ExpPctText != prevExpP) OnPropertyChanged(nameof(ExpPctText));
-            if (Math.Abs(ExpPctVal - prevExpV) > 0.0001) OnPropertyChanged(nameof(ExpPctVal));
-            if (Exp10mText != prevExp10) OnPropertyChanged(nameof(Exp10mText));
-            if (Exp10mShort != prevExp10S) OnPropertyChanged(nameof(Exp10mShort));
-            if (ExpRateText != prevExpR) OnPropertyChanged(nameof(ExpRateText));
-            if (ExpFooterLine != prevExpF) OnPropertyChanged(nameof(ExpFooterLine));
-            if (GoldExactText != prevGoldEx) OnPropertyChanged(nameof(GoldExactText));
-            if (GoldShortText != prevGoldSh) OnPropertyChanged(nameof(GoldShortText));
-            if (GoldHoldLine != prevGoldHl) OnPropertyChanged(nameof(GoldHoldLine));
-            if (GoldSinceAutoText != prevGoldSa) OnPropertyChanged(nameof(GoldSinceAutoText));
-            if (!ReferenceEquals(GoldSinceAutoBrush, prevGoldSaB)) OnPropertyChanged(nameof(GoldSinceAutoBrush));
-            if (Gold10mText != prevGold10) OnPropertyChanged(nameof(Gold10mText));
-            if (!ReferenceEquals(Gold10mBrush, prevGold10B)) OnPropertyChanged(nameof(Gold10mBrush));
-            if (GoldPerHourText != prevGoldHr) OnPropertyChanged(nameof(GoldPerHourText));
-            if (GoldNet10mText != prevNet10) OnPropertyChanged(nameof(GoldNet10mText));
-            if (!ReferenceEquals(GoldNet10mBrush, prevNet10B)) OnPropertyChanged(nameof(GoldNet10mBrush));
-            if (GoldNetPerHourText != prevNetHr) OnPropertyChanged(nameof(GoldNetPerHourText));
-            if (!ReferenceEquals(GoldNetPerHourBrush, prevNetHrB)) OnPropertyChanged(nameof(GoldNetPerHourBrush));
-            if (GoldNetInlineLine != prevNetIn) OnPropertyChanged(nameof(GoldNetInlineLine));
-            if (GoldDetailTooltip != prevGoldTip) OnPropertyChanged(nameof(GoldDetailTooltip));
-            if (GoldSessionText != prevGoldSes) OnPropertyChanged(nameof(GoldSessionText));
-            if (AutoLootText != prevLoot) OnPropertyChanged(nameof(AutoLootText));
-            if (KillsDeathsText != prevKd) OnPropertyChanged(nameof(KillsDeathsText));
-            if (SquadDetailText != prevSqDet) OnPropertyChanged(nameof(SquadDetailText));
-            if (SquadTransportText != prevSqTr) OnPropertyChanged(nameof(SquadTransportText));
-            if (DetailLine1 != prevD1) OnPropertyChanged(nameof(DetailLine1));
-            if (DetailLine2 != prevD2) OnPropertyChanged(nameof(DetailLine2));
-            if (DetailLine3 != prevD3) OnPropertyChanged(nameof(DetailLine3));
-        }
-        else
-        {
-            _lastSlowSig = slowSig;
-            PropertyChanged?.Invoke(this, EmptyPropArgs);
-        }
+        _lastSlowSig = slowSig;
+        PropertyChanged?.Invoke(this, EmptyPropArgs);
     }
 
     public CharSpotLiveInfo? CharSpotInfo { get; private set; }

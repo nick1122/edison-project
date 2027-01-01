@@ -505,18 +505,23 @@ function resolveCliPath(provider, customPath = '') {
   return found;
 }
 
+const _unwrapNpmCmdCache = new Map();
 function unwrapWindowsNpmCmd(bin) {
   if (process.platform !== 'win32' || !/\.cmd$/i.test(bin)) return null;
+  if (_unwrapNpmCmdCache.has(bin)) return _unwrapNpmCmdCache.get(bin);
+  let res = null;
   try {
     const txt = fs.readFileSync(bin, 'utf8');
     const dir = path.dirname(bin);
     const m = /"%dp0%\\([^"]+\.(?:m?js|cjs))"/i.exec(txt) || /"%~dp0\\([^"]+\.(?:m?js|cjs))"/i.exec(txt);
     if (m && m[1]) {
       const entry = path.resolve(dir, m[1]);
-      if (fs.existsSync(entry)) return { exec: process.execPath, prefixArgs: [entry] };
+      if (fs.existsSync(entry)) res = { exec: process.execPath, prefixArgs: [entry] };
     }
   } catch (_) {}
-  return null;
+  if (_unwrapNpmCmdCache.size > 32) _unwrapNpmCmdCache.clear();
+  _unwrapNpmCmdCache.set(bin, res);
+  return res;
 }
 
 function killProcessTree(child) {

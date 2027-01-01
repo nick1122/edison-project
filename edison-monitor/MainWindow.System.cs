@@ -12,6 +12,8 @@ public partial class MainWindow
 {
     private readonly List<double> _sysMemHistory = new(60);
     private DateTime _lastSysMemAt = DateTime.MinValue;
+    private DateTime _lastDiagSparkDrawnAt = DateTime.MinValue;
+    private int _lastDiagSparkCount = -1;
     private readonly ObservableCollection<string> _sysOpsLogs = new();
     private string _lastDiagClusterSig = "";
     private string _lastDiagSecSig = "";
@@ -69,8 +71,13 @@ public partial class MainWindow
                     DiagRamPctText.Foreground = Fmt.BrushOf(usedPct >= 88 ? "#FF6B63" : (usedPct >= 75 ? "#F7C948" : "#7DD3FC"));
                 }
             }
-            if (DiagMemSparkCanvas != null && _sysMemHistory.Count > 0)
+            if (DiagMemSparkCanvas != null && _sysMemHistory.Count > 0 &&
+                (_sysMemHistory.Count != _lastDiagSparkCount || _lastSysMemAt != _lastDiagSparkDrawnAt || DiagMemSparkCanvas.Children.Count == 0))
+            {
+                _lastDiagSparkCount = _sysMemHistory.Count;
+                _lastDiagSparkDrawnAt = _lastSysMemAt;
                 DrawMiniSparkline(DiagMemSparkCanvas, _sysMemHistory, "#38BDF8", "#4538BDF8");
+            }
 
             if (DiagSha1Text != null)
                 DiagSha1Text.Text = string.IsNullOrWhiteSpace(st.ScriptSha1) ? "" : $"#{st.ScriptSha1[..Math.Min(8, st.ScriptSha1.Length)]} · {st.ScriptSizeKb:N0}KB";

@@ -64,7 +64,6 @@ function handleFrame(type, id, body) {
     s._edLocalEnd = false;
     s.setNoDelay(true);
     s.setKeepAlive(true, 10000);
-    s.setTimeout(120000, () => { closeConn(id, true); });
     conns.set(id, s);
     if (outPaused) { try { s.pause(); } catch (_) {} }
     s.on('drain', () => clearStallTimer(s));
@@ -123,6 +122,19 @@ function handleFrame(type, id, body) {
 
 let rxChunks = [];
 let rxTotal = 0;
+function peekHeader9() {
+  if (rxTotal < 9) return null;
+  if (rxChunks.length === 1) return rxChunks[0];
+  const hdr = Buffer.allocUnsafe(9);
+  let copied = 0;
+  for (let i = 0; i < rxChunks.length && copied < 9; i++) {
+    const c = rxChunks[i];
+    const take = Math.min(9 - copied, c.length);
+    c.copy(hdr, copied, 0, take);
+    copied += take;
+  }
+  return hdr;
+}
 function compactRx() {
   if (rxChunks.length === 0) return Buffer.alloc(0);
   if (rxChunks.length === 1) return rxChunks[0];
@@ -134,7 +146,13 @@ process.stdin.on('data', (chunk) => {
   if (!chunk || !chunk.length) return;
   rxChunks.push(chunk);
   rxTotal += chunk.length;
-  if (rxTotal < 9) return;
+  // Avoid O(N^2) Buffer.concat when a large frame spans many 64KB chunks:
+  // peek 9-byte header first and only compact once a complete frame has arrived!
+  const hdr = peekHeader9();
+  if (!hdr) return;
+  const firstLen = hdr.readUInt32BE(5);
+  if (firstLen > 1048576) { process.exit(2); }
+  if (rxTotal < 9 + firstLen) return;
   let rxBuf = compactRx();
   let off = 0;
   while (rxBuf.length - off >= 9) {

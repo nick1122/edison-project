@@ -5400,7 +5400,7 @@
     const anyUnhealthy = list.some(n => !n.connected || n.quality === 'degraded');
     const expired = !!latestSnap?.monitorExpired;
     const sig = 'L:' + localCnt + '|E:' + expired + '|F:' + hostFilterVal + '|U:' + (anyUnhealthy ? 1 : 0) + '|' +
-      list.map(n => [n.id, n.connected ? 2 : (n.reconnecting ? 1 : 0), n.quality || '', n.transport || '', num(n.charCount), num(n.rttAvgMs || n.rttMs), n.serverVersion || ''].join(':')).join('|');
+      list.map(n => [n.id, n.connected ? 2 : (n.reconnecting ? 1 : 0), n.quality || '', n.transport || '', num(n.charCount), Math.round(num(n.rttAvgMs || n.rttMs) / 15), n.serverVersion || ''].join(':')).join('|');
     if (wrap.dataset.sig === sig) return;
     wrap.dataset.sig = sig;
     wrap.replaceChildren();
@@ -5759,6 +5759,14 @@
       if (s >= 60) return Math.floor(s / 60) + 'm' + String(s % 60).padStart(2, '0') + 's';
       return s > 0 ? (s + 's') : '';
     })() : '';
+    const updatedAt = rosterNumber(c.updatedAt);
+    const reportSec = updatedAt > 0 ? Math.floor(updatedAt / 1000) : 0;
+    if (rec._reportSec !== reportSec) {
+      rec._reportSec = reportSec;
+      const reportTime = updatedAt > 0 && updatedAt <= 8640000000000000 ? new Date(updatedAt) : null;
+      setText(rec.reported, '回報 ' + (reportTime ? reportTime.toTimeString().slice(0, 8) : '—'));
+    }
+
     const cs0 = c.charSpot || null;
     const aLootArr0 = Array.isArray(c.autoLootItems) ? c.autoLootItems : [];
     const topLootSig = aLootArr0[0] ? (String(aLootArr0[0].name || '') + ':' + num(aLootArr0[0].count)) : '';
@@ -5772,7 +5780,7 @@
       c.inParty ? 1 : 0, c.inWorld ? 1 : 0, c.partyCount, c.partyIsLeader ? 1 : 0, c.partyRecruitOpen ? 1 : 0,
       c.pathHuntStage, sustainedModeState.active ? 1 : 0, c.sustainedStage, c.sustainedReturnCount, c.sustainedMaxReturns, c.sustainedAnchorLabel, c.sustainedReason,
       hitReturnState.enabled ? 1 : 0, c.hitReturnStage, c.hitReturnCount, c.hitReturnMax, c.hitReturnSpotLabel, c.hitReturnReason,
-      c.remoteNodeLabel, c.mapId, c.mapName, c.x, c.y, Math.floor(num(c.updatedAt) / 1000),
+      c.remoteNodeLabel, c.mapId, c.mapName, c.x, c.y,
       Math.round(num(c.weightPct, -1)), c.weightWarn, c.devSpec, c.devDupCount, c.devDupWarn ? 1 : 0, c.devFp,
       c.publicIp, c.ipDupCount, c.ipDupWarn ? 1 : 0, c.publicIpSource,
       c.gold, c.gold10m, c.goldNet10m, c.goldNetPerHour, c.goldNetSession, c.goldSinceAuto,
@@ -5833,12 +5841,12 @@
       setClass(rec.ghTag, 'tag gh');
       const ghStep = c.groupHuntStatus ? (' · ' + String(c.groupHuntStatus).slice(0, 24)) : '';
       setText(rec.ghTag, '🧭 ' + (c.groupHuntTarget || ghSt) + ghStep);
-      rec.ghTag.title = String(c.groupHuntStatus || c.groupHuntTarget || ghSt);
+      setTitle(rec.ghTag, String(c.groupHuntStatus || c.groupHuntTarget || ghSt));
     } else if (ghFreshFail) {
       rec.ghTag.style.display = '';
       setClass(rec.ghTag, 'tag gh err');
       setText(rec.ghTag, '⚠ 未到：' + ghRsn.slice(0, 24));
-      rec.ghTag.title = '未到原因：' + ghRsn;
+      setTitle(rec.ghTag, '未到原因：' + ghRsn);
     } else {
       rec.ghTag.style.display = 'none';
     }
@@ -5872,7 +5880,7 @@
       rec.aiTag.style.display = '';
       const stepTag = num(c.aiExecStepTotal) > 0 ? ('[' + Math.min(num(c.aiExecStepIdx) + 1, num(c.aiExecStepTotal)) + '/' + num(c.aiExecStepTotal) + '] ') : '';
       setText(rec.aiTag, '🤖 ' + stepTag + String(c.aiExecStatus || aiSt).slice(0, 26));
-      rec.aiTag.title = String(c.aiExecStatus || aiSt);
+      setTitle(rec.aiTag, String(c.aiExecStatus || aiSt));
     } else {
       rec.aiTag.style.display = 'none';
     }
@@ -5920,7 +5928,7 @@
         setClass(rec.hrTag, 'tag hr');
         setText(rec.hrTag, '🔄 持續監控');
       }
-      rec.hrTag.title = '模式持續：' + (sustainedModeState.modeLabel || sustainedModeState.mode) + '\n狀態：' + susSt + ' (' + susCnt + '/' + susMax + ')' + (c.sustainedAnchorLabel ? ('\n目標座標：' + c.sustainedAnchorLabel) : '') + (c.sustainedReason ? ('\n最近偏離：' + c.sustainedReason) : '');
+      setTitle(rec.hrTag, '模式持續：' + (sustainedModeState.modeLabel || sustainedModeState.mode) + '\n狀態：' + susSt + ' (' + susCnt + '/' + susMax + ')' + (c.sustainedAnchorLabel ? ('\n目標座標：' + c.sustainedAnchorLabel) : '') + (c.sustainedReason ? ('\n最近偏離：' + c.sustainedReason) : ''));
     } else if (hitReturnState.enabled && hrSt && hrSt !== 'idle') {
       rec.hrTag.style.display = '';
       if (hrSt === 'stopped-limit') {
@@ -5936,7 +5944,7 @@
         setClass(rec.hrTag, 'tag hr');
         setText(rec.hrTag, '🛡 鎖點守衛');
       }
-      rec.hrTag.title = '被打飛自動回掛狀態：' + hrSt + (c.hitReturnSpotLabel ? ('\n回掛點：' + c.hitReturnSpotLabel) : '') + (c.hitReturnReason ? ('\n最近原因：' + c.hitReturnReason) : '');
+      setTitle(rec.hrTag, '被打飛自動回掛狀態：' + hrSt + (c.hitReturnSpotLabel ? ('\n回掛點：' + c.hitReturnSpotLabel) : '') + (c.hitReturnReason ? ('\n最近原因：' + c.hitReturnReason) : ''));
     } else {
       rec.hrTag.style.display = 'none';
     }
@@ -5951,9 +5959,6 @@
     const mapStr = c.mapName || (c.mapId != null ? ('圖' + num(c.mapId)) : '—');
     const xyStr = (c.x != null && c.y != null) ? (' (' + num(c.x) + ',' + num(c.y) + ')') : '';
     setText(rec.locEl, '📍 ' + mapStr + xyStr);
-    const updatedAt = rosterNumber(c.updatedAt);
-    const reportTime = updatedAt > 0 && updatedAt <= 8640000000000000 ? new Date(updatedAt) : null;
-    setText(rec.reported, '回報 ' + (reportTime ? reportTime.toTimeString().slice(0, 8) : '—'));
     const weight = rosterNumber(c.weightPct);
     setText(rec.weight, weight == null ? '' : '負重 ' + Math.round(weight) + '%');
     rec.weight.style.color = c.weightWarn === 'over' || c.weightWarn === 'no-attack' ? 'var(--orange)' : '';
@@ -5967,12 +5972,12 @@
       setClass(rec.devChip, 'spec-chip' + (devWarn ? ' warn' : (devDupN >= 3 ? ' shared' : '')));
       setText(rec.devChip, (devWarn ? '⚠ 💻 ' : '💻 ') + devSpec + cntSfx);
       rec.devChip.dataset.specFilter = devSpec;
-      rec.devChip.title = (c.devDetail || devSpec) + fpSfx + '\n同規格帳號數：' + Math.max(1, devDupN) + ' 隻（安全上限 3 隻）\n點擊篩選相同虛擬裝置規格的帳號';
+      setTitle(rec.devChip, (c.devDetail || devSpec) + fpSfx + '\n同規格帳號數：' + Math.max(1, devDupN) + ' 隻（安全上限 3 隻）\n點擊篩選相同虛擬裝置規格的帳號');
     } else {
       setClass(rec.devChip, 'spec-chip muted');
       setText(rec.devChip, '💻 待F5讀規格');
       rec.devChip.dataset.specFilter = '';
-      rec.devChip.title = '此分頁尚未升級至 7.0.266+，按 F5 重整後即可回報虛擬裝置規格';
+      setTitle(rec.devChip, '此分頁尚未升級至 7.0.266+，按 F5 重整後即可回報虛擬裝置規格');
     }
 
     const pubIp = String(c.publicIp || '').trim();
@@ -5984,12 +5989,12 @@
       setText(rec.ipChip, (ipWarn ? '⚠ 🌐 ' : '🌐 ') + pubIp + ipCntSfx);
       rec.ipChip.dataset.ipFilter = pubIp;
       const ipSrcLbl = c.publicIpSource === 'browser' ? '瀏覽器/代理出口' : (c.publicIpSource === 'remote-node' || c.publicIpSource === 'remote-tab' ? '遠端節點出口' : (c.publicIpSource === 'lan' ? '本機內網' : '本機公網出口'));
-      rec.ipChip.title = '出口 IP：' + pubIp + '（' + ipSrcLbl + '）\n同 IP 帳號數：' + Math.max(1, ipDupN) + ' 隻（安全上限 3 隻）\n點擊篩選相同 IP 的帳號';
+      setTitle(rec.ipChip, '出口 IP：' + pubIp + '（' + ipSrcLbl + '）\n同 IP 帳號數：' + Math.max(1, ipDupN) + ' 隻（安全上限 3 隻）\n點擊篩選相同 IP 的帳號');
     } else {
       setClass(rec.ipChip, 'spec-chip ip muted');
       setText(rec.ipChip, '🌐 IP偵測中…');
       rec.ipChip.dataset.ipFilter = '';
-      rec.ipChip.title = '正在解析出口 IP…';
+      setTitle(rec.ipChip, '正在解析出口 IP…');
     }
 
     const g10 = num(c.gold10m);
@@ -5999,14 +6004,14 @@
     const lowGold = isCharLowGold(c);
     if (rec.lowGoldTag) {
       rec.lowGoldTag.style.display = lowGold ? '' : 'none';
-      if (lowGold) rec.lowGoldTag.title = '⚠ 金幣過低警告：目前僅剩 ' + fmtN(c.gold) + ' 金幣（低於 ' + fmtN(LOW_GOLD_WARN_THRESHOLD) + '）';
+      if (lowGold) setTitle(rec.lowGoldTag, '⚠ 金幣過低警告：目前僅剩 ' + fmtN(c.gold) + ' 金幣（低於 ' + fmtN(LOW_GOLD_WARN_THRESHOLD) + '）');
     }
     setClass(rec.goldEl, lowGold ? 'gold-low' : '');
     setText(rec.goldEl, lowGold ? ('⚠ 💰 ' + fmtN(c.gold) + ' (<1萬 · 10分 +' + fmtC(g10) + ')') : ('💰 ' + gNow + ' (10分 +' + fmtC(g10) + ')'));
-    rec.goldEl.title = lowGold ? ('⚠ 金幣過低警告：身上僅剩 ' + fmtN(c.gold) + ' 金幣（低於 ' + fmtN(LOW_GOLD_WARN_THRESHOLD) + '）') : ('持有金幣：' + (c.gold != null ? fmtN(c.gold) : '—'));
+    setTitle(rec.goldEl, lowGold ? ('⚠ 金幣過低警告：身上僅剩 ' + fmtN(c.gold) + ' 金幣（低於 ' + fmtN(LOW_GOLD_WARN_THRESHOLD) + '）') : ('持有金幣：' + (c.gold != null ? fmtN(c.gold) : '—')));
     setText(rec.netGoldEl, '⚖ 盈虧 ' + fmtC(gNet10, true) + ' (' + fmtC(gNetHr, true) + '/時)');
     setClass(rec.netGoldEl, 'gold-net' + (gNet10 > 0 ? ' pos' : (gNet10 < 0 ? ' neg' : '')));
-    rec.netGoldEl.title = '10分鐘實際金幣盈虧：' + (gNet10 > 0 ? '+' : '') + fmtN(gNet10) + '\n預估小時盈虧：' + (gNetHr > 0 ? '+' : '') + fmtN(gNetHr) + ' / 時\n10分鐘打幣獲取：+' + fmtN(g10) + '（本場淨盈虧：' + (num(c.goldNetSession) > 0 ? '+' : '') + fmtN(num(c.goldNetSession)) + '）';
+    setTitle(rec.netGoldEl, '10分鐘實際金幣盈虧：' + (gNet10 > 0 ? '+' : '') + fmtN(gNet10) + '\n預估小時盈虧：' + (gNetHr > 0 ? '+' : '') + fmtN(gNetHr) + ' / 時\n10分鐘打幣獲取：+' + fmtN(g10) + '（本場淨盈虧：' + (num(c.goldNetSession) > 0 ? '+' : '') + fmtN(num(c.goldNetSession)) + '）');
 
     if (c.goldSinceAuto != null && Number.isFinite(Number(c.goldSinceAuto))) {
       const dg = Math.round(Number(c.goldSinceAuto));
@@ -7021,6 +7026,12 @@
   let cachedWebBagCatalog = null;
   let cachedWebPetCatalog = null;
   let cachedWebHuntTeleports = null;
+  let cachedWebCustomLocations = null;
+  let cachedWebRecentLocations = null;
+  let cachedWebGroupAutoPresets = null;
+  let cachedWebHuntBookmarks = null;
+  let cachedWebAccountFilter = null;
+  let cachedWebCharSpotsStatic = null;
   let lastWsFrameKb = 0;
   let lastFullFrameKb = 0;
   let lastFrameWasDelta = false;
@@ -7028,6 +7039,7 @@
   function rehydrateDeltaSnapshot(snap) {
     // The server computes omissions against the preceding wire frame, even if
     // the browser has not painted it yet. Commit the entire frame atomically.
+    if (snap.delta && snap.charSpots && snap.charSpots._spotsOmitted && !cachedWebCharSpotsStatic) return false;
     const next = new Map();
     for (const c of snap.characters) {
       if (!c || !c.tabId) return false;
@@ -7043,12 +7055,36 @@
       next.set(c.tabId, c);
     }
     prevCharHeavyByTab = next;
-    if (snap.delta && snap.bagCatalog === undefined) snap.bagCatalog = cachedWebBagCatalog;
-    if (snap.delta && snap.petCatalog === undefined) snap.petCatalog = cachedWebPetCatalog;
-    if (snap.delta && snap.huntTeleports === undefined) snap.huntTeleports = cachedWebHuntTeleports;
+    if (snap.delta) {
+      if (snap.bagCatalog === undefined) snap.bagCatalog = cachedWebBagCatalog;
+      if (snap.petCatalog === undefined) snap.petCatalog = cachedWebPetCatalog;
+      if (snap.huntTeleports === undefined) snap.huntTeleports = cachedWebHuntTeleports;
+      if (snap.customLocations === undefined) snap.customLocations = cachedWebCustomLocations;
+      if (snap.recentLocations === undefined) snap.recentLocations = cachedWebRecentLocations;
+      if (snap.groupAutoPresets === undefined) snap.groupAutoPresets = cachedWebGroupAutoPresets;
+      if (snap.huntBookmarks === undefined) snap.huntBookmarks = cachedWebHuntBookmarks;
+      if (snap.accountFilter === undefined) snap.accountFilter = cachedWebAccountFilter;
+      if (snap.charSpots && snap.charSpots._spotsOmitted && cachedWebCharSpotsStatic) {
+        if (snap.charSpots.spots === undefined) snap.charSpots.spots = cachedWebCharSpotsStatic.spots;
+        if (snap.charSpots.plans === undefined) snap.charSpots.plans = cachedWebCharSpotsStatic.plans;
+        if (snap.charSpots.planSchedules === undefined) snap.charSpots.planSchedules = cachedWebCharSpotsStatic.planSchedules;
+      }
+    }
     cachedWebBagCatalog = snap.bagCatalog;
     cachedWebPetCatalog = snap.petCatalog;
     cachedWebHuntTeleports = snap.huntTeleports;
+    cachedWebCustomLocations = snap.customLocations;
+    cachedWebRecentLocations = snap.recentLocations;
+    cachedWebGroupAutoPresets = snap.groupAutoPresets;
+    cachedWebHuntBookmarks = snap.huntBookmarks;
+    cachedWebAccountFilter = snap.accountFilter;
+    if (snap.charSpots && !snap.charSpots._spotsOmitted) {
+      cachedWebCharSpotsStatic = {
+        spots: snap.charSpots.spots,
+        plans: snap.charSpots.plans,
+        planSchedules: snap.charSpots.planSchedules
+      };
+    }
     return true;
   }
 
@@ -7376,7 +7412,7 @@
     if (monitorSuspended || ws) return;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     try {
-      ws = new WebSocket(proto + '//' + location.host + '/api/monitor/ws?tk=' + encodeURIComponent(TOKEN) + '&delta=1');
+      ws = new WebSocket(proto + '//' + location.host + '/api/monitor/ws?tk=' + encodeURIComponent(TOKEN) + '&delta=2');
     } catch (_) { failWs(null); return; }
     const sock = ws;
     // The deadline includes the first usable full snapshot. A handshake or
@@ -8048,6 +8084,24 @@
   }
   function collectBagCatalogForScope() {
     const chars = getBagScopeChars();
+    if (bagScopeVal === 'all' && !accountFilter.enabled && latestSnap?.bagCatalog && Array.isArray(latestSnap.bagCatalog.items)) {
+      return {
+        chars,
+        reported: num(latestSnap.bagCatalog.charCount),
+        items: latestSnap.bagCatalog.items.map(it => ({
+          tid: num(it.tid),
+          name: String(it.name || ('道具 ' + num(it.tid))),
+          cat: String(it.cat || '道具'),
+          totalQty: num(it.totalQty),
+          holderCount: num(it.holderCount),
+          sellCount: num(it.sellCount),
+          deleteCount: num(it.deleteCount),
+          protected: !!it.protected,
+          supply: !!it.supply,
+          holders: Array.isArray(it.holders) ? it.holders : []
+        }))
+      };
+    }
     const map = new Map();
     let reported = 0;
     for (const c of chars) {
@@ -8695,6 +8749,7 @@
   }
   let hmDraftProfile = 'natural';
   let hmFormDirty = false;
+  let lastHumanModalSig = '';
   function paintHmPresetBtns(selProf) {
     document.querySelectorAll('#hm-preset-btns [data-hm-prof]').forEach(btn => {
       const active = btn.getAttribute('data-hm-prof') === selProf;
@@ -8705,6 +8760,21 @@
   }
   function renderHumanModalLive(hp, hydrateForm = false) {
     if (!hp) return;
+    const aud = hp.audit || {};
+    const risks = Array.isArray(hp.risks) ? hp.risks : [];
+    const grps = Array.isArray(hp.ipGroups) ? hp.ipGroups : [];
+    const recs = Array.isArray(aud.recentDispatches) ? aud.recentDispatches.slice(0, 8) : [];
+    const hmSig = [
+      num(hp.score, 88), num(hp.syncedCount), num(hp.onlineCount), num(hp.mismatchedCount),
+      num(aud.totalDispatches), num(aud.ipCollisionsAvoided), num(aud.hubIpGuards), num(aud.antiStackApplied), num(aud.diversityApplied),
+      num(aud.autoSyncedTabs), num(aud.autoLoopHumanized), num(aud.wavePausesApplied), num(hp.totalBreaks),
+      Number(hp.effectiveTempoMult || hp.circadianMult || 1).toFixed(2), Number(hp.ultradianMult || 1).toFixed(2),
+      risks.map(r => (r.level || '') + ':' + (r.msg || '')).join(';'),
+      grps.map(g => g.ipMasked + ':' + g.count).join(';'),
+      recs.map(r => num(r.at) + ':' + r.action + ':' + num(r.count)).join(';')
+    ].join('|');
+    if (!hydrateForm && hmSig === lastHumanModalSig) return;
+    lastHumanModalSig = hmSig;
     const sc = num(hp.score, 88);
     const sp = $('hm-score-pill');
     if (sp) {
@@ -8721,7 +8791,6 @@
     }
     const rb = $('hm-risks-box');
     if (rb) {
-      const risks = Array.isArray(hp.risks) ? hp.risks : [];
       if (risks.length) {
         rb.style.display = 'flex';
         rb.innerHTML = risks.map(r => {
@@ -8734,7 +8803,6 @@
         rb.innerHTML = '';
       }
     }
-    const aud = hp.audit || {};
     setText($('hm-k-disp'), String(num(aud.totalDispatches)));
     setText($('hm-k-ip'), String(num(aud.ipCollisionsAvoided) + num(aud.hubIpGuards)));
     setText($('hm-k-stack'), String(num(aud.antiStackApplied) + num(aud.diversityApplied)));
@@ -8744,7 +8812,6 @@
     setText($('hm-circ-val'), Number(hp.effectiveTempoMult || hp.circadianMult || 1).toFixed(2) + '×（專注波 ' + Number(hp.ultradianMult || 1).toFixed(2) + '×）');
     const ipBox = $('hm-ip-groups');
     if (ipBox) {
-      const grps = Array.isArray(hp.ipGroups) ? hp.ipGroups : [];
       if (!grps.length) {
         ipBox.innerHTML = '<span style="color:var(--muted)">目前在線帳號皆無同公網出口 IP 重疊（或尚未回報 IP）</span>';
       } else {
@@ -8757,7 +8824,6 @@
     }
     const logBox = $('hm-recent-log');
     if (logBox) {
-      const recs = Array.isArray(aud.recentDispatches) ? aud.recentDispatches.slice(0, 8) : [];
       if (!recs.length) {
         logBox.innerHTML = '<span style="color:var(--muted)">尚無擬人派發紀錄（操作任一群控指令後顯示）</span>';
       } else {
@@ -12289,35 +12355,51 @@
       }
     }
     const copySel = $('csm-copy-src');
-    if (copySel) {
-      const prevSrc = copySel.value;
+    if (copySel && document.activeElement !== copySel) {
       const srcs = allChars.filter(c => c.charSpot?.assigned || st.spots?.[charSelKey(c)]?.primary);
-      copySel.innerHTML = '<option value="">— 來源角色 —</option>' + srcs.map(c => {
-        const ck = charSelKey(c);
-        return '<option value="' + esc(ck) + '">' + esc(cleanCharName(c.charName) + ' · ' + (c.charSpot?.primaryLabel || st.spots?.[ck]?.primary?.spotName || '')) + '</option>';
-      }).join('');
-      if (prevSrc && srcs.some(c => charSelKey(c) === prevSrc)) copySel.value = prevSrc;
+      const srcSig = srcs.map(c => charSelKey(c) + ':' + (c.charSpot?.primaryLabel || st.spots?.[charSelKey(c)]?.primary?.spotName || '')).join('|');
+      if (copySel.dataset.sig !== srcSig) {
+        copySel.dataset.sig = srcSig;
+        const prevSrc = copySel.value;
+        copySel.innerHTML = '<option value="">— 來源角色 —</option>' + srcs.map(c => {
+          const ck = charSelKey(c);
+          return '<option value="' + esc(ck) + '">' + esc(cleanCharName(c.charName) + ' · ' + (c.charSpot?.primaryLabel || st.spots?.[ck]?.primary?.spotName || '')) + '</option>';
+        }).join('');
+        if (prevSrc && srcs.some(c => charSelKey(c) === prevSrc)) copySel.value = prevSrc;
+      }
     }
     const hFlt = $('csm-flt-host');
-    if (hFlt) {
-      const curH = hFlt.value || 'all';
+    if (hFlt && document.activeElement !== hFlt) {
       const hosts = [...new Set(allChars.map(c => String(c.remoteNodeLabel || '本機').trim()))].sort();
-      hFlt.innerHTML = '<option value="all">主機:全部</option>' + hosts.map(h => '<option value="' + esc(h) + '">' + esc(h) + '</option>').join('');
-      if (hosts.includes(curH)) hFlt.value = curH;
+      const hSig = hosts.join('|');
+      if (hFlt.dataset.sig !== hSig) {
+        hFlt.dataset.sig = hSig;
+        const curH = hFlt.value || 'all';
+        hFlt.innerHTML = '<option value="all">主機:全部</option>' + hosts.map(h => '<option value="' + esc(h) + '">' + esc(h) + '</option>').join('');
+        if (hosts.includes(curH)) hFlt.value = curH;
+      }
     }
     const clsFlt = $('csm-flt-class');
-    if (clsFlt) {
-      const curC = clsFlt.value || 'all';
+    if (clsFlt && document.activeElement !== clsFlt) {
       const classes = [...new Set(allChars.map(c => String(c.className || '').trim()).filter(Boolean))].sort();
-      clsFlt.innerHTML = '<option value="all">職業:全部</option>' + classes.map(cl => '<option value="' + esc(cl) + '">' + esc(cl) + '</option>').join('');
-      if (classes.includes(curC)) clsFlt.value = curC;
+      const cSig = classes.join('|');
+      if (clsFlt.dataset.sig !== cSig) {
+        clsFlt.dataset.sig = cSig;
+        const curC = clsFlt.value || 'all';
+        clsFlt.innerHTML = '<option value="all">職業:全部</option>' + classes.map(cl => '<option value="' + esc(cl) + '">' + esc(cl) + '</option>').join('');
+        if (classes.includes(curC)) clsFlt.value = curC;
+      }
     }
     const gFlt = $('csm-flt-group');
-    if (gFlt) {
-      const curG = gFlt.value || 'all';
+    if (gFlt && document.activeElement !== gFlt) {
       const grps = [...new Set(allChars.map(c => String(c.charSpot?.groupTag || st.spots?.[charSelKey(c)]?.groupTag || '').trim()).filter(Boolean))].sort();
-      gFlt.innerHTML = '<option value="all">分組:全部</option>' + grps.map(g => '<option value="' + esc(g) + '">#' + esc(g) + '</option>').join('');
-      if (grps.includes(curG)) gFlt.value = curG;
+      const gSig = grps.join('|');
+      if (gFlt.dataset.sig !== gSig) {
+        gFlt.dataset.sig = gSig;
+        const curG = gFlt.value || 'all';
+        gFlt.innerHTML = '<option value="all">分組:全部</option>' + grps.map(g => '<option value="' + esc(g) + '">#' + esc(g) + '</option>').join('');
+        if (grps.includes(curG)) gFlt.value = curG;
+      }
     }
     const distBar = $('csm-spot-dist');
     if (distBar) {
@@ -12332,34 +12414,42 @@
         counts.set(lbl, (counts.get(lbl) || 0) + 1);
       }
       const entries = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-      let html = '<button type="button" class="btn xs ' + (csmSpotFilter === '' ? 'pri' : '') + '" data-csm-spotflt="">全部 (' + allChars.length + ')</button>';
-      for (const [lbl, cnt] of entries.slice(0, 12)) {
-        html += '<button type="button" class="btn xs ' + (csmSpotFilter === lbl ? 'pri' : '') + '" data-csm-spotflt="' + esc(lbl) + '" title="篩選此點位角色">' + esc(lbl) + ' <b>' + cnt + '</b></button>';
+      const distSig = csmSpotFilter + '|' + allChars.length + '|' + unassignedCnt + '|' + entries.slice(0, 12).map(([l, n]) => l + ':' + n).join(',');
+      if (distBar.dataset.sig !== distSig) {
+        distBar.dataset.sig = distSig;
+        let html = '<button type="button" class="btn xs ' + (csmSpotFilter === '' ? 'pri' : '') + '" data-csm-spotflt="">全部 (' + allChars.length + ')</button>';
+        for (const [lbl, cnt] of entries.slice(0, 12)) {
+          html += '<button type="button" class="btn xs ' + (csmSpotFilter === lbl ? 'pri' : '') + '" data-csm-spotflt="' + esc(lbl) + '" title="篩選此點位角色">' + esc(lbl) + ' <b>' + cnt + '</b></button>';
+        }
+        if (unassignedCnt > 0) {
+          html += '<button type="button" class="btn xs ' + (csmSpotFilter === '__unassigned__' ? 'gold' : '') + '" data-csm-spotflt="__unassigned__">❓ 未設點 <b>' + unassignedCnt + '</b></button>';
+        }
+        distBar.innerHTML = html;
+        distBar.querySelectorAll('[data-csm-spotflt]').forEach(b => b.onclick = () => {
+          csmSpotFilter = (csmSpotFilter === b.dataset.csmSpotflt) ? '' : b.dataset.csmSpotflt;
+          renderCharSpotMgrModal(false);
+        });
       }
-      if (unassignedCnt > 0) {
-        html += '<button type="button" class="btn xs ' + (csmSpotFilter === '__unassigned__' ? 'gold' : '') + '" data-csm-spotflt="__unassigned__">❓ 未設點 <b>' + unassignedCnt + '</b></button>';
-      }
-      distBar.innerHTML = html;
-      distBar.querySelectorAll('[data-csm-spotflt]').forEach(b => b.onclick = () => {
-        csmSpotFilter = (csmSpotFilter === b.dataset.csmSpotflt) ? '' : b.dataset.csmSpotflt;
-        renderCharSpotMgrModal(false);
-      });
     }
     renderCsmDistSpots();
     const pc = $('csm-plans-chips');
     if (pc) {
       const plans = Array.isArray(st.plans) ? st.plans : [];
-      if (!plans.length) pc.innerHTML = '<span style="color:var(--muted);font-size:11px">尚無已存方案</span>';
-      else pc.innerHTML = plans.map(p =>
-        '<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;background:#152238;border:1px solid #2b446c;font-size:11px">'
-        + '<b style="color:#fcd34d">' + esc(p.name) + '</b><span style="color:#94a3b8">(' + num(p.spotCount) + ')</span>'
-        + '<button type="button" class="btn xs pri" data-plan-apply="' + esc(p.id) + '">套用</button>'
-        + '<button type="button" class="btn xs gold" data-plan-go="' + esc(p.id) + '">套用+出發</button>'
-        + '<button type="button" style="background:none;border:none;color:#fda4af;cursor:pointer;font-size:11px" data-plan-del="' + esc(p.id) + '">✕</button></span>'
-      ).join('');
-      pc.querySelectorAll('[data-plan-apply]').forEach(b => b.onclick = () => applyCharSpotPlan(b.dataset.planApply, false));
-      pc.querySelectorAll('[data-plan-go]').forEach(b => b.onclick = () => applyCharSpotPlan(b.dataset.planGo, true));
-      pc.querySelectorAll('[data-plan-del]').forEach(b => b.onclick = () => deleteCharSpotPlan(b.dataset.planDel));
+      const planSig = plans.map(p => p.id + ':' + p.name + ':' + num(p.spotCount)).join('|');
+      if (pc.dataset.sig !== planSig) {
+        pc.dataset.sig = planSig;
+        if (!plans.length) pc.innerHTML = '<span style="color:var(--muted);font-size:11px">尚無已存方案</span>';
+        else pc.innerHTML = plans.map(p =>
+          '<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;background:#152238;border:1px solid #2b446c;font-size:11px">'
+          + '<b style="color:#fcd34d">' + esc(p.name) + '</b><span style="color:#94a3b8">(' + num(p.spotCount) + ')</span>'
+          + '<button type="button" class="btn xs pri" data-plan-apply="' + esc(p.id) + '">套用</button>'
+          + '<button type="button" class="btn xs gold" data-plan-go="' + esc(p.id) + '">套用+出發</button>'
+          + '<button type="button" style="background:none;border:none;color:#fda4af;cursor:pointer;font-size:11px" data-plan-del="' + esc(p.id) + '">✕</button></span>'
+        ).join('');
+        pc.querySelectorAll('[data-plan-apply]').forEach(b => b.onclick = () => applyCharSpotPlan(b.dataset.planApply, false));
+        pc.querySelectorAll('[data-plan-go]').forEach(b => b.onclick = () => applyCharSpotPlan(b.dataset.planGo, true));
+        pc.querySelectorAll('[data-plan-del]').forEach(b => b.onclick = () => deleteCharSpotPlan(b.dataset.planDel));
+      }
     }
     const q = String($('csm-search')?.value || '').trim().toLowerCase();
     const fHost = $('csm-flt-host')?.value || 'all';
@@ -12391,7 +12481,14 @@
       return true;
     });
     const tb = $('csm-tbody');
-    if (tb) {
+    const tbSig = csmFilteredChars.map(c => {
+      const ck = charSelKey(c);
+      const cs = c.charSpot || {};
+      const prof = st.spots?.[ck] || null;
+      return [ck, csmSelectedKeys.has(ck) ? 1 : 0, c.remoteNodeLabel || '', c.mapId ?? '', c.x ?? '', c.y ?? '', cs.assigned ? 1 : 0, cs.stage || '', spotRunState(cs), cs.primaryLabel || '', cs.backupEnabled ? 1 : 0, cs.backupLabel || '', cs.groupTag || prof?.groupTag || '', num(cs.priority, 5), spotDiagnosis(cs)].join(':');
+    }).join('|');
+    if (tb && tb.dataset.sig !== tbSig) {
+      tb.dataset.sig = tbSig;
       tb.innerHTML = csmFilteredChars.map(c => {
         const ck = charSelKey(c);
         const cs = c.charSpot || {};
@@ -18796,6 +18893,7 @@
         if (key !== 'all' && holo.mode === 'hosts') setHoloMode('2d');
         holo.lastMapPillSig = '';
         renderHoloMapPills();
+        holoMarkDirty();
       };
       return b;
     };
@@ -18872,10 +18970,8 @@
   function drawHoloFrame(ts) {
     holo.rafId = 0;
     if (!holo.open || document.hidden) return;
-    if (!holo.dragging && !holo.autoSpin && !holo.dirty && holo.lastDrawTs && (ts - holo.lastDrawTs) < 66) {
-      holo.rafId = requestAnimationFrame(drawHoloFrame);
-      return;
-    }
+    const isAnimating = !!(holo.dragging || holo.autoSpin || holo.lasso);
+    if (!isAnimating && !holo.dirty) return;
     holo.dirty = false;
     holo.lastDrawTs = ts;
     holo.t = ts * 0.001;
@@ -19187,7 +19283,9 @@
     }
 
     ctx.restore();
-    holo.rafId = requestAnimationFrame(drawHoloFrame);
+    if (holo.dragging || holo.autoSpin || holo.lasso || holo.dirty) {
+      holo.rafId = requestAnimationFrame(drawHoloFrame);
+    }
   }
 
   function holoStartLoop() {
@@ -19249,6 +19347,7 @@
       holoCv.classList.toggle('lasso', holo.lasso);
       holoCv.classList.toggle('grabbing', !holo.lasso);
       try { holoCv.setPointerCapture(ev.pointerId); } catch (_) {}
+      holoMarkDirty();
     });
     holoCv.addEventListener('pointermove', (ev) => {
       const rc = holoCv.getBoundingClientRect();
@@ -19263,12 +19362,15 @@
           holo.pitch = Math.max(0.18, Math.min(1.42, holo.pitch + dy * 0.007));
           holo.dragX1 = mx; holo.dragY1 = my;
         }
+        holoMarkDirty();
         return;
       }
+      const prevHovId = holo.hoveredNode?.c?.tabId || '';
       const hit = holoHitTest(mx, my);
       holo.hoveredNode = hit;
       holoCv.style.cursor = hit ? 'pointer' : 'grab';
       updateHoloTooltip(hit, mx, my);
+      if ((hit?.c?.tabId || '') !== prevHovId) holoMarkDirty();
     });
     holoCv.addEventListener('pointerup', (ev) => {
       if (!holo.dragging) return;
@@ -19288,6 +19390,7 @@
           }
         }
         if (added > 0) { persistSelection(); renderChars(); showToast('🎯 沙盤框選已勾選 ' + added + ' 隻角色'); }
+        holoMarkDirty();
         return;
       }
       if (!wasMoved) {
@@ -19306,8 +19409,14 @@
           }
         }
       }
+      holoMarkDirty();
     });
-    holoCv.addEventListener('pointerleave', () => { holo.hoveredNode = null; updateHoloTooltip(null, 0, 0); });
+    holoCv.addEventListener('pointerleave', () => {
+      const had = !!holo.hoveredNode;
+      holo.hoveredNode = null;
+      updateHoloTooltip(null, 0, 0);
+      if (had) holoMarkDirty();
+    });
     holoCv.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
       const rc = holoCv.getBoundingClientRect();
@@ -19323,18 +19432,19 @@
       ev.preventDefault();
       const factor = ev.deltaY > 0 ? 0.91 : 1.1;
       holo.zoom = Math.max(0.55, Math.min(2.35, holo.zoom * factor));
+      holoMarkDirty();
     }, { passive: false });
   }
   document.querySelectorAll('#holo-mode-seg button').forEach(b => { b.onclick = () => setHoloMode(b.dataset.hmode || '3d'); });
   if ($('btn-toggle-holo')) $('btn-toggle-holo').onclick = () => toggleHoloRadar();
   if ($('btn-holo-hide')) $('btn-holo-hide').onclick = () => toggleHoloRadar(false);
-  if ($('btn-holo-reset')) $('btn-holo-reset').onclick = () => { holo.yaw = 0.62; holo.pitch = 0.68; holo.zoom = 1.0; holo.mapFilter = 'all'; holo.lastMapPillSig = ''; renderHoloMapPills(); };
-  if ($('btn-holo-spin')) $('btn-holo-spin').onclick = () => { holo.autoSpin = !holo.autoSpin; $('btn-holo-spin').classList.toggle('pri', holo.autoSpin); };
+  if ($('btn-holo-reset')) $('btn-holo-reset').onclick = () => { holo.yaw = 0.62; holo.pitch = 0.68; holo.zoom = 1.0; holo.mapFilter = 'all'; holo.lastMapPillSig = ''; renderHoloMapPills(); holoMarkDirty(); };
+  if ($('btn-holo-spin')) $('btn-holo-spin').onclick = () => { holo.autoSpin = !holo.autoSpin; $('btn-holo-spin').classList.toggle('pri', holo.autoSpin); holoMarkDirty(); };
   if ($('btn-holo-rally')) $('btn-holo-rally').onclick = () => document.querySelector('[data-cmd="rally"]')?.click();
   if ($('btn-holo-wheel')) $('btn-holo-wheel').onclick = (ev) => openRadialWheel(ev.clientX || window.innerWidth / 2, Math.max(200, (ev.clientY || 220) + 120), null);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && holo.open) holoStartLoop(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && holo.open) holoMarkDirty(); });
   window.addEventListener('resize', () => {
-    if (holo.open) holoResizeCanvas();
+    if (holo.open) { holoResizeCanvas(); holoMarkDirty(); }
     if (typeof renderWebAnalytics === 'function') { renderWebKpiSparklines(true); if (anState.open) renderWebAnalytics(true); }
   });
   toggleHoloRadar(holo.open);

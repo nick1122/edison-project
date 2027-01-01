@@ -18,6 +18,15 @@ internal sealed class SnapshotInbox
     private BagCatalogState? _bags;
     private PetCatalogState? _pets;
     private List<HuntTeleportItem>? _destinations;
+    private List<CustomLocationItem>? _customLocations;
+    private List<CustomLocationItem>? _recentLocations;
+    private List<GroupAutoPresetItem>? _groupAutoPresets;
+    private List<HuntBookmarkItem>? _huntBookmarks;
+    private AccountFilterConfig? _accountFilter;
+    private Dictionary<string, CharSpotProfile>? _charSpotSpots;
+    private List<CharSpotPlanSummary>? _charSpotPlans;
+    private List<SpotPlanScheduleItem>? _charSpotPlanSchedules;
+    private bool _hasCharSpotsBaseline;
     private Dictionary<string, TabData> _current = new(StringComparer.Ordinal);
     private Dictionary<string, TabData> _next = new(StringComparer.Ordinal);
 
@@ -30,7 +39,11 @@ internal sealed class SnapshotInbox
 
     public void BeginStream()
     {
-        lock (_gate) _hasBaseline = false;
+        lock (_gate)
+        {
+            _hasBaseline = false;
+            _hasCharSpotsBaseline = false;
+        }
     }
 
     public bool OfferHttp(MonitorSnapshot frame, long version) =>
@@ -48,36 +61,78 @@ internal sealed class SnapshotInbox
             if (frame.Delta && (!_hasBaseline || !sameBoot)) return false;
             if ((_hasBaseline || httpVersion.HasValue) && sameBoot && frame.Now > 0 && frame.Now < _lastTime)
                 return false;
+            frame.Characters.RemoveAll(c => c == null);
+
+            bool isStream = !httpVersion.HasValue;
+            if (isStream)
+            {
+                if (frame.Delta && frame.CharSpots is { SpotsOmitted: true } && !_hasCharSpotsBaseline)
+                    return false;
+                _next.Clear();
+                foreach (var c in frame.Characters)
+                {
+                    if (string.IsNullOrWhiteSpace(c.TabId))
+                    {
+                        if (frame.Delta && c.OmitMask != 0) { _next.Clear(); return false; }
+                        continue;
+                    }
+                    if (frame.Delta && c.OmitMask != 0)
+                    {
+                        if (!_current.TryGetValue(c.TabId, out var prior))
+                        {
+                            _next.Clear();
+                            return false;
+                        }
+                        if (prior.Character == c.CharKey && prior.Node == c.RemoteNodeId)
+                        {
+                            if ((c.OmitMask & 1) != 0) c.BagInv ??= prior.Inventory;
+                            if ((c.OmitMask & 2) != 0) c.NativeAuto ??= prior.Auto;
+                            if ((c.OmitMask & 8) != 0) c.AutoLootItems ??= prior.Loot;
+                        }
+                    }
+                    _next[c.TabId] = new(c.CharKey, c.RemoteNodeId, c.BagInv, c.NativeAuto, c.AutoLootItems);
+                }
+                if (frame.Delta)
+                {
+                    frame.BagCatalog ??= _bags;
+                    frame.PetCatalog ??= _pets;
+                    frame.HuntTeleports ??= _destinations;
+                    frame.CustomLocations ??= _customLocations;
+                    frame.RecentLocations ??= _recentLocations;
+                    frame.GroupAutoPresets ??= _groupAutoPresets;
+                    frame.HuntBookmarks ??= _huntBookmarks;
+                    frame.AccountFilter ??= _accountFilter;
+                    if (frame.CharSpots is { SpotsOmitted: true } csDelta)
+                    {
+                        csDelta.Spots ??= _charSpotSpots;
+                        csDelta.Plans ??= _charSpotPlans;
+                        csDelta.PlanSchedules ??= _charSpotPlanSchedules;
+                    }
+                }
+                _bags = frame.BagCatalog;
+                _pets = frame.PetCatalog;
+                _destinations = frame.HuntTeleports;
+                _customLocations = frame.CustomLocations;
+                _recentLocations = frame.RecentLocations;
+                _groupAutoPresets = frame.GroupAutoPresets;
+                _huntBookmarks = frame.HuntBookmarks;
+                _accountFilter = frame.AccountFilter;
+                if (frame.CharSpots != null && !frame.CharSpots.SpotsOmitted)
+                {
+                    _charSpotSpots = frame.CharSpots.Spots;
+                    _charSpotPlans = frame.CharSpots.Plans;
+                    _charSpotPlanSchedules = frame.CharSpots.PlanSchedules;
+                    _hasCharSpotsBaseline = true;
+                }
+                (_current, _next) = (_next, _current);
+                _next.Clear();
+                _streamVersion++;
+            }
+
             _lastTime = frame.Now;
             _lastBootId = frame.BootId;
-            frame.Characters.RemoveAll(c => c == null);
             _pending = frame;
-            _hasBaseline = !httpVersion.HasValue;
-            if (!_hasBaseline) return true; // HTTP has no delta history.
-            _streamVersion++;
-            if (frame.Delta)
-            {
-                frame.BagCatalog ??= _bags;
-                frame.PetCatalog ??= _pets;
-                frame.HuntTeleports ??= _destinations;
-            }
-            _bags = frame.BagCatalog;
-            _pets = frame.PetCatalog;
-            _destinations = frame.HuntTeleports;
-            foreach (var c in frame.Characters)
-            {
-                if (string.IsNullOrWhiteSpace(c.TabId)) continue;
-                if (frame.Delta && c.OmitMask != 0 && _current.TryGetValue(c.TabId, out var prior) &&
-                    prior.Character == c.CharKey && prior.Node == c.RemoteNodeId)
-                {
-                    if ((c.OmitMask & 1) != 0) c.BagInv ??= prior.Inventory;
-                    if ((c.OmitMask & 2) != 0) c.NativeAuto ??= prior.Auto;
-                    if ((c.OmitMask & 8) != 0) c.AutoLootItems ??= prior.Loot;
-                }
-                _next[c.TabId] = new(c.CharKey, c.RemoteNodeId, c.BagInv, c.NativeAuto, c.AutoLootItems);
-            }
-            (_current, _next) = (_next, _current);
-            _next.Clear();
+            _hasBaseline = isStream;
             return true;
         }
     }

@@ -53,7 +53,8 @@ function getLinuxExtraChromeFlags() {
     if (typeof fs.statfsSync === 'function') {
       const st = fs.statfsSync('/dev/shm');
       const totalMb = (Number(st.blocks) * Number(st.bsize)) / (1024 * 1024);
-      if (Number.isFinite(totalMb) && totalMb >= 512) return [];
+      // Only rely on /dev/shm when >= 4096 MB (smaller shm partitions can SIGBUS under 15-30 Canvas/Mojo tabs)
+      if (Number.isFinite(totalMb) && totalMb >= 4096) return [];
     }
   } catch (_) {}
   return ['--disable-dev-shm-usage'];
@@ -294,6 +295,10 @@ function buildChromeArgs(manifest, chromeProfile, targetUrl, item = null) {
   if (lang && /^[a-zA-Z0-9_-]{2,16}$/.test(lang)) args.push(`--lang=${lang}`);
   const winSize = String(item?.windowSize || manifest?.windowSize || '').trim();
   if (winSize && /^\d{3,4},\d{3,4}$/.test(winSize)) args.push(`--window-size=${winSize}`);
+  const maxOldSpaceMb = Math.round(Number(item?.maxOldSpaceMb ?? manifest?.maxOldSpaceMb ?? 640));
+  if (Number.isFinite(maxOldSpaceMb) && maxOldSpaceMb >= 256 && maxOldSpaceMb <= 4096) {
+    args.push(`--js-flags=--max-old-space-size=${maxOldSpaceMb}`);
+  }
   if (!IS_WIN) args.push(...getLinuxExtraChromeFlags());
   if (targetUrl) args.push(targetUrl);
   return args;
@@ -390,6 +395,9 @@ function runVerify(manifest, liveTabs, gui) {
     console.log(`  ${String(it.code).padEnd(8)} | ${it.charName.padEnd(10)} | ${it.account.padEnd(10)} | ${profLabel.padEnd(19)} | ${notes.join(' · ')}`);
   }
 
+  if (manifest.proxyServer && !manifest.isolatedUserDataDir) {
+    issues.push('設定檔指定了 proxyServer 但未設定 isolatedUserDataDir，若系統已有 Chrome 開啟可能會被 Singleton 忽略代理與抗節流參數');
+  }
   let overTag = 0, overIp = 0;
   for (const [tag, cnt] of tagCounts) if (cnt > 3) { overTag++; issues.push(`裝置指紋 ${tag} 超標 (${cnt}/3)`); }
   for (const [ip, cnt] of ipCounts) if (cnt > 3) { overIp++; issues.push(`出口 IP ${ip} 超標 (${cnt}/3)`); }

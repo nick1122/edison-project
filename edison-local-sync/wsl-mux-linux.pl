@@ -4,7 +4,7 @@
 use strict;
 use warnings;
 use IO::Socket::INET;
-use IO::Select;
+use IO::Poll qw(POLLIN POLLOUT POLLHUP POLLERR);
 use IPC::Open2;
 use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
 use Socket qw(IPPROTO_TCP TCP_NODELAY);
@@ -54,20 +54,32 @@ my %conns;      # id => { sock, wq, woff, wbytes, eof_in, eof_out, close_after_f
 my %fd_to_id;   # fileno => id
 my $next_id = 1;
 
-my $rset = IO::Select->new();
-my $wset = IO::Select->new();
+my $poll = IO::Poll->new();
 my $server_in_rset = 0;
 my $w_in_in_wset = 0;
 my $clients_reading = 1;
+
+sub sync_fh_poll {
+    my ($fh, $want_r, $want_w) = @_;
+    return if !defined $fh;
+    my $mask = 0;
+    $mask |= POLLIN  if $want_r;
+    $mask |= POLLOUT if $want_w;
+    if ($mask) {
+        $poll->mask($fh => $mask);
+    } else {
+        eval { $poll->remove($fh); };
+    }
+}
 
 sub set_w_in_watch {
     my ($want) = @_;
     return if !defined $w_in;
     if ($want && !$w_in_in_wset) {
-        $wset->add($w_in);
+        $poll->mask($w_in => POLLOUT);
         $w_in_in_wset = 1;
     } elsif (!$want && $w_in_in_wset) {
-        $wset->remove($w_in);
+        eval { $poll->remove($w_in); };
         $w_in_in_wset = 0;
     }
 }
@@ -75,10 +87,10 @@ sub set_w_in_watch {
 sub set_server_watch {
     my ($want) = @_;
     if ($want && !$server_in_rset) {
-        $rset->add($server);
+        $poll->mask($server => POLLIN);
         $server_in_rset = 1;
     } elsif (!$want && $server_in_rset) {
-        $rset->remove($server);
+        eval { $poll->remove($server); };
         $server_in_rset = 0;
     }
 }
@@ -90,11 +102,11 @@ sub sync_client_read_bp {
     for my $id (keys %conns) {
         my $c = $conns{$id};
         if ($want && !$c->{eof_in} && !$c->{in_rset}) {
-            $rset->add($c->{sock});
             $c->{in_rset} = 1;
+            sync_fh_poll($c->{sock}, $c->{in_rset}, $c->{in_wset});
         } elsif (!$want && $c->{in_rset}) {
-            $rset->remove($c->{sock});
             $c->{in_rset} = 0;
+            sync_fh_poll($c->{sock}, $c->{in_rset}, $c->{in_wset});
         }
     }
 }
@@ -130,8 +142,8 @@ sub enqueue_conn_data {
     push @{ $c->{wq} }, $body;
     $c->{wbytes} += $blen;
     if (!$c->{in_wset}) {
-        $wset->add($c->{sock});
         $c->{in_wset} = 1;
+        sync_fh_poll($c->{sock}, $c->{in_rset}, $c->{in_wset});
     }
 }
 
@@ -139,8 +151,11 @@ sub drop_conn {
     my ($id, $notify_worker) = @_;
     my $c = delete $conns{$id};
     return unless $c;
-    if ($c->{in_rset}) { eval { $rset->remove($c->{sock}); }; $c->{in_rset} = 0; }
-    if ($c->{in_wset}) { eval { $wset->remove($c->{sock}); }; $c->{in_wset} = 0; }
+    if ($c->{in_rset} || $c->{in_wset}) {
+        eval { $poll->remove($c->{sock}); };
+        $c->{in_rset} = 0;
+        $c->{in_wset} = 0;
+    }
     my $fn = fileno($c->{sock});
     delete $fd_to_id{$fn} if defined $fn;
     eval { close($c->{sock}); };
@@ -154,11 +169,11 @@ sub reset_worker {
         drop_conn($id, 0);
     }
     if (defined $w_in)  {
-        if ($w_in_in_wset) { eval { $wset->remove($w_in); }; $w_in_in_wset = 0; }
+        if ($w_in_in_wset) { eval { $poll->remove($w_in); }; $w_in_in_wset = 0; }
         eval { close($w_in); };  $w_in  = undef;
     }
     if (defined $w_out) {
-        eval { $rset->remove($w_out); };
+        eval { $poll->remove($w_out); };
         eval { close($w_out); }; $w_out = undef;
     }
     set_server_watch(0);
@@ -171,7 +186,11 @@ sub reset_worker {
         }
         if (!$reaped) {
             kill('KILL', $w_pid);
-            waitpid($w_pid, 0);
+            # Bounded non-blocking reap so a D-state WSL interop child never wedges the mux forever
+            for (1..6) {
+                last if waitpid($w_pid, WNOHANG) > 0;
+                select(undef, undef, undef, 0.05);
+            }
         }
         $w_pid = undef;
     }
@@ -194,8 +213,8 @@ sub spawn_worker {
     binmode($w_in);
     set_nonblock($w_out);
     set_nonblock($w_in);
-    $rset = IO::Select->new($w_out);
-    $wset = IO::Select->new();
+    $poll = IO::Poll->new();
+    $poll->mask($w_out => POLLIN);
     $server_in_rset = 0;
     $w_in_in_wset = 0;
     $clients_reading = 1;
@@ -229,10 +248,12 @@ while (1) {
     set_w_in_watch(($w_woff < length($w_wbuf)) ? 1 : 0);
     sync_client_read_bp();
 
-    my ($rready, $wready) = IO::Select->select($rset, $wset, undef, 0.25);
+    my $nready = $poll->poll(0.25);
+    my @rready = $nready > 0 ? $poll->handles(POLLIN | POLLHUP | POLLERR) : ();
+    my @wready = $nready > 0 ? $poll->handles(POLLOUT) : ();
 
-    if ($rready) {
-        RREADY: for my $fh (@$rready) {
+    if (@rready) {
+        RREADY: for my $fh (@rready) {
             if ($fh == $server) {
                 next RREADY unless defined $w_pid;
                 while ($w_q_bytes < $MAX_W_QUEUED && scalar(keys %conns) < $MAX_CONNS && (my $client = $server->accept())) {
@@ -242,7 +263,7 @@ while (1) {
                     my $id = $next_id++;
                     $next_id = 1 if $next_id > 0x7fffffff;
                     my $add_r = $clients_reading ? 1 : 0;
-                    $rset->add($client) if $add_r;
+                    $poll->mask($client => POLLIN) if $add_r;
                     $conns{$id} = { sock => $client, wq => [], woff => 0, wbytes => 0, eof_in => 0, eof_out => 0, close_after_flush => 0, half_at => 0, in_rset => $add_r, in_wset => 0 };
                     $fd_to_id{fileno($client)} = $id;
                     queue_worker('O', $id, '');
@@ -320,7 +341,7 @@ while (1) {
                         last;
                     } elsif ($n == 0) {
                         $c->{eof_in} = 1;
-                        if ($c->{in_rset}) { eval { $rset->remove($c->{sock}); }; $c->{in_rset} = 0; }
+                        if ($c->{in_rset}) { $c->{in_rset} = 0; sync_fh_poll($c->{sock}, $c->{in_rset}, $c->{in_wset}); }
                         $c->{half_at} ||= time();
                         queue_worker('E', $id, '');
                         drop_conn($id, 0) if $c->{eof_out} && $c->{wbytes} == 0;
@@ -334,8 +355,8 @@ while (1) {
         }
     }
 
-    if (defined $w_pid && $wready) {
-        for my $fh (@$wready) {
+    if (defined $w_pid && @wready) {
+        for my $fh (@wready) {
             if (defined $w_in && $fh == $w_in) {
                 pull_next_wbuf();
                 while ($w_woff < length($w_wbuf)) {
@@ -378,7 +399,7 @@ while (1) {
                     }
                 }
                 if (exists $conns{$id} && $c->{wbytes} == 0) {
-                    if ($c->{in_wset}) { eval { $wset->remove($c->{sock}); }; $c->{in_wset} = 0; }
+                    if ($c->{in_wset}) { $c->{in_wset} = 0; sync_fh_poll($c->{sock}, $c->{in_rset}, $c->{in_wset}); }
                     if ($c->{eof_out}) {
                         eval { shutdown($c->{sock}, 1); };
                         drop_conn($id, 0) if $c->{eof_in} || $c->{close_after_flush};

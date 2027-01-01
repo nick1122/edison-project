@@ -190,17 +190,30 @@ function compactBridgeRows(rows, sent, next) {
     const old = sent.get(row.tabId);
     const base = old?.epoch === state.epoch && old?.wireKey === row.charKey ? old : null;
     const keys = Object.create(null);
+    const refs = Object.create(null);
     const patch = { tabId: row.tabId, charKey: row.charKey, _omit: row._omit || 0 };
     for (const key of Object.keys(row)) {
       const val = row[key];
       if (key === '_omit' || val === undefined) continue;
       if (bridgeHeavyKeys.has(key)) { patch[key] = val; continue; }
-      const sig = val && typeof val === 'object' ? JSON.stringify(val) : val;
-      // Retain a type tag for JSON strings such as "[]" versus real arrays.
-      keys[key] = typeof val === 'string' ? ':' + val : sig;
-      if (base?.wireFields?.[key] !== keys[key]) patch[key] = val;
+      if (val && typeof val === 'object') {
+        refs[key] = val;
+        if (base?.wireRefs?.[key] === val) {
+          keys[key] = base.wireFields[key];
+          continue;
+        }
+        const sig = JSON.stringify(val);
+        keys[key] = sig;
+        if (base?.wireFields?.[key] !== sig) patch[key] = val;
+      } else {
+        // Retain a type tag for JSON strings such as "[]" versus real arrays.
+        const sig = typeof val === 'string' ? ':' + val : val;
+        keys[key] = sig;
+        if (base?.wireFields?.[key] !== sig) patch[key] = val;
+      }
     }
     state.wireFields = keys;
+    state.wireRefs = refs;
     state.wireKey = row.charKey;
     state.wireSeq = (base?.wireSeq || 0) + 1;
     if (!base?.wireSeq) return { ...row, _rev: 1 };
@@ -264,9 +277,14 @@ function makePaths(baseDataDir) {
   };
 }
 
+const ensuredDirsCache = new Set();
 function ensureDirs(p = makePaths()) {
+  const key = p.dataDir + '\0' + p.backupDir;
+  if (ensuredDirsCache.has(key)) return;
   fs.mkdirSync(p.dataDir, { recursive: true });
   fs.mkdirSync(p.backupDir, { recursive: true });
+  if (ensuredDirsCache.size > 64) ensuredDirsCache.clear();
+  ensuredDirsCache.add(key);
 }
 
 const writeGenByPath = new Map();
@@ -370,6 +388,32 @@ function flushInFlightAsyncWritesSync(dirPrefix = '') {
       try { if (fs.existsSync(entry.tmpPath)) fs.unlinkSync(entry.tmpPath); } catch (_) {}
     }
   }
+}
+
+const backupAsyncInFlight = new Set();
+function rotateBackupsAsync(srcFile, prefix, backupDir = BACKUP_DIR) {
+  const nowMono = monotonicMs();
+  const prevMono = lastBackupAtByPrefix.get(prefix) || 0;
+  if (prevMono > 0 && (nowMono - prevMono) < BACKUP_MIN_GAP_MS) return;
+  if (backupAsyncInFlight.has(prefix)) return;
+  lastBackupAtByPrefix.set(prefix, nowMono);
+  backupAsyncInFlight.add(prefix);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const dst = path.join(backupDir, prefix + '-' + stamp + '.json');
+  const corruptPrefix = prefix + '-corrupt-';
+  fs.promises.copyFile(srcFile, dst)
+    .then(() => fs.promises.readdir(backupDir))
+    .then(async (list) => {
+      const files = list
+        .filter(f => f.startsWith(prefix + '-') && !f.startsWith(corruptPrefix) && f.endsWith('.json'))
+        .sort();
+      while (files.length > MAX_BACKUPS) {
+        const old = files.shift();
+        try { await fs.promises.unlink(path.join(backupDir, old)); } catch (_) {}
+      }
+    })
+    .catch(() => {})
+    .finally(() => { backupAsyncInFlight.delete(prefix); });
 }
 
 function rotateBackups(srcFile, prefix, backupDir = BACKUP_DIR) {
@@ -1095,10 +1139,37 @@ function sendText(res, status, contentType, body, extraHeaders = null) {
   } catch (_) {}
 }
 
+function refreshScriptSnapshotAsync(filePath, cacheRef) {
+  if (!filePath || !cacheRef || cacheRef.refreshing) return;
+  cacheRef.refreshing = true;
+  fs.promises.stat(filePath).then(async (st) => {
+    if (cacheRef.entry && cacheRef.entry.filePath === filePath && cacheRef.entry.mtimeMs === st.mtimeMs && cacheRef.entry.size === st.size) {
+      return;
+    }
+    const buf = await fs.promises.readFile(filePath);
+    const headText = buf.subarray(0, 8192).toString('utf8');
+    if (st.size > 50000 && !/EDISON_VERSION\s*=/.test(headText) && cacheRef.entry) return;
+    const sha1 = crypto.createHash('sha1').update(buf).digest('hex');
+    const version = (/EDISON_VERSION\s*=\s*['"]([^'"]+)['"]/.exec(headText)?.[1]) || (/@version\s+(\S+)/.exec(headText)?.[1]) || 'unknown';
+    const coreAbi = (/EDISON_CORE_ABI\s*=\s*['"]([^'"]+)['"]/.exec(headText)?.[1]) || '';
+    const gzBuf = await new Promise((resolve) => {
+      zlib.gzip(buf, { level: 6 }, (err, out) => resolve(err ? null : out));
+    });
+    cacheRef.entry = { filePath, buf, gzBuf, etag: '"' + sha1 + '"', version, coreAbi, sha1, size: st.size, byteLen: buf.length, mtimeMs: st.mtimeMs };
+  }).catch(() => {}).finally(() => { cacheRef.refreshing = false; });
+}
+
 function readScriptSnapshot(filePath, cacheRef, forceCheck = false) {
   if (!filePath) return null;
   const nowMono = monotonicMs();
-  if (!forceCheck && cacheRef.entry && cacheRef.entry.filePath === filePath && cacheRef.checkedMono > 0 && (nowMono - cacheRef.checkedMono) < 1500) {
+  if (!forceCheck && cacheRef.entry && cacheRef.entry.filePath === filePath) {
+    if (cacheRef.checkedMono > 0 && (nowMono - cacheRef.checkedMono) < 1500) {
+      return cacheRef.entry;
+    }
+    // Non-blocking background stat/read/gzip refresh when a warm entry already exists
+    cacheRef.checkedMono = nowMono;
+    cacheRef.checkedAt = Date.now();
+    refreshScriptSnapshotAsync(filePath, cacheRef);
     return cacheRef.entry;
   }
   cacheRef.checkedMono = nowMono;
@@ -1311,20 +1382,25 @@ function startServer(opts = {}) {
   const redactErrSecrets = (s) => String(s || '')
     .replace(/([?&](?:tk|token|key|api_key|apikey)=)[^&\s"']+/gi, '$1[REDACTED]')
     .replace(/\b(Bearer|x-api-key)\s+[^\s"']+/gi, '$1 [REDACTED]');
+  let errorLogWriteChain = Promise.resolve();
   const recordServerError = (kind, err) => {
     eventLog.add('error', 'system', kind, '監控服務發生例外', null, { reason: err?.code || err?.name || 'Error' });
     const nowE = Date.now();
     const msg = redactErrSecrets(err?.stack || err?.message || err || 'unknown').slice(0, 500);
     stabilityState.lastErrorAt = nowE;
     stabilityState.lastErrorMsg = redactErrSecrets(kind + ': ' + String(err?.message || err || 'unknown')).slice(0, 140);
-    try {
-      if (fs.existsSync(errorLogFile) && fs.statSync(errorLogFile).size > 1048576) {
-        const bak = errorLogFile + '.1';
-        try { if (fs.existsSync(bak)) fs.unlinkSync(bak); } catch (_) {}
-        try { fs.renameSync(errorLogFile, bak); } catch (_) {}
-      }
-      fs.appendFileSync(errorLogFile, `[${new Date(nowE).toISOString()}] [${kind}] ${msg}\n`, { mode: 0o600 });
-    } catch (_) {}
+    const line = `[${new Date(nowE).toISOString()}] [${kind}] ${msg}\n`;
+    errorLogWriteChain = errorLogWriteChain.then(async () => {
+      try {
+        const st = await fs.promises.stat(errorLogFile).catch(() => null);
+        if (st && st.size > 1048576) {
+          const bak = errorLogFile + '.1';
+          try { await fs.promises.unlink(bak); } catch (_) {}
+          try { await fs.promises.rename(errorLogFile, bak); } catch (_) {}
+        }
+        await fs.promises.appendFile(errorLogFile, line, { mode: 0o600 });
+      } catch (_) {}
+    });
   };
   // Clean orphaned .tmp files left by sudden power loss / crash
   try {
@@ -1485,23 +1561,42 @@ function startServer(opts = {}) {
   let moveAllGen = 0;
   const monitorUrlAutoPushed = new Map();
   const monitorIdentityHinted = new Map();
-  let monitorShortcutsCache = { loadedAt: 0, accounts: [] };
+  let monitorShortcutsCache = { loadedAt: 0, accounts: [], refreshing: false };
   const readLocalChromeShortcuts = (now = Date.now()) => {
-    if ((now - monitorShortcutsCache.loadedAt) < 15000) return monitorShortcutsCache.accounts;
-    monitorShortcutsCache.loadedAt = now;
+    if (monitorShortcutsCache.loadedAt > 0 && (now - monitorShortcutsCache.loadedAt) < 20000) return monitorShortcutsCache.accounts;
     const cands = [
       path.join(paths.dataDir, 'chrome-shortcuts.json'),
       path.join(__dirname, 'data', 'chrome-shortcuts.json')
     ];
-    for (const fp of cands) {
-      try {
-        if (!fs.existsSync(fp)) continue;
-        const j = JSON.parse(fs.readFileSync(fp, 'utf8'));
-        if (Array.isArray(j?.accounts) && j.accounts.length) {
-          monitorShortcutsCache.accounts = j.accounts;
-          return j.accounts;
+    if (monitorShortcutsCache.loadedAt === 0) {
+      monitorShortcutsCache.loadedAt = now;
+      for (const fp of cands) {
+        try {
+          if (!fs.existsSync(fp)) continue;
+          const j = JSON.parse(fs.readFileSync(fp, 'utf8'));
+          if (Array.isArray(j?.accounts) && j.accounts.length) {
+            monitorShortcutsCache.accounts = j.accounts;
+            return j.accounts;
+          }
+        } catch (_) {}
+      }
+      return monitorShortcutsCache.accounts;
+    }
+    if (!monitorShortcutsCache.refreshing) {
+      monitorShortcutsCache.loadedAt = now;
+      monitorShortcutsCache.refreshing = true;
+      (async () => {
+        for (const fp of cands) {
+          try {
+            const raw = await fs.promises.readFile(fp, 'utf8');
+            const j = JSON.parse(raw);
+            if (Array.isArray(j?.accounts) && j.accounts.length) {
+              monitorShortcutsCache.accounts = j.accounts;
+              break;
+            }
+          } catch (_) {}
         }
-      } catch (_) {}
+      })().finally(() => { monitorShortcutsCache.refreshing = false; });
     }
     return monitorShortcutsCache.accounts;
   };
@@ -2230,7 +2325,9 @@ function startServer(opts = {}) {
       ensureDirs(paths);
       sortCustomLocations(monitorCustomLocations);
       customLocationsRev++;
-      atomicWriteFile(monitorCustomLocationsFile, JSON.stringify({ version: 2, updatedAt: Date.now(), items: monitorCustomLocations.slice(0, 60), recent: monitorRecentLocations.slice(0, 12) }, null, 2) + '\n');
+      const payload = JSON.stringify({ version: 2, updatedAt: Date.now(), items: monitorCustomLocations.slice(0, 60), recent: monitorRecentLocations.slice(0, 12) }, null, 2) + '\n';
+      if (auto) atomicWriteFileAsync(monitorCustomLocationsFile, payload, { durable: false }).catch(() => {});
+      else atomicWriteFile(monitorCustomLocationsFile, payload);
       corruptLockedFiles.delete(monitorCustomLocationsFile);
       return true;
     } catch (_) { return false; }
@@ -2986,14 +3083,21 @@ function startServer(opts = {}) {
     _spotStateRev++;
     try {
       ensureDirs(paths);
-      atomicWriteFile(monitorCharSpotsFile, JSON.stringify({
+      const payload = JSON.stringify({
         version: 2,
         updatedAt: Date.now(),
         config: monitorCharSpotsState.config,
         spots: monitorCharSpotsState.spots,
         plans: monitorCharSpotsState.plans,
         planSchedules: monitorCharSpotsState.planSchedules || []
-      }, null, 2) + '\n');
+      }, null, 2) + '\n';
+      if (auto) {
+        atomicWriteFileAsync(monitorCharSpotsFile, payload, { durable: false }).catch((err) => {
+          eventLog.add('error', 'system', 'spot-save', '練功設定儲存失敗', null, { reason: err?.code });
+        });
+      } else {
+        atomicWriteFile(monitorCharSpotsFile, payload);
+      }
       corruptLockedFiles.delete(monitorCharSpotsFile);
       return true;
     } catch (err) {
@@ -4761,7 +4865,9 @@ function startServer(opts = {}) {
     try {
       ensureDirs(paths);
       const clean = aiSchedules.slice(0, 20).map(s => { const { _running, ...rest } = s; return rest; });
-      atomicWriteFile(monitorAiSchedulesFile, JSON.stringify({ version: 1, updatedAt: Date.now(), items: clean }, null, 2) + '\n');
+      const payload = JSON.stringify({ version: 1, updatedAt: Date.now(), items: clean }, null, 2) + '\n';
+      if (auto) atomicWriteFileAsync(monitorAiSchedulesFile, payload, { durable: false }).catch(() => {});
+      else atomicWriteFile(monitorAiSchedulesFile, payload);
       corruptLockedFiles.delete(monitorAiSchedulesFile);
       return true;
     } catch (_) { return false; }
@@ -4816,7 +4922,9 @@ function startServer(opts = {}) {
     if (auto && corruptLockedFiles.has(monitorAiAutopilotFile)) return false;
     try {
       ensureDirs(paths);
-      atomicWriteFile(monitorAiAutopilotFile, JSON.stringify({ ...aiAutopilot, recentActions: (aiAutopilot.recentActions || []).slice(0, 40), updatedAt: aiAutopilot.updatedAt || Date.now() }, null, 2) + '\n');
+      const payload = JSON.stringify({ ...aiAutopilot, recentActions: (aiAutopilot.recentActions || []).slice(0, 40), updatedAt: aiAutopilot.updatedAt || Date.now() }, null, 2) + '\n';
+      if (auto) atomicWriteFileAsync(monitorAiAutopilotFile, payload, { durable: false }).catch(() => {});
+      else atomicWriteFile(monitorAiAutopilotFile, payload);
       corruptLockedFiles.delete(monitorAiAutopilotFile);
       return true;
     } catch (_) { return false; }
@@ -10504,21 +10612,25 @@ function startServer(opts = {}) {
 
     const mem = process.memoryUsage();
     const loaderSnap = readScriptSnapshot(loaderScriptFile, loaderCache);
-    if (!buildMonitorSnapshot._bkCache || (now - buildMonitorSnapshot._bkCache.at) >= 10000) {
-      let bkCount = 0, bkLatestAt = 0, bkLatestName = '';
-      try {
-        if (fs.existsSync(paths.backupDir)) {
-          const files = fs.readdirSync(paths.backupDir).filter(f => f.endsWith('.json'));
+    if (!buildMonitorSnapshot._bkCache) {
+      buildMonitorSnapshot._bkCache = { at: 0, count: 0, latestAt: 0, latestName: '', refreshing: false };
+    }
+    if (!buildMonitorSnapshot._bkCache.refreshing && (now - buildMonitorSnapshot._bkCache.at) >= 15000) {
+      buildMonitorSnapshot._bkCache.at = now;
+      buildMonitorSnapshot._bkCache.refreshing = true;
+      (async () => {
+        let bkCount = 0, bkLatestAt = 0, bkLatestName = '';
+        try {
+          const allFiles = await fs.promises.readdir(paths.backupDir);
+          const files = allFiles.filter(f => f.endsWith('.json'));
           bkCount = files.length;
-          for (const f of files) {
-            try {
-              const st = fs.statSync(path.join(paths.backupDir, f));
-              if (st.mtimeMs > bkLatestAt) { bkLatestAt = Math.round(st.mtimeMs); bkLatestName = f; }
-            } catch (_) {}
+          const stats = await Promise.all(files.map(f => fs.promises.stat(path.join(paths.backupDir, f)).then(st => ({ f, st })).catch(() => null)));
+          for (const item of stats) {
+            if (item && item.st.mtimeMs > bkLatestAt) { bkLatestAt = Math.round(item.st.mtimeMs); bkLatestName = item.f; }
           }
-        }
-      } catch (_) {}
-      buildMonitorSnapshot._bkCache = { at: now, count: bkCount, latestAt: bkLatestAt, latestName: bkLatestName };
+        } catch (_) {}
+        buildMonitorSnapshot._bkCache = { at: Date.now(), count: bkCount, latestAt: bkLatestAt, latestName: bkLatestName, refreshing: false };
+      })().catch(() => { if (buildMonitorSnapshot._bkCache) buildMonitorSnapshot._bkCache.refreshing = false; });
     }
     const bkMeta = buildMonitorSnapshot._bkCache;
     const secretTot = Object.keys(secretsState.profileSecrets || {}).length + Object.keys(secretsState.accountSecrets || {}).length;
@@ -11382,8 +11494,8 @@ function startServer(opts = {}) {
   // One timer serves both UI and bridge clients. A client inside its rate
   // limit remains pending until it receives the last change in the burst.
   const nextMonitorPushAt = mc => (mc.lastSentMono || 0) + (mc.isBridge
-    ? (mc.pending === 2 ? 160 : 480)
-    : (mc.pending === 2 ? 140 : 360));
+    ? (mc.pending === 2 ? 180 : 500)
+    : (mc.pending === 2 ? 180 : 380));
   const __pushClockNow = () => (typeof monotonicMs === 'function' ? monotonicMs() : Date.now());
   const armMonitorPush = due => {
     if (!Number.isFinite(due) || (monitorPushTimer && monitorPushDueAt <= due)) return;
@@ -11435,6 +11547,10 @@ function startServer(opts = {}) {
         if (pendingCommit.huntTpRev !== undefined) mc.huntTpRev = pendingCommit.huntTpRev;
         if (pendingCommit.bagCatRev !== undefined) mc.bagCatRev = pendingCommit.bagCatRev;
         if (pendingCommit.petCatRev !== undefined) mc.petCatRev = pendingCommit.petCatRev;
+        if (pendingCommit.locSig !== undefined) mc.locSig = pendingCommit.locSig;
+        if (pendingCommit.spotCfgRev !== undefined) mc.spotCfgRev = pendingCommit.spotCfgRev;
+        if (pendingCommit.presetsSig !== undefined) mc.presetsSig = pendingCommit.presetsSig;
+        if (pendingCommit.acctFltSig !== undefined) mc.acctFltSig = pendingCommit.acctFltSig;
       }
       return true;
     }
@@ -11491,13 +11607,36 @@ function startServer(opts = {}) {
     if (!isInitial && mc.bagCatRev === curBagCatRev) delete out.bagCatalog;
     if (!isInitial && mc.petCatRev === curPetCatRev) delete out.petCatalog;
     if (!isInitial && mc.huntTpRev === curHuntTpRev) delete out.huntTeleports;
+    let curLocSig, curSpotCfgRev, curPresetsSig, curAcctFltSig;
+    if (mc.useExtDelta) {
+      curLocSig = `${customLocationsRev}:${spotHistoryRev}:${monitorRecentLocations.length}:${monitorRecentLocations[0]?.at || 0}`;
+      curSpotCfgRev = _spotStateRev;
+      const gaArr = Array.isArray(fullSnap.groupAutoPresets) ? fullSnap.groupAutoPresets : [];
+      const hbArr = Array.isArray(fullSnap.huntBookmarks) ? fullSnap.huntBookmarks : [];
+      curPresetsSig = `${gaArr.length}:${gaArr.map(p => `${p?.name || ''}:${p?.updatedAt || 0}`).join(',')}|${hbArr.length}:${hbArr.map(b => `${b?.name || ''}:${b?.mapId ?? ''}:${b?.x ?? ''}:${b?.y ?? ''}`).join(',')}`;
+      const af = fullSnap.accountFilter;
+      curAcctFltSig = af ? `${af.enabled ? 1 : 0}:${af.updatedAt || 0}:${Array.isArray(af.keys) ? af.keys.join(',') : ''}:${Array.isArray(af.known) ? af.known.length : 0}` : '';
+      if (!isInitial) {
+        if (mc.locSig === curLocSig) { delete out.customLocations; delete out.recentLocations; }
+        if (mc.presetsSig === curPresetsSig) { delete out.groupAutoPresets; delete out.huntBookmarks; }
+        if (mc.acctFltSig === curAcctFltSig) { delete out.accountFilter; }
+        if (out.charSpots && mc.spotCfgRev === curSpotCfgRev) {
+          const csSlim = { ...out.charSpots, _spotsOmitted: true };
+          delete csSlim.spots;
+          delete csSlim.plans;
+          delete csSlim.planSchedules;
+          out.charSpots = csSlim;
+        }
+      }
+    }
     return {
       snap: out,
       pendingCommit: {
         sentHeavy: nextSent,
         bagCatRev: curBagCatRev,
         petCatRev: curPetCatRev,
-        huntTpRev: curHuntTpRev
+        huntTpRev: curHuntTpRev,
+        ...(mc.useExtDelta ? { locSig: curLocSig, spotCfgRev: curSpotCfgRev, presetsSig: curPresetsSig, acctFltSig: curAcctFltSig } : {})
       }
     };
   };
@@ -13625,6 +13764,7 @@ function startServer(opts = {}) {
       }
     }
     setImmediate(() => {
+      try { getSharedCoordChars(now); } catch (_) {}
       runServerAutoReviveTick(now).catch(() => {});
       runSustainedModeCoordinator(now).catch(() => {});
       runSpotPlanSchedulesTick(now);
@@ -13701,6 +13841,16 @@ function startServer(opts = {}) {
       if (monitorSustainedTrack.size > 300) {
         for (const [sk, rec] of monitorSustainedTrack) {
           if (!rec || (now - (rec.lastDriftAt || rec.lastDispatchAt || 0)) > 86400000) monitorSustainedTrack.delete(sk);
+        }
+      }
+      if (monitorCharSpotTrack.size > 300) {
+        for (const [sk, rec] of monitorCharSpotTrack) {
+          const ts = Math.max(Number(rec?.lastDispatchAt) || 0, Number(rec?.lastDriftAt) || 0, Number(rec?.lastArrivedAt) || 0, Number(rec?.updatedAt) || 0);
+          if (!rec || (ts > 0 && (now - ts) > 86400000)) monitorCharSpotTrack.delete(sk);
+        }
+        while (monitorCharSpotTrack.size > 300) {
+          const fk = monitorCharSpotTrack.keys().next().value;
+          if (fk !== undefined) monitorCharSpotTrack.delete(fk); else break;
         }
       }
       for (const [tk, rec] of treasureSeenLootByChar) {
@@ -14441,12 +14591,21 @@ function startServer(opts = {}) {
       }
       if (raw.petState !== undefined) {
         const ps = rec.petState ? JSON.stringify(rec.petState) : '';
-        if (ps !== hv.petStr) { hv.petStr = ps; hv.petRev++; petStateChanged = true; }
+        if (ps !== hv.petStr) {
+          const prevPetStruct = hv.petStructSig || '';
+          const curPetStruct = rec.petState
+            ? `${rec.petState.activeCount || 0}:${rec.petState.stashedCount || 0}:${rec.petState.deadCount || 0}:${rec.petState.hungryCount || 0}:${rec.petState.reviveOn ? 1 : 0}:${rec.petState.summonOn ? 1 : 0}`
+            : '';
+          hv.petStr = ps;
+          hv.petStructSig = curPetStruct;
+          hv.petRev++;
+          if (curPetStruct !== prevPetStruct) petStateChanged = true;
+        }
       }
       if (lootSigCur !== hv.lootSig) { hv.lootSig = lootSigCur; hv.lootRev = (hv.lootRev || 0) + 1; }
     }
     const anchorMovedUrgent = !!(prev && (rec.followAnchor || prev.followAnchor) && (prev.x !== rec.x || prev.y !== rec.y || prev.walking !== rec.walking || Number(prev.lastTransit?.at || 0) !== Number(rec.lastTransit?.at || 0)));
-    const urgentChange = petStateChanged || anchorMovedUrgent || !prev || prev.inWorld !== rec.inWorld || prev.loginStage !== rec.loginStage || prev.reconnecting !== rec.reconnecting || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage || prev.groupHuntStage !== rec.groupHuntStage || prev.groupHuntOutcome !== rec.groupHuntOutcome || prev.groupHuntReason !== rec.groupHuntReason || prev.followCharStage !== rec.followCharStage || prev.groupFindStage !== rec.groupFindStage || prev.inParty !== rec.inParty || prev.partyCount !== rec.partyCount || prev.partyRecruitOpen !== rec.partyRecruitOpen || prev.autoPartyStage !== rec.autoPartyStage || prev.aiExecStage !== rec.aiExecStage || prev.aiExecStepIdx !== rec.aiExecStepIdx || prev.aiExecDoneSteps !== rec.aiExecDoneSteps || prev.aiExecFailedSteps !== rec.aiExecFailedSteps || prev.autoLootCount !== rec.autoLootCount || prev.devSpecKey !== rec.devSpecKey || prev.devFp !== rec.devFp || prev.rawPublicIp !== rec.rawPublicIp;
+    const urgentChange = petStateChanged || anchorMovedUrgent || !prev || prev.inWorld !== rec.inWorld || prev.loginStage !== rec.loginStage || prev.reconnecting !== rec.reconnecting || prev.dead !== rec.dead || prev.pkEnabled !== rec.pkEnabled || prev.autoMode !== rec.autoMode || prev.squadActive !== rec.squadActive || prev.mapId !== rec.mapId || prev.pathHuntStage !== rec.pathHuntStage || prev.groupHuntStage !== rec.groupHuntStage || prev.groupHuntOutcome !== rec.groupHuntOutcome || prev.groupHuntReason !== rec.groupHuntReason || prev.followCharStage !== rec.followCharStage || prev.groupFindStage !== rec.groupFindStage || prev.inParty !== rec.inParty || prev.partyCount !== rec.partyCount || prev.partyRecruitOpen !== rec.partyRecruitOpen || prev.autoPartyStage !== rec.autoPartyStage || prev.aiExecStage !== rec.aiExecStage || prev.aiExecStepIdx !== rec.aiExecStepIdx || prev.aiExecDoneSteps !== rec.aiExecDoneSteps || prev.aiExecFailedSteps !== rec.aiExecFailedSteps || prev.devSpecKey !== rec.devSpecKey || prev.devFp !== rec.devFp || prev.rawPublicIp !== rec.rawPublicIp;
     if (rec.aiExecStage && rec.aiExecTaskId) {
       syncCharTelemetryToAiRuns(rec, now);
     }
@@ -15384,8 +15543,8 @@ function startServer(opts = {}) {
           '-o', 'Compression=yes',
           '-o', 'TCPKeepAlive=yes',
           '-o', 'IPQoS=throughput',
-          '-o', 'ServerAliveInterval=4',
-          '-o', 'ServerAliveCountMax=2',
+          '-o', 'ServerAliveInterval=8',
+          '-o', 'ServerAliveCountMax=3',
           '-o', 'ExitOnForwardFailure=yes',
           '-o', 'StrictHostKeyChecking=accept-new'
         ];
@@ -15812,7 +15971,7 @@ function startServer(opts = {}) {
         const prevPRev = candP.rev;
         candP.rev = nextRev;
         try {
-          rotateBackups(paths.profilesFile, 'profiles', paths.backupDir);
+          rotateBackupsAsync(paths.profilesFile, 'profiles', paths.backupDir);
           atomicWriteFile(paths.profilesFile, JSON.stringify(candP, null, 2));
           profilesState = candP;
           profilesDiskCorrupt = false;
@@ -15826,7 +15985,7 @@ function startServer(opts = {}) {
         const prevSRev = candS.rev;
         candS.rev = nextRev;
         try {
-          rotateBackups(paths.secretsFile, 'secrets', paths.backupDir);
+          rotateBackupsAsync(paths.secretsFile, 'secrets', paths.backupDir);
           const env = encryptJson(candS, keys.encKey, 'edison:secrets:v1');
           atomicWriteFile(paths.secretsFile, JSON.stringify({ ...env, rev: nextRev, updatedAt: candS.updatedAt }, null, 2));
           secretsState = candS;
@@ -15931,11 +16090,17 @@ function startServer(opts = {}) {
     ps.pendingKick = false;
     const hdr = { 'X-Edison-Token': ns.cfg.token || keys.token };
     try {
-      // Auto-push latest userscript (+ loader shell) over SSH tunnel if remote node is on an older script version or newer sha
+      // Check /api/rev first so identical-SHA remote nodes never receive a redundant 5.4MB script push on hub restart!
+      const revRes = await peerSyncFetchJson(signal, ns.cfg.url + '/api/rev', { headers: hdr, timeoutMs: 6000 });
       const localSnap = readScriptSnapshot(latestScriptFile, latestCache);
       const localLoaderSnap = readScriptSnapshot(loaderScriptFile, loaderCache);
       const pushKey = localSnap ? (localSnap.version + ':' + localSnap.sha1 + ':' + (localLoaderSnap?.sha1 || '')) : '';
-      if (localSnap && localSnap.version && ns.connected && ns.serverVersion && compareEdisonSemver(localSnap.version, ns.serverVersion) >= 0 && ps.lastScriptPushVer !== pushKey) {
+      const remoteScriptSha1 = String(revRes?.scriptSha1 || '');
+      const remoteLoaderSha1 = String(revRes?.loaderSha1 || '');
+      const remoteMatchesExactSha = !!(localSnap && remoteScriptSha1 && remoteScriptSha1 === localSnap.sha1 && (!localLoaderSnap || !remoteLoaderSha1 || remoteLoaderSha1 === localLoaderSnap.sha1));
+      if (remoteMatchesExactSha && pushKey) {
+        ps.lastScriptPushVer = pushKey;
+      } else if (localSnap && localSnap.version && ns.connected && ns.serverVersion && compareEdisonSemver(localSnap.version, ns.serverVersion) >= 0 && ps.lastScriptPushVer !== pushKey) {
         const shouldPush = compareEdisonSemver(localSnap.version, ns.serverVersion) > 0 || (compareEdisonSemver(localSnap.version, ns.serverVersion) === 0 && ps.lastScriptPushVer !== pushKey);
         if (shouldPush) {
         try {
@@ -15968,7 +16133,6 @@ function startServer(opts = {}) {
         }
         }
       }
-      const revRes = await peerSyncFetchJson(signal, ns.cfg.url + '/api/rev', { headers: hdr, timeoutMs: 6000 });
       const rRev = Number(revRes.rev) || 0;
       if (reason === 'poll' && rRev === ps.lastRemoteRev && globalRev === ps.lastLocalRev) {
         ps.lastOk = true;
@@ -17789,24 +17953,36 @@ function startServer(opts = {}) {
       const cacheObj = is3dView ? monitor3dHtmlCache : monitorHtmlCache;
       const nowH = Date.now();
       const monTk = String(keys.monitorToken || keys.token || '');
-      if (!cacheObj.buf || cacheObj.token !== monTk || (nowH - (cacheObj.checkedAt || 0)) >= 1500) {
+      if (!cacheObj.buf || cacheObj.token !== monTk) {
         cacheObj.checkedAt = nowH;
         try {
           const st = fs.statSync(htmlPath);
-          if (!cacheObj.buf || cacheObj.mtimeMs !== st.mtimeMs || cacheObj.token !== monTk) {
-            const rawHtml = fs.readFileSync(htmlPath, 'utf8');
-            const rendered = rawHtml.replace('__EDISON_MONITOR_TOKEN__', JSON.stringify(monTk));
-            const buf = Buffer.from(rendered, 'utf8');
-            let gzBuf = null;
-            try { gzBuf = zlib.gzipSync(buf, { level: 6 }); } catch (_) {}
-            cacheObj.mtimeMs = st.mtimeMs;
-            cacheObj.token = monTk;
-            cacheObj.buf = buf;
-            cacheObj.gzBuf = gzBuf;
-          }
+          const rawHtml = fs.readFileSync(htmlPath, 'utf8');
+          const rendered = rawHtml.replace('__EDISON_MONITOR_TOKEN__', JSON.stringify(monTk));
+          const buf = Buffer.from(rendered, 'utf8');
+          let gzBuf = null;
+          try { gzBuf = zlib.gzipSync(buf, { level: 6 }); } catch (_) {}
+          cacheObj.mtimeMs = st.mtimeMs;
+          cacheObj.token = monTk;
+          cacheObj.buf = buf;
+          cacheObj.gzBuf = gzBuf;
         } catch (_) {
           if (!cacheObj.buf) return sendJson(res, 404, { ok: false, error: is3dView ? 'MONITOR_3D_NOT_FOUND' : 'MONITOR_WEB_NOT_FOUND' });
         }
+      } else if (!cacheObj.refreshing && (nowH - (cacheObj.checkedAt || 0)) >= 2000) {
+        cacheObj.checkedAt = nowH;
+        cacheObj.refreshing = true;
+        fs.promises.stat(htmlPath).then(async (st) => {
+          if (cacheObj.mtimeMs === st.mtimeMs && cacheObj.token === monTk) return;
+          const rawHtml = await fs.promises.readFile(htmlPath, 'utf8');
+          const rendered = rawHtml.replace('__EDISON_MONITOR_TOKEN__', JSON.stringify(monTk));
+          const buf = Buffer.from(rendered, 'utf8');
+          const gzBuf = await new Promise((resolve) => zlib.gzip(buf, { level: 6 }, (err, out) => resolve(err ? null : out)));
+          cacheObj.mtimeMs = st.mtimeMs;
+          cacheObj.token = monTk;
+          cacheObj.buf = buf;
+          cacheObj.gzBuf = gzBuf;
+        }).catch(() => {}).finally(() => { cacheObj.refreshing = false; });
       }
       const wantsGz = cacheObj.gzBuf && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
       const outBuf = wantsGz ? cacheObj.gzBuf : cacheObj.buf;
@@ -17949,6 +18125,8 @@ function startServer(opts = {}) {
     if (req.method === 'GET' && urlPath === '/api/rev') {
       const nowRev = Date.now();
       const fpAudit = recordAndAuditClientFp(parseFpQueryFromUrl(req.url), nowRev);
+      const revLatestSnap = readScriptSnapshot(latestScriptFile, latestCache);
+      const revLoaderSnap = readScriptSnapshot(loaderScriptFile, loaderCache);
       return sendJson(res, 200, {
         ok: true,
         rev: globalRev,
@@ -17956,6 +18134,8 @@ function startServer(opts = {}) {
         updatedAt: Math.max(profilesState.updatedAt || 0, secretsState.updatedAt || 0),
         profileCount: Object.keys(profilesState.profiles || {}).length,
         secretCount: Object.keys(secretsState.profileSecrets || {}).length + Object.keys(secretsState.accountSecrets || {}).length,
+        scriptSha1: revLatestSnap?.sha1 || '',
+        loaderSha1: revLoaderSnap?.sha1 || '',
         ...(fpAudit ? { fpAudit } : {})
       });
     }
@@ -23599,10 +23779,12 @@ function startServer(opts = {}) {
 
       if (parsedUrl.pathname === '/api/monitor/ws') {
         const isBridge = parsedUrl.searchParams.get('role') === 'bridge' || parsedUrl.searchParams.get('slim') === '1';
-        const useDelta = parsedUrl.searchParams.get('delta') === '1';
+        const deltaParam = parsedUrl.searchParams.get('delta');
+        const useDelta = deltaParam === '1' || deltaParam === '2';
+        const useExtDelta = !isBridge && (deltaParam === '2' || (useDelta && parsedUrl.searchParams.get('ext') === '1'));
         const isMasterToken = tokenEquals(tk, keys.token);
         const nowOpen = Date.now();
-        const mc = { socket, openedAt: nowOpen, lastSeenAt: nowOpen, lastSentAt: 0, lastSentMono: 0, isBridge, useDelta, isMasterToken, bpSkips: 0, huntTpRev: -1, bagCatRev: -1, petCatRev: -1, sentHeavy: new Map() };
+        const mc = { socket, openedAt: nowOpen, lastSeenAt: nowOpen, lastSentAt: 0, lastSentMono: 0, isBridge, useDelta, useExtDelta, isMasterToken, bpSkips: 0, huntTpRev: -1, bagCatRev: -1, petCatRev: -1, locSig: '', spotCfgRev: -1, presetsSig: '', acctFltSig: '', sentHeavy: new Map() };
         mc.compact = isBridge && useDelta && parsedUrl.searchParams.get('compact') === '1';
         monitorWsClients.add(mc);
         const initOpts = isBridge ? { localOnly: true, bridge: true, delta: useDelta, clientState: mc, pendingCommit: null } : null;
@@ -23618,6 +23800,10 @@ function startServer(opts = {}) {
             if (initCommit.huntTpRev !== undefined) mc.huntTpRev = initCommit.huntTpRev;
             if (initCommit.bagCatRev !== undefined) mc.bagCatRev = initCommit.bagCatRev;
             if (initCommit.petCatRev !== undefined) mc.petCatRev = initCommit.petCatRev;
+            if (initCommit.locSig !== undefined) mc.locSig = initCommit.locSig;
+            if (initCommit.spotCfgRev !== undefined) mc.spotCfgRev = initCommit.spotCfgRev;
+            if (initCommit.presetsSig !== undefined) mc.presetsSig = initCommit.presetsSig;
+            if (initCommit.acctFltSig !== undefined) mc.acctFltSig = initCommit.acctFltSig;
           }
         }
         let mbuf = (head && head.length) ? Buffer.from(head) : Buffer.alloc(0);
@@ -23632,6 +23818,10 @@ function startServer(opts = {}) {
               mc.huntTpRev = -1;
               mc.bagCatRev = -1;
               mc.petCatRev = -1;
+              mc.locSig = '';
+              mc.spotCfgRev = -1;
+              mc.presetsSig = '';
+              mc.acctFltSig = '';
               const nowR = Date.now();
               const rOpts = mc.isBridge ? { localOnly: true, bridge: true, delta: mc.useDelta, clientState: mc, pendingCommit: null } : null;
               const rawRSnap = buildMonitorSnapshot(nowR, rOpts);
@@ -23646,6 +23836,10 @@ function startServer(opts = {}) {
                   if (rCommit.huntTpRev !== undefined) mc.huntTpRev = rCommit.huntTpRev;
                   if (rCommit.bagCatRev !== undefined) mc.bagCatRev = rCommit.bagCatRev;
                   if (rCommit.petCatRev !== undefined) mc.petCatRev = rCommit.petCatRev;
+                  if (rCommit.locSig !== undefined) mc.locSig = rCommit.locSig;
+                  if (rCommit.spotCfgRev !== undefined) mc.spotCfgRev = rCommit.spotCfgRev;
+                  if (rCommit.presetsSig !== undefined) mc.presetsSig = rCommit.presetsSig;
+                  if (rCommit.acctFltSig !== undefined) mc.acctFltSig = rCommit.acctFltSig;
                 }
               }
             }
@@ -23724,7 +23918,7 @@ function startServer(opts = {}) {
         const dropMon = () => { clearSnapshotWait(mc); monitorWsClients.delete(mc); };
         socket.on('data', (chunk) => {
           if (mbuf.length + chunk.length > 131072) { try { socket.destroy(); } catch (_) {} return; }
-          mbuf = mbuf.length ? Buffer.concat([mbuf, chunk]) : Buffer.from(chunk);
+          mbuf = mbuf.length ? Buffer.concat([mbuf, chunk]) : chunk;
           procMon();
         });
         socket.on('close', dropMon);
@@ -23982,7 +24176,7 @@ function startServer(opts = {}) {
       wc.cleanup = cleanupWs;
       socket.on('data', (chunk) => {
         if (buf.length + chunk.length > 262144) { try { socket.destroy(); } catch (_) {} return; }
-        buf = buf.length ? Buffer.concat([buf, chunk]) : Buffer.from(chunk);
+        buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
         try { processBuf(); } catch (err) {
           recordServerError('squad-ws-buf', err);
           try { socket.destroy(); } catch (_) {}

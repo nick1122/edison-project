@@ -85,8 +85,8 @@ public static class EdisonPowerOverlay {
   powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0 2>$null | Out-Null
   # Keep network connected during Modern Standby (safety net)
   powercfg /setacvalueindex SCHEME_CURRENT SUB_NONE F15576E8-98B7-4186-B944-EAFA664402D9 1 2>$null | Out-Null
-  # AC CPU: 100% min & max (Maximum Performance), Aggressive Boost, Active Cooling
-  powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100 2>$null | Out-Null
+  # AC CPU: 10% min & 100% max (prevents 24/7 thermal throttling while boosting instantly), Aggressive Boost, Active Cooling
+  powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 10 2>$null | Out-Null
   powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100 2>$null | Out-Null
   powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 2 2>$null | Out-Null
   powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR 94d3a615-a899-4ac5-ae2b-e4d8f634367f 1 2>$null | Out-Null
@@ -243,19 +243,36 @@ public static class EdisonWinQoS {
 }
 "@ -ErrorAction SilentlyContinue
 
-  $boosted = 0
+  $boostedCore = 0
+  $rendererNormal = 0
   $ecoOff = 0
+  $chromeCmdMap = @{}
+  foreach ($cp in (Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue)) {
+    $chromeCmdMap[[int]$cp.ProcessId] = [string]$cp.CommandLine
+  }
   foreach ($p in (Get-Process -Name 'chrome' -ErrorAction SilentlyContinue)) {
     try {
-      $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal
-      $boosted++
-    } catch {}
-    try {
+      $cmd = $chromeCmdMap[$p.Id]
+      # Keep Chrome browser/GPU/NetworkService at AboveNormal; keep renderers at Normal + EcoQoS disabled
+      # so 20-50 renderers stay unthrottled on P-cores without starving DWM, SSH tunnels, Tailscale, or server.js.
+      $isRenderer = $cmd -and ($cmd -match '--type=renderer')
+      if ($isRenderer) {
+        if ($p.PriorityClass -ne [System.Diagnostics.ProcessPriorityClass]::Normal) {
+          $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Normal
+        }
+        $rendererNormal++
+      } else {
+        $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal
+        $boostedCore++
+      }
       if ([EdisonWinQoS]::DisableEcoQoS($p.Handle)) { $ecoOff++ }
-    } catch {}
+    } catch {} finally {
+      try { $p.Dispose() } catch {}
+    }
   }
   $syncBoosted = 0
-  foreach ($np in (Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'edison-local-sync|server\.js' })) {
+  foreach ($np in (Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name='EdisonMonitor.exe' OR Name='ssh.exe' OR Name='tailscaled.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'node.exe' -or $_.CommandLine -match 'edison-local-sync|server\.js|wsl-mux' })) {
+    $proc = $null
     try {
       $proc = Get-Process -Id $np.ProcessId -ErrorAction SilentlyContinue
       if ($proc) {
@@ -263,9 +280,11 @@ public static class EdisonWinQoS {
         [EdisonWinQoS]::DisableEcoQoS($proc.Handle) | Out-Null
         $syncBoosted++
       }
-    } catch {}
+    } catch {} finally {
+      if ($proc) { try { $proc.Dispose() } catch {} }
+    }
   }
-  Write-Host "  Live Chrome processes boosted: Priority=AboveNormal ($boosted), EcoQoS disabled ($ecoOff); edison-local-sync boosted ($syncBoosted)"
+  Write-Host "  Live Chrome tuned: core/GPU/net AboveNormal ($boostedCore), renderers Normal+NoEcoQoS ($rendererNormal), EcoQoS disabled ($ecoOff); control/sync/tunnel procs boosted ($syncBoosted)"
 }
 
 Write-Host "`n=== Done! Running Chrome tabs were NOT restarted. ===" -ForegroundColor Green

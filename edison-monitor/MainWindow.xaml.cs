@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
@@ -478,7 +479,7 @@ public partial class MainWindow : Window
                 var token = _token;
                 ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(12);
                 ws.Options.SetRequestHeader("X-Edison-Token", token);
-                var uri = new Uri($"ws://127.0.0.1:{_port}/api/monitor/ws?delta=1");
+                var uri = new Uri($"ws://127.0.0.1:{_port}/api/monitor/ws?delta=2");
                 session.CancelAfter(TimeSpan.FromSeconds(5));
                 await ws.ConnectAsync(uri, session.Token).ConfigureAwait(false);
                 _ws = ws;
@@ -678,6 +679,59 @@ public partial class MainWindow : Window
     }
 
     private int _snapshotDispatchQueued;
+    private readonly ConcurrentQueue<MonitorControlAck> _pendingControlAcks = new();
+    private readonly ConcurrentQueue<SquadCmdTrace> _pendingCmdTraces = new();
+    private int _wsEventsDispatchQueued;
+
+    private void QueueWsUiEventDrain()
+    {
+        if (_isClosing) return;
+        if (Interlocked.CompareExchange(ref _wsEventsDispatchQueued, 1, 0) == 0)
+        {
+            _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+            {
+                Interlocked.Exchange(ref _wsEventsDispatchQueued, 0);
+                if (_isClosing) return;
+                try
+                {
+                    int ackCount = 0;
+                    MonitorControlAck? lastAck = null;
+                    while (ackCount < 80 && _pendingControlAcks.TryDequeue(out var ack))
+                    {
+                        ackCount++;
+                        lastAck = ack;
+                        if (ack.Action == "hot-update" && !string.IsNullOrWhiteSpace(ack.TabId) &&
+                            !(ack.Detail ?? "").Contains("熱更新進行中", StringComparison.Ordinal))
+                            _hotUpdatePending.Remove(ack.TabId);
+                        var who = string.IsNullOrWhiteSpace(ack.CharName) ? (ack.TabId ?? "") : ack.CharName;
+                        AddAlertEvent(ack.Ok ? "ok" : "warn", "遠端回執", who, ack.Detail ?? "");
+                        if (ack.Action == "ai-exec" || ack.Action == "ai-exec-stop")
+                            OnAiControlAck(ack);
+                    }
+                    if (lastAck != null)
+                    {
+                        var prefix = lastAck.Ok ? "✅" : "⚠";
+                        var who = string.IsNullOrWhiteSpace(lastAck.CharName) ? (lastAck.TabId ?? "") : lastAck.CharName;
+                        ShowToast(ackCount > 2
+                            ? $"{prefix} 已收到 {ackCount} 筆回執（最新 [{who}] {lastAck.Detail}）"
+                            : $"{prefix} [{who}] {lastAck.Detail}");
+                    }
+                    int traceCount = 0;
+                    while (traceCount < 60 && _pendingCmdTraces.TryDequeue(out var tr))
+                    {
+                        traceCount++;
+                        UpsertSquadTrace(tr);
+                    }
+                    if (!_pendingControlAcks.IsEmpty || !_pendingCmdTraces.IsEmpty)
+                        QueueWsUiEventDrain();
+                }
+                catch (Exception ex)
+                {
+                    NotifyRecoveredUiError(ex);
+                }
+            });
+        }
+    }
 
     private void QueueApplySnapshot()
     {
@@ -747,18 +801,8 @@ public partial class MainWindow : Window
                     var ack = JsonSerializer.Deserialize<MonitorControlAck>(span, JsonOpts);
                     if (ack != null)
                     {
-                        var prefix = ack.Ok ? "✅" : "⚠";
-                        var who = string.IsNullOrWhiteSpace(ack.CharName) ? (ack.TabId ?? "") : ack.CharName;
-                        _ = Dispatcher.BeginInvoke(() =>
-                        {
-                            if (ack.Action == "hot-update" && !string.IsNullOrWhiteSpace(ack.TabId) &&
-                                !(ack.Detail ?? "").Contains("熱更新進行中", StringComparison.Ordinal))
-                                _hotUpdatePending.Remove(ack.TabId);
-                            ShowToast($"{prefix} [{who}] {ack.Detail}");
-                            AddAlertEvent(ack.Ok ? "ok" : "warn", "遠端回執", who, ack.Detail ?? "");
-                            if (ack.Action == "ai-exec" || ack.Action == "ai-exec-stop")
-                                OnAiControlAck(ack);
-                        });
+                        _pendingControlAcks.Enqueue(ack);
+                        QueueWsUiEventDrain();
                     }
                     return false;
                 }
@@ -766,7 +810,10 @@ public partial class MainWindow : Window
                 {
                     var ev = JsonSerializer.Deserialize<SquadCmdTraceEvent>(span, JsonOpts);
                     if (ev?.Trace != null)
-                        _ = Dispatcher.BeginInvoke(() => UpsertSquadTrace(ev.Trace));
+                    {
+                        _pendingCmdTraces.Enqueue(ev.Trace);
+                        QueueWsUiEventDrain();
+                    }
                     return false;
                 }
                 if (t == "find-spotted")
@@ -931,7 +978,12 @@ public partial class MainWindow : Window
         var expired = RosterExpired;
         var anyUnhealthy = !expired && rNodes.Any(n => !n.Connected || n.Quality == "degraded");
         var sig = $"L:{localCnt}:{expired}:{snap.ServerStats?.NodePublicIp}|H:{_hostFilterTag}|" +
-                  string.Join("|", rNodes.Select(n => $"{n.Id}:{n.Label}:{(n.Connected ? 2 : (n.Reconnecting ? 1 : 0))}:{n.Quality}:{n.Transport}:{n.CharCount}:{(n.RttAvgMs > 0 ? n.RttAvgMs : n.RttMs)}"));
+                  string.Join("|", rNodes.Select(n =>
+                  {
+                      var rtt = n.RttAvgMs > 0 ? n.RttAvgMs : n.RttMs;
+                      var rttBucket = rtt > 0 ? (rtt + 7) / 15 : 0;
+                      return $"{n.Id}:{n.Label}:{(n.Connected ? 2 : (n.Reconnecting ? 1 : 0))}:{n.Quality}:{n.Transport}:{n.CharCount}:{rttBucket}";
+                  }));
         if (sig == _hostPillsSig) return;
         _hostPillsSig = sig;
 
@@ -1133,7 +1185,6 @@ public partial class MainWindow : Window
         RefreshKpiCardHighlights();
         RenderKpiSparklines();
         RefreshGridView();
-        UpdateSelectionScopeUi();
     }
 
     private void FlushActiveTabUi()
@@ -2111,7 +2162,10 @@ public partial class MainWindow : Window
         if (_lootScopeKey == "checked")
         {
             _lootLastSig = "";
-            RefreshAutoLootTab();
+            if (ReferenceEquals(MainTabs?.SelectedItem, LootTabItem))
+                RefreshAutoLootTab();
+            else
+                _lootTabDirty = true;
         }
 
         if (HeaderCheckAll != null)
@@ -5069,65 +5123,64 @@ public partial class MainWindow : Window
         if (BagSearchClearBtn != null)
             BagSearchClearBtn.Visibility = string.IsNullOrEmpty(q) ? Visibility.Collapsed : Visibility.Visible;
 
-        // Aggregate bag items across scopeChars (falls back gracefully to server bagCatalog when scope is "all")
-        var map = new Dictionary<int, BagCatalogItem>();
-        int reportedChars = 0;
-        foreach (var c in scopeChars)
-        {
-            var bi = c.BagInv;
-            if (bi?.Items == null) continue;
-            reportedChars++;
-            var cName = string.IsNullOrWhiteSpace(c.CharName) ? c.TabId : c.CharName;
-            foreach (var it in bi.Items)
-            {
-                if (it == null || it.Tid <= 0) continue;
-                if (!map.TryGetValue(it.Tid, out var agg))
-                {
-                    agg = new BagCatalogItem
-                    {
-                        Tid = it.Tid,
-                        Name = string.IsNullOrWhiteSpace(it.Name) ? $"道具 {it.Tid}" : it.Name,
-                        Cat = string.IsNullOrWhiteSpace(it.Cat) ? "道具" : it.Cat,
-                        Protected = it.Protected != 0,
-                        Supply = it.Supply != 0,
-                        Holders = new List<BagCatalogHolder>()
-                    };
-                    map[it.Tid] = agg;
-                }
-                else
-                {
-                    if (agg.Cat == "規則" && !string.IsNullOrWhiteSpace(it.Cat) && it.Cat != "規則") agg.Cat = it.Cat;
-                    if (agg.Name.StartsWith("道具 ", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(it.Name) && !it.Name.StartsWith("道具 ", StringComparison.Ordinal))
-                        agg.Name = it.Name;
-                    if (it.Protected == 0) agg.Protected = false;
-                    if (it.Supply != 0) agg.Supply = true;
-                }
-                agg.TotalQty += Math.Max(0, it.Qty);
-                if (it.Qty > 0) agg.HolderCount++;
-                if (it.Mode == "s") agg.SellCount++;
-                else if (it.Mode == "d") agg.DeleteCount++;
-                if (it.Qty > 0 || !string.IsNullOrEmpty(it.Mode))
-                {
-                    agg.Holders!.Add(new BagCatalogHolder
-                    {
-                        CharKey = KeyOf(c),
-                        TabId = c.TabId,
-                        CharName = cName,
-                        Qty = it.Qty,
-                        Mode = it.Mode
-                    });
-                }
-            }
-        }
-
+        // Fast-path: reuse pre-aggregated server BagCatalog directly for unfiltered "all" scope
         List<BagCatalogItem> allItems;
-        if (!_accountFilter.Enabled && map.Count == 0 && string.Equals(_bagScopeTag, "all", StringComparison.Ordinal) && _latestSnapshot?.BagCatalog?.Items != null)
+        int reportedChars = 0;
+        if (!_accountFilter.Enabled && string.Equals(_bagScopeTag, "all", StringComparison.Ordinal) && _latestSnapshot?.BagCatalog?.Items != null)
         {
             allItems = _latestSnapshot.BagCatalog.Items;
             reportedChars = _latestSnapshot.BagCatalog.CharCount;
         }
         else
         {
+            var map = new Dictionary<int, BagCatalogItem>();
+            foreach (var c in scopeChars)
+            {
+                var bi = c.BagInv;
+                if (bi?.Items == null) continue;
+                reportedChars++;
+                var cName = string.IsNullOrWhiteSpace(c.CharName) ? c.TabId : c.CharName;
+                foreach (var it in bi.Items)
+                {
+                    if (it == null || it.Tid <= 0) continue;
+                    if (!map.TryGetValue(it.Tid, out var agg))
+                    {
+                        agg = new BagCatalogItem
+                        {
+                            Tid = it.Tid,
+                            Name = string.IsNullOrWhiteSpace(it.Name) ? $"道具 {it.Tid}" : it.Name,
+                            Cat = string.IsNullOrWhiteSpace(it.Cat) ? "道具" : it.Cat,
+                            Protected = it.Protected != 0,
+                            Supply = it.Supply != 0,
+                            Holders = new List<BagCatalogHolder>()
+                        };
+                        map[it.Tid] = agg;
+                    }
+                    else
+                    {
+                        if (agg.Cat == "規則" && !string.IsNullOrWhiteSpace(it.Cat) && it.Cat != "規則") agg.Cat = it.Cat;
+                        if (agg.Name.StartsWith("道具 ", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(it.Name) && !it.Name.StartsWith("道具 ", StringComparison.Ordinal))
+                            agg.Name = it.Name;
+                        if (it.Protected == 0) agg.Protected = false;
+                        if (it.Supply != 0) agg.Supply = true;
+                    }
+                    agg.TotalQty += Math.Max(0, it.Qty);
+                    if (it.Qty > 0) agg.HolderCount++;
+                    if (it.Mode == "s") agg.SellCount++;
+                    else if (it.Mode == "d") agg.DeleteCount++;
+                    if (it.Qty > 0 || !string.IsNullOrEmpty(it.Mode))
+                    {
+                        agg.Holders!.Add(new BagCatalogHolder
+                        {
+                            CharKey = KeyOf(c),
+                            TabId = c.TabId,
+                            CharName = cName,
+                            Qty = it.Qty,
+                            Mode = it.Mode
+                        });
+                    }
+                }
+            }
             allItems = map.Values
                 .OrderByDescending(x => (x.SellCount + x.DeleteCount) > 0 ? 1 : 0)
                 .ThenByDescending(x => x.HolderCount)

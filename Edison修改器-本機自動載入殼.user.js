@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Edison修改器
 // @namespace    https://webl1.com/
-// @version      7.2.12-local-loader-v9
+// @version      7.2.12-local-loader-v10
 // @description  自動載入本機最新 Edison 修改器＋本機硬碟角色檔／加密登入密碼雙向同步（免 file:// 權限、相容無 unsafe-eval CSP、0ms 快取秒開、多分頁去重與即時傳播、遊戲中自動免重整熱更新、載入殼新版提示與 localhost/GitHub 備援）
 // @match        https://s2.webl1.com/*
 // @match        https://*.webl1.com/*
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const LOADER_VERSION = '7.2.12-local-loader-v9';
+  const LOADER_VERSION = '7.2.12-local-loader-v10';
   const BASE_URL = (typeof __EDISON_LOADER_URL === 'string' && __EDISON_LOADER_URL)
     ? __EDISON_LOADER_URL.replace(/\/+$/, '')
     : 'http://127.0.0.1:38945';
@@ -564,7 +564,7 @@
   }
 
   // 1) Synchronous 0ms Warm Boot from GM cache at document-start (CSP-safe)
-  const cachedCode = gmGet(CODE_KEY, '');
+  let cachedCode = gmGet(CODE_KEY, '');
   let cachedMeta = readJson(META_KEY);
   let cachedCfg = readJson(CFG_KEY);
 
@@ -687,7 +687,7 @@
     });
   }
 
-  function showManualUpdateBanner(code, nextMeta, canHot, reasonNote) {
+  function showManualUpdateBanner(nextMeta, canHot, reasonNote) {
     const acts = [];
     if (canHot) {
       acts.push({
@@ -699,10 +699,17 @@
           const tgtSha = String(nextMeta.sha1 || '').toLowerCase();
           applyingSha = tgtSha || 'manual';
           try {
+            const code = await tryReadVerifiedGmCache(tgtSha);
+            if (!code) {
+              showBanner({ tone: 'warn', title: '⚠ 快取已過期', message: '正在重新檢查本機最新腳本…', autoHideMs: 4000 });
+              checkAndSync({ forceManual: true });
+              return;
+            }
             const rt = pageWin[ACTIVE_RT_SYM];
             const r = await rt.hotUpdate({ codeOverride: code, metaOverride: nextMeta, _loaderCap: HOT_UPDATE_CAP, force: true, via: 'local-loader-banner' });
             if (r && (r.swapped || r.ok)) {
               markRunning(code, nextMeta);
+              pendingUpdate = null;
             } else if (r && !r.swapped && !r.ok) {
               showBanner({ tone: 'warn', title: '⚠ 熱更新未套用', message: r.detail || '請改用重整套用', actions: [{ label: '↻ 立即重整', onClick: () => { try { location.reload(); } catch (_) {} } }, { label: '✕ 關閉', onClick: removeBanner }] });
             }
@@ -726,42 +733,45 @@
     });
   }
 
-  // Guaranteed update application for a running tab
+  // Guaranteed update application for a running tab (never pins 10.8MB code string in pendingUpdate/banner closures!)
   async function applyUpdateToRunningTab(code, nextMeta, opts) {
     const targetSha = String(nextMeta.sha1 || '').toLowerCase();
     if (!targetSha || runningState.sha1 === targetSha) return { ok: true, skipped: true };
     if (applyingSha) {
-      pendingUpdate = { code, meta: nextMeta };
+      pendingUpdate = { meta: nextMeta };
       return { ok: false, busy: true };
     }
     if (deferredHotTimer) { clearTimeout(deferredHotTimer); deferredHotTimer = 0; }
     applyingSha = targetSha;
-    pendingUpdate = { code, meta: nextMeta };
+    pendingUpdate = { meta: nextMeta };
     try {
+      let liveCode = typeof code === 'string' && code.length > 50000 ? code : await tryReadVerifiedGmCache(targetSha);
+      if (!liveCode) return { ok: false, missingCache: true };
       const __r0Ref = getR0Ref();
       const inWorld = !!(__r0Ref && __r0Ref.G && __r0Ref.G.inWorld);
       if (!inWorld) {
-        if (!reloadOnceForSha(targetSha, '✨ 偵測到本機新版 Edison v' + nextMeta.version + '，自動重整套用中…', code.length)) {
-          showManualUpdateBanner(code, nextMeta, false, '新版 v' + nextMeta.version + ' 已寫入快取，請按 F5 重整完成套用。');
+        if (!reloadOnceForSha(targetSha, '✨ 偵測到本機新版 Edison v' + nextMeta.version + '，自動重整套用中…', liveCode.length)) {
+          showManualUpdateBanner(nextMeta, false, '新版 v' + nextMeta.version + ' 已寫入快取，請按 F5 重整完成套用。');
         }
         return { ok: true, reloading: true };
       }
 
       const rt = pageWin[ACTIVE_RT_SYM];
       const cSlot = getCoreSlot();
-      const newAbi = nextMeta.coreAbi || extractCoreAbi(code, '');
+      const newAbi = nextMeta.coreAbi || extractCoreAbi(liveCode, '');
       const canHot = !!(rt && typeof rt.hotUpdate === 'function' && cSlot && newAbi && cSlot.coreAbi === newAbi);
       const autoHot = readPrefs().autoHotUpdate !== false;
 
       if (canHot && autoHot && !opts?.bannerOnly) {
         if (isActivelyInPk()) {
-          // Defer auto hot-update until PK finishes, and keep a persistent banner visible
-          showManualUpdateBanner(code, nextMeta, true, '目前處於 PK／手動操作中，已暫緩自動熱更新；結束後會自動套用，也可隨時手動點選。');
+          // Defer auto hot-update until PK finishes, and keep a persistent banner visible (without retaining 10.8MB code)
+          liveCode = '';
+          showManualUpdateBanner(nextMeta, true, '目前處於 PK／手動操作中，已暫緩自動熱更新；結束後會自動套用，也可隨時手動點選。');
           if (!deferredHotTimer) {
             deferredHotTimer = setTimeout(() => {
               deferredHotTimer = 0;
               if (pendingUpdate && runningState.sha1 !== pendingUpdate.meta.sha1) {
-                applyUpdateToRunningTab(pendingUpdate.code, pendingUpdate.meta, {});
+                applyUpdateToRunningTab('', pendingUpdate.meta, {});
               }
             }, 8000);
           }
@@ -773,9 +783,10 @@
         if (pendingUpdate && String(pendingUpdate.meta?.sha1 || '').toLowerCase() !== targetSha) return { ok: true, skipped: true };
         if (runningState.version && nextMeta.version && compareSemver(nextMeta.version, runningState.version) < 0) return { ok: true, skipped: true };
         try {
-          const r = await rt.hotUpdate({ codeOverride: code, metaOverride: nextMeta, _loaderCap: HOT_UPDATE_CAP, force: true, via: opts?.via || 'local-loader-auto' });
+          const r = await rt.hotUpdate({ codeOverride: liveCode, metaOverride: nextMeta, _loaderCap: HOT_UPDATE_CAP, force: true, via: opts?.via || 'local-loader-auto' });
           if (r && (r.swapped || r.ok)) {
-            markRunning(code, nextMeta);
+            markRunning(liveCode, nextMeta);
+            pendingUpdate = null;
             showBanner({
               tone: 'ok',
               title: '⚡ 已自動免重整更新至 v' + nextMeta.version,
@@ -789,7 +800,8 @@
         }
       }
 
-      showManualUpdateBanner(code, nextMeta, canHot);
+      liveCode = '';
+      showManualUpdateBanner(nextMeta, canHot);
       return { ok: true, prompted: true };
     } finally {
       if (applyingSha === targetSha) applyingSha = '';
@@ -798,7 +810,7 @@
       if (!applyingSha && queued && queuedSha && queuedSha !== targetSha && queuedSha !== runningState.sha1) {
         setTimeout(() => {
           if (!applyingSha && pendingUpdate && String(pendingUpdate.meta?.sha1 || '').toLowerCase() === queuedSha && queuedSha !== runningState.sha1) {
-            applyUpdateToRunningTab(pendingUpdate.code, pendingUpdate.meta, {}).catch(() => {});
+            applyUpdateToRunningTab('', pendingUpdate.meta, {}).catch(() => {});
           }
         }, 50);
       }
@@ -848,16 +860,19 @@
           const newSha = String(parsed.sha1).toLowerCase();
           if (!booted || !newSha || newSha === runningState.sha1) return;
           if (runningState.version && parsed.version && compareSemver(parsed.version, runningState.version) < 0) return;
+          // Stagger BEFORE reading/hashing 5.4MB from GM storage to prevent 30-tab simultaneous ~465MB RAM spike
+          const staggerMs = 400 + Math.floor(Math.random() * 2400);
+          await sleep(staggerMs);
+          if (!booted || runningState.sha1 === newSha) return;
           const sharedCode = await tryReadVerifiedGmCache(newSha);
           if (!sharedCode) return;
-          const staggerMs = 400 + Math.floor(Math.random() * 2000);
           await applyUpdateToRunningTab(sharedCode, {
             version: String(parsed.version || extractVersion(sharedCode, 'latest')),
             sha1: newSha,
             coreAbi: String(parsed.coreAbi || extractCoreAbi(sharedCode, '')),
             size: sharedCode.length,
             updatedAt: Number(parsed.updatedAt) || Date.now()
-          }, { staggerMs, via: 'local-loader-cross-tab' });
+          }, { staggerMs: 0, via: 'local-loader-cross-tab' });
         } catch (_) {}
       });
       GM_addValueChangeListener(CFG_KEY, (_k, _o, newVal, remote) => {
@@ -979,20 +994,26 @@
 
   if (typeof cachedCode === 'string' && cachedCode.length > 50000 && SCRIPT_INTEGRITY_RE.test(cachedCode)) {
     if (document.documentElement || document.head || document.body) {
-      tryWarmBoot(cachedCode);
+      const bootSrc = cachedCode;
+      cachedCode = '';
+      tryWarmBoot(bootSrc);
     } else if (typeof MutationObserver === 'function') {
       const domObs = new MutationObserver(() => {
-        if (booted) { try { domObs.disconnect(); } catch (_) {} return; }
+        if (booted) { cachedCode = ''; try { domObs.disconnect(); } catch (_) {} return; }
         if (document.documentElement || document.head || document.body) {
           try { domObs.disconnect(); } catch (_) {}
-          tryWarmBoot(cachedCode);
+          const bootSrc = cachedCode;
+          cachedCode = '';
+          tryWarmBoot(bootSrc);
         }
       });
       try { domObs.observe(document, { childList: true }); } catch (_) {}
       setTimeout(() => {
         try { domObs.disconnect(); } catch (_) {}
         if (!booted && (document.documentElement || document.head || document.body)) {
-          tryWarmBoot(cachedCode);
+          const bootSrc = cachedCode;
+          cachedCode = '';
+          tryWarmBoot(bootSrc);
         }
       }, 0);
     }
@@ -1180,7 +1201,7 @@
           try {
             const r = await rt.hotUpdate({ force: true, via: 'local-menu' });
             if (r && (r.swapped || r.ok) && cachedMeta?.sha1) {
-              markRunning(gmGet(CODE_KEY, ''), cachedMeta);
+              markRunning('', cachedMeta);
             }
             if (r && !r.swapped && !r.skipped) {
               showBanner({ tone: r.ok ? 'ok' : 'warn', title: r.ok ? '⚡ 熱更新狀態' : '⚠ 熱更新未套用', message: r.detail || r.error || '請稍後再試', autoHideMs: 7000 });

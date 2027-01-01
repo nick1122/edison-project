@@ -2089,6 +2089,7 @@
 
                     <!-- Individual Accounts DataGrid -->
                     <DataGrid x:Name="LoginAccountsGrid" Grid.Row="3" AutoGenerateColumns="False" IsReadOnly="False"
+                              EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"
                               CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column"
                               RowStyle="{StaticResource CompactRowStyle}" SelectionMode="Single" Margin="0,0,0,6"
                               MouseDoubleClick="LoginRow_MouseDoubleClick">
@@ -3148,6 +3149,7 @@
                             <Border x:Name="NativeAutoGridBorder" Grid.Row="1" Background="#0A0E16" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
                                 <DataGrid x:Name="NativeAutoGrid"
                                           AutoGenerateColumns="False"
+                                          EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"
                                           IsReadOnly="True"
                                           HeadersVisibility="Column"
                                           SelectionMode="Single"
@@ -3693,6 +3695,7 @@
                         <Grid>
                             <DataGrid x:Name="PetCatalogGrid"
                                       AutoGenerateColumns="False"
+                                      EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"
                                       IsReadOnly="True"
                                       CanUserAddRows="False"
                                       CanUserDeleteRows="False"

@@ -97,6 +97,21 @@ internal static class ConnectionChecks
         verify(ReferenceEquals(remotePill, hosts.Children[1]),
             "Changes in payload size do not rebuild host controls and menus");
 
+        Receive("""{"type":"snapshot","ok":true,"bootId":"v2","now":100,"characters":[{"charKey":"p","tabId":"t1","remoteNodeId":"","bagInv":{"items":[]}}],"customLocations":[{"id":"loc1","name":"測試點"}],"charSpots":{"spots":{"p":{"charKey":"p"}},"plans":[{"id":"pl1","name":"方案1"}],"summary":{"totalOnline":1}}}""",
+                """{"type":"snapshot","ok":true,"bootId":"v2","now":101,"delta":true,"characters":[{"charKey":"p","tabId":"t1","remoteNodeId":"","_omit":1}],"charSpots":{"_spotsOmitted":true,"summary":{"totalOnline":1,"huntingCount":1}}}""");
+        var v2 = Take();
+        verify(v2 != null && v2.Delta && v2.CustomLocations?.Count == 1 && v2.CharSpots?.Spots?.ContainsKey("p") == true
+            && v2.CharSpots?.Plans?.Count == 1 && v2.CharSpots?.Summary?.HuntingCount == 1,
+            "Delta v2 carries forward omitted locations and static charSpots while updating live summary");
+        bool orphanSpotDelta = false;
+        try
+        {
+            Receive("""{"type":"snapshot","ok":true,"bootId":"v2b","now":102,"characters":[]}""",
+                    """{"type":"snapshot","ok":true,"bootId":"v2b","now":103,"delta":true,"characters":[],"charSpots":{"_spotsOmitted":true}}""");
+        }
+        catch (InvalidDataException) { orphanSpotDelta = true; }
+        verify(orphanSpotDelta, "Delta v2 rejects _spotsOmitted when no charSpots baseline was received");
+
         using var old = Socket();
         using var replacement = Socket();
         var gate = Read<SemaphoreSlim>("_wsSendLock");

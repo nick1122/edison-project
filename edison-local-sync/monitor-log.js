@@ -57,12 +57,16 @@ function createMonitorLog(dir, { capacity = 5000, maxBytes = 4 * 1024 * 1024 } =
   // A snapshot is read many times per second. Never infer a failure from silence.
   const seenRoutes = new Set();
   const lastSeenRawCmdByChar = new Map();
+  const lastRouteCheckByChar = new Map();
   const crossings = new Map();
+  const levelCounts = { debug: 0, info: 0, warn: 0, error: 0 };
+  const categoryCounts = new Map();
   function rememberRoute(key) {
     seenRoutes.add(key);
     if (seenRoutes.size > capacity) {
       seenRoutes.delete(seenRoutes.values().next().value);
       if (lastSeenRawCmdByChar.size > 512) lastSeenRawCmdByChar.clear();
+      if (lastRouteCheckByChar.size > 512) lastRouteCheckByChar.clear();
     }
   }
   function routeKey(actor, id) {
@@ -75,6 +79,10 @@ function createMonitorLog(dir, { capacity = 5000, maxBytes = 4 * 1024 * 1024 } =
     const crossing = stage === 'las-walk' || stage === 'las-settle';
     if (!crossing && (stage || !['arrived', 'failed', 'cancelled'].includes(state))) return;
     if (!crossing && lastSeenRawCmdByChar.get(c.charKey) === id) return;
+    const quickSig = `${id}|${stage || ''}|${state || ''}|${c.mapId ?? ''}|${Number(c.updatedAt) || 0}|${String(c.groupHuntStatus || '')}`;
+    if (lastRouteCheckByChar.get(c.charKey) === quickSig) return;
+    lastRouteCheckByChar.set(c.charKey, quickSig);
+    if (lastRouteCheckByChar.size > 512) lastRouteCheckByChar.delete(lastRouteCheckByChar.keys().next().value);
     const key = routeKey({ charKey: clean(c.charKey, 128) }, clean(id, 160));
     if (seenRoutes.has(key)) {
       if (!crossing) {
@@ -123,6 +131,16 @@ function createMonitorLog(dir, { capacity = 5000, maxBytes = 4 * 1024 * 1024 } =
     if (event.category === 'control' && event.code.startsWith('route-') && event.details.cmdId) {
       rememberRoute(routeKey(event, event.details.cmdId));
     }
+    const overwritten = ring[next];
+    if (overwritten && overwritten.event) {
+      const oe = overwritten.event;
+      if (levelCounts[oe.level] > 0) levelCounts[oe.level]--;
+      const oc = categoryCounts.get(oe.category) || 0;
+      if (oc <= 1) categoryCounts.delete(oe.category);
+      else categoryCounts.set(oe.category, oc - 1);
+    }
+    levelCounts[event.level] = (levelCounts[event.level] || 0) + 1;
+    categoryCounts.set(event.category, (categoryCounts.get(event.category) || 0) + 1);
     ring[next] = { event, search: (rawJson != null ? rawJson : JSON.stringify(event)).toLowerCase() };
     next = (next + 1) % capacity;
     count = Math.min(count + 1, capacity);
@@ -285,7 +303,25 @@ function createMonitorLog(dir, { capacity = 5000, maxBytes = 4 * 1024 * 1024 } =
     const level = param('level'), category = param('category'), charKey = param('charKey');
     const q = param('q').toLowerCase();
     const counts = { debug: 0, info: 0, warn: 0, error: 0 };
-    const categories = new Set(), events = [];
+    const events = [];
+    // Fast path: unfiltered newest-page poll (e.g. WPF 3s timer) — O(limit) instead of O(capacity)
+    if (!q && !category && !charKey && since === 0 && until === Infinity) {
+      counts.debug = levelCounts.debug;
+      counts.info = levelCounts.info;
+      counts.warn = levelCounts.warn;
+      counts.error = levelCounts.error;
+      const totalFast = level ? (counts[level] || 0) : count;
+      let hasMoreFast = false;
+      for (let i = 1; i <= count; i++) {
+        const e = ring[(next - i + capacity) % capacity].event;
+        if (level && e.level !== level) continue;
+        if (e.id >= before) continue;
+        if (events.length < limit) events.push(e);
+        else { hasMoreFast = true; break; }
+      }
+      return { ok: true, counts, total: totalFast, hasMore: hasMoreFast, events, categories: [...categoryCounts.keys()].sort(), capacity, writeError };
+    }
+    const categories = new Set();
     let total = 0, hasMore = false;
     for (let i = 1; i <= count; i++) {
       const { event: e, search } = ring[(next - i + capacity) % capacity];
