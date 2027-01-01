@@ -4476,11 +4476,14 @@ public partial class MainWindow : Window
         CharGrid.SelectedItem is CharacterRowViewModel current && _rows.Contains(current) ? current : null;
 
     private static bool IsCharDupWarn(CharacterTelemetry c) =>
-        c.DevDupWarn || c.IpDupWarn || c.DevDupCount > 3 || c.IpDupCount > 3;
+        c.DevDupWarn || c.IpDupWarn || c.DevDupCount > 3 || c.IpDupCount > 3
+        || string.Equals(c.DevMode, "real", StringComparison.OrdinalIgnoreCase)
+        || c.PrivacyShieldOn == false;
 
     private DeviceIpAuditState BuildClientDeviceIpAudit(List<CharacterTelemetry> chars, DeviceIpAuditState? srvAudit)
     {
-        if (!_accountFilter.Enabled && srvAudit != null && (srvAudit.DupDevices != null || srvAudit.DupIps != null))
+        // Always trust server fleet-wide audit when available so account visibility filters can never hide fleet collisions or exposed tabs.
+        if (srvAudit != null && (srvAudit.DupDevices != null || srvAudit.DupIps != null || srvAudit.ExposedRealChars != null))
             return srvAudit;
 
         var active = chars.Where(c => c.Online || c.InWorld).ToList();
@@ -4588,7 +4591,8 @@ public partial class MainWindow : Window
         if (!audit.Warn) return "";
         var dPart = string.Join(",", (audit.DupDevices ?? new()).Select(d => $"{d.Key}={d.Count}"));
         var iPart = string.Join(",", (audit.DupIps ?? new()).Select(g => $"{g.Ip}={g.Count}"));
-        return $"D:{dPart}|I:{iPart}|R:{audit.ExposedRealCount}";
+        var fPart = string.Join(",", (audit.FpCollisions ?? new()).Select(f => $"{f.Fp}={f.Count}/{f.BrowserCount}"));
+        return $"D:{dPart}|I:{iPart}|R:{audit.ExposedRealCount}|F:{fPart}";
     }
 
     private void DetectAndRecordDeviceIpAlert(DeviceIpAuditState audit)
@@ -4638,15 +4642,19 @@ public partial class MainWindow : Window
 
         var dupDevs = audit.DupDevices ?? new List<DeviceIpDupDeviceItem>();
         var dupIps = audit.DupIps ?? new List<DeviceIpDupIpItem>();
+        var exposedList = audit.ExposedRealChars ?? new List<DeviceIpExposedItem>();
+        var fpColls = audit.FpCollisions ?? new List<DeviceIpFpCollisionItem>();
         var threshold = audit.Threshold > 0 ? audit.Threshold : 3;
 
         if (DevIpWarnDevBadgeText != null)
-            DevIpWarnDevBadgeText.Text = audit.ExposedRealCount > 0
-                ? $"💻 裝置超標 {dupDevs.Count} 組 · 🛡曝露 {audit.ExposedRealCount}"
+            DevIpWarnDevBadgeText.Text = audit.ExposedRealCount > 0 || fpColls.Count > 0
+                ? $"💻 裝置超標 {dupDevs.Count} 組"
+                  + (audit.ExposedRealCount > 0 ? $" · 🛡曝露 {audit.ExposedRealCount}" : "")
+                  + (fpColls.Count > 0 ? $" · 🧬指紋撞 {fpColls.Count}" : "")
                 : $"💻 裝置超標 {dupDevs.Count} 組";
         if (DevIpWarnDevPill != null)
         {
-            var devAlert = dupDevs.Count > 0 || audit.ExposedRealCount > 0;
+            var devAlert = dupDevs.Count > 0 || audit.ExposedRealCount > 0 || fpColls.Count > 0;
             DevIpWarnDevPill.Background = devAlert ? Fmt.BrushOf("#5E192B") : Fmt.BrushOf("#1D273B");
             DevIpWarnDevPill.BorderBrush = devAlert ? Fmt.BrushOf("#FF7A8A") : Fmt.BrushOf("#334766");
             if (DevIpWarnDevBadgeText != null)
@@ -4663,6 +4671,8 @@ public partial class MainWindow : Window
                 DevIpWarnIpBadgeText.Foreground = dupIps.Count > 0 ? Fmt.BrushOf("#FDE68A") : Fmt.BrushOf("#7E93B3");
         }
 
+        if (DevIpHardenBtn != null)
+            DevIpHardenBtn.Visibility = (audit.ExposedRealCount > 0 || fpColls.Count > 0) ? Visibility.Visible : Visibility.Collapsed;
         if (DevIpRotateBtn != null)
             DevIpRotateBtn.Visibility = dupDevs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (DevIpFilterBtn != null)
@@ -4670,12 +4680,58 @@ public partial class MainWindow : Window
 
         var detailSig = sig
             + "|D:" + string.Join(";", dupDevs.Select(d => string.Join(",", d.CharNames ?? new())))
-            + "|I:" + string.Join(";", dupIps.Select(g => string.Join(",", g.CharNames ?? new())));
+            + "|I:" + string.Join(";", dupIps.Select(g => string.Join(",", g.CharNames ?? new())))
+            + "|E:" + string.Join(",", exposedList.Select(x => x.CharName))
+            + "|F:" + string.Join(";", fpColls.Select(f => f.Fp + ":" + string.Join(",", f.CharNames ?? new())));
 
         if (!string.Equals(detailSig, _lastDevIpBannerRenderSig, StringComparison.Ordinal) && DevIpWarnItemsList != null)
         {
             _lastDevIpBannerRenderSig = detailSig;
             var rows = new List<DevIpWarnRowVm>();
+            if (exposedList.Count > 0 || audit.ExposedRealCount > 0)
+            {
+                var expNames = exposedList.Count > 0 ? string.Join("  ·  ", exposedList.Select(x => x.CharName)) : $"{audit.ExposedRealCount} 個在線帳號";
+                rows.Add(new DevIpWarnRowVm
+                {
+                    IsDevice = true,
+                    GroupKey = "exposed:real",
+                    TypeBadge = "🛡 隱私盾關",
+                    TypeBg = Fmt.BrushOf("#6B1222"),
+                    TypeBorder = Fmt.BrushOf("#FB7185"),
+                    TypeFg = Fmt.BrushOf("#FFE4E6"),
+                    TargetLabel = "真實硬體指紋曝露（請按「🛡 一鍵強化隱私盾」）",
+                    CountBadge = $"{Math.Max(audit.ExposedRealCount, exposedList.Count)} 隻",
+                    ExcessHint = "已關閉隱私盾將直接曝露本機 GPU／CPU／螢幕指紋",
+                    NamesText = expNames,
+                    FilterQuery = "隱私盾關",
+                    CharKeys = exposedList.Select(x => x.CharKey).Where(k => !string.IsNullOrEmpty(k)).ToList(),
+                    TabIds = exposedList.Select(x => x.TabId).Where(k => !string.IsNullOrEmpty(k)).ToList(),
+                    RotateVisibility = Visibility.Collapsed,
+                });
+            }
+            foreach (var fc in fpColls)
+            {
+                var names = fc.CharNames != null && fc.CharNames.Count > 0 ? string.Join("  ·  ", fc.CharNames) : "—";
+                rows.Add(new DevIpWarnRowVm
+                {
+                    IsDevice = true,
+                    GroupKey = "fp:" + fc.Fp,
+                    TypeBadge = "🧬 指紋碰撞",
+                    TypeBg = Fmt.BrushOf("#3B1654"),
+                    TypeBorder = Fmt.BrushOf("#A78BFA"),
+                    TypeFg = Fmt.BrushOf("#F3E8FF"),
+                    TargetLabel = $"指紋 #{fc.Fp}",
+                    CountBadge = fc.Kind == "clone-browser" ? $"{fc.BrowserCount} 瀏覽器" : $"{fc.Count}/{threshold}",
+                    ExcessHint = fc.Kind == "clone-browser"
+                        ? "偵測到跨 Chrome 設定檔指紋重疊（疑複製設定檔），請一鍵強化換發獨立指紋"
+                        : "單一指紋超過 3 開上限，建議分流或重配指紋",
+                    NamesText = names,
+                    FilterQuery = fc.Fp,
+                    CharKeys = fc.CharKeys != null ? new List<string>(fc.CharKeys) : new List<string>(),
+                    TabIds = fc.TabIds != null ? new List<string>(fc.TabIds) : new List<string>(),
+                    RotateVisibility = Visibility.Visible,
+                });
+            }
             foreach (var d in dupDevs)
             {
                 var names = d.CharNames != null && d.CharNames.Count > 0 ? string.Join("  ·  ", d.CharNames) : "—";
@@ -4746,7 +4802,7 @@ public partial class MainWindow : Window
         return counts;
     }
 
-    private static string PickLeastUsedVirtualProfile(Dictionary<string, int> counts, string? excludeGroupKey)
+    private static string PickLeastUsedVirtualProfile(Dictionary<string, int> counts, string? excludeGroupKey, int weight = 1)
     {
         var exclude = (excludeGroupKey ?? "").StartsWith("vprof:", StringComparison.OrdinalIgnoreCase)
             ? excludeGroupKey![6..]
@@ -4756,9 +4812,46 @@ public partial class MainWindow : Window
             .OrderBy(k => counts.TryGetValue(k, out var n) ? n : 0)
             .FirstOrDefault() ?? "auto";
         if (!string.Equals(bestKey, "auto", StringComparison.OrdinalIgnoreCase))
-            counts[bestKey] = counts.TryGetValue(bestKey, out var cur) ? cur + 1 : 1;
+            counts[bestKey] = (counts.TryGetValue(bestKey, out var cur) ? cur : 0) + Math.Max(1, weight);
         return bestKey;
     }
+
+    private int CountTabsInSameFpGroup(string tabId)
+    {
+        var me = _latestChars.FirstOrDefault(c => string.Equals(c.TabId, tabId, StringComparison.OrdinalIgnoreCase));
+        if (me == null || string.IsNullOrWhiteSpace(me.DevFp)) return 1;
+        return Math.Max(1, _latestChars.Count(c => string.Equals(c.DevFp, me.DevFp, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private async void DevIpHardenBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
+    {
+        var targetTabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ex in _latestDevIpAudit?.ExposedRealChars ?? new List<DeviceIpExposedItem>())
+            if (!string.IsNullOrWhiteSpace(ex.TabId)) targetTabs.Add(ex.TabId.Trim());
+        foreach (var fc in _latestDevIpAudit?.FpCollisions ?? new List<DeviceIpFpCollisionItem>())
+            foreach (var tid in (fc.TabIds ?? new List<string>()).Skip(1))
+                if (!string.IsNullOrWhiteSpace(tid)) targetTabs.Add(tid.Trim());
+        foreach (var c in _latestChars)
+            if ((string.Equals(c.DevMode, "real", StringComparison.OrdinalIgnoreCase) || c.PrivacyShieldOn == false) && !string.IsNullOrWhiteSpace(c.TabId))
+                targetTabs.Add(c.TabId.Trim());
+        if (targetTabs.Count == 0)
+        {
+            ShowToast("目前沒有需要強化的曝露或碰撞帳號", 3.5);
+            return;
+        }
+        var counts = BuildVirtualProfileUsageMap();
+        int sent = 0;
+        foreach (var tid in DedupeTabsByDeviceFp(targetTabs))
+        {
+            if (sent > 0) await Task.Delay(Random.Shared.Next(180, 380));
+            var profileKey = PickLeastUsedVirtualProfile(counts, null, CountTabsInSameFpGroup(tid));
+            var res = await SendServerControlAsync("privacy-shield-cfg", new[] { tid }, skipPk: false, staggerMs: 0, payload: new { harden = true, rotate = true, profileKey });
+            if (res is { Ok: true, DispatchedCount: > 0 }) sent++;
+        }
+        ShowToast(sent > 0
+            ? $"🛡 已一鍵強化 {sent} 組帳號深層隱私盾與獨立虛擬規格（重整分頁後立即全面生效）！"
+            : "⚠ 強化指令未送達（請先對舊版分頁執行 F5 升級）", 5.5);
+    }, "一鍵強化隱私盾");
 
     private void DevIpSelectBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -4849,17 +4942,17 @@ public partial class MainWindow : Window
             return;
         }
         var counts = BuildVirtualProfileUsageMap();
-        var targets = DedupeTabsByDeviceFp(row.TabIds.Skip(3));
+        var targets = DedupeTabsByDeviceFp(row.TabIds.Skip(row.GroupKey.StartsWith("fp:", StringComparison.OrdinalIgnoreCase) ? 1 : 3));
         int sent = 0;
         foreach (var tid in targets)
         {
             if (sent > 0) await Task.Delay(Random.Shared.Next(220, 480));
-            var profileKey = PickLeastUsedVirtualProfile(counts, row.GroupKey);
+            var profileKey = PickLeastUsedVirtualProfile(counts, row.GroupKey, CountTabsInSameFpGroup(tid));
             var res = await SendServerControlAsync("rotate-device-fp", new[] { tid }, skipPk: false, staggerMs: 0, payload: new { profileKey });
             if (res is { Ok: true, DispatchedCount: > 0 }) sent++;
         }
         ShowToast(sent > 0
-            ? $"🎲 已擬人錯峰為【{row.TargetLabel}】多出的 {sent} 組超額指紋群組換發獨立虛擬裝置！"
+            ? $"🎲 已擬人錯峰為【{row.TargetLabel}】多出的 {sent} 組超額指紋群組換發獨立虛擬裝置（重整分頁後生效）！"
             : "⚠ 重配未送達（請先對舊版分頁執行 F5 升級至 v7.0.266+）", 5);
     }, "重配此組超額虛擬裝置");
 
@@ -4880,7 +4973,7 @@ public partial class MainWindow : Window
             foreach (var tid in DedupeTabsByDeviceFp(tids.Skip(3)))
             {
                 if (sent > 0) await Task.Delay(Random.Shared.Next(220, 480));
-                var profileKey = PickLeastUsedVirtualProfile(counts, d.Key);
+                var profileKey = PickLeastUsedVirtualProfile(counts, d.Key, CountTabsInSameFpGroup(tid));
                 var res = await SendServerControlAsync("rotate-device-fp", new[] { tid }, skipPk: false, staggerMs: 0, payload: new { profileKey });
                 if (res is { Ok: true, DispatchedCount: > 0 }) sent++;
             }

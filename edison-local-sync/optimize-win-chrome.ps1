@@ -144,12 +144,17 @@ $dwordPolicies = @{
   IntensiveWakeUpThrottlingEnabled      = 0
   HighEfficiencyModeEnabled             = 0
   BatterySaverModeAvailability          = 0
-  BackgroundModeEnabled                 = 1
+  BackgroundModeEnabled                 = 0
   HardwareAccelerationModeEnabled       = 1
   MetricsReportingEnabled               = 0
   PromotionalTabsEnabled                = 0
   DiskCacheSize                         = 209715200
   NetworkPredictionOptions              = 2
+  QuicAllowed                           = 0
+  WebRtcEventLogCollectionAllowed       = 0
+  SyncDisabled                          = 1
+  BrowserSignin                         = 0
+  AlternateErrorPagesEnabled            = 0
   AutofillAddressEnabled                = 0
   AutofillCreditCardEnabled             = 0
   SpellcheckEnabled                     = 0
@@ -170,6 +175,13 @@ $dwordPolicies = @{
 
 foreach ($kv in $dwordPolicies.GetEnumerator()) {
   Set-ItemProperty -Path $polRoot -Name $kv.Key -Value $kv.Value -Type DWord
+}
+
+$stringPolicies = @{
+  WebRtcIPHandling = 'disable_non_proxied_udp'
+}
+foreach ($kv in $stringPolicies.GetEnumerator()) {
+  Set-ItemProperty -Path $polRoot -Name $kv.Key -Value $kv.Value -Type String
 }
 
 $tabExcKey = Join-Path $polRoot 'TabDiscardingExceptions'

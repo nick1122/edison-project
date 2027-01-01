@@ -550,6 +550,9 @@
                                                    Foreground="#D6A5B0" FontSize="11" VerticalAlignment="Center" Margin="0,2,0,2"/>
                                     </WrapPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                        <Button x:Name="DevIpHardenBtn" Content="🛡 一鍵強化隱私盾" Style="{StaticResource SuccessBtn}"
+                                                Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Visibility="Collapsed"
+                                                Click="DevIpHardenBtn_Click" ToolTip="對所有隱私盾關閉（真實硬體曝露）或指紋碰撞的帳號一鍵開啟深層隱私盾與獨立虛擬規格"/>
                                         <Button x:Name="DevIpRotateBtn" Content="🎲 全部重配超額" Style="{StaticResource PrimaryBtn}"
                                                 Padding="10,4" FontSize="11.5" Margin="0,0,6,0"
                                                 Click="DevIpRotateBtn_Click" ToolTip="對所有超標規格第 4 隻起的超額帳號自動配發最少使用的獨立虛擬裝置與指紋"/>

@@ -22,6 +22,10 @@ const TM_EXT_ID = 'dhdgffkkebhmkfjojejmpbldmpobfkfo';
 const IS_WIN = process.platform === 'win32';
 
 const COMMON_CHROME_FLAGS = [
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--disable-blink-features=AutomationControlled',
+  '--disable-background-networking',
+  '--disable-sync',
   '--disable-background-timer-throttling',
   '--disable-renderer-backgrounding',
   '--disable-backgrounding-occluded-windows',
@@ -270,11 +274,34 @@ function resolveLinuxDisplayEnv(manifest) {
   return env;
 }
 
-function spawnChromeRaw(manifest, chromeProfile, targetUrl, dryRun, quiet = false) {
-  const chromeBin = manifest.chromeBin || (IS_WIN ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' : '/usr/local/bin/google-chrome');
-  const args = [`--profile-directory=${chromeProfile}`, ...COMMON_CHROME_FLAGS];
+function buildChromeArgs(manifest, chromeProfile, targetUrl, item = null) {
+  const args = [];
+  const ud = String(item?.userDataDir || manifest?.isolatedUserDataDir || '').trim();
+  if (ud) args.push(`--user-data-dir=${ud}`);
+  args.push(`--profile-directory=${chromeProfile}`, ...COMMON_CHROME_FLAGS);
+  const proxy = String(item?.proxyServer || manifest?.proxyServer || '').trim();
+  if (proxy) {
+    args.push(`--proxy-server=${proxy}`);
+    args.push('--proxy-bypass-list=127.0.0.1;localhost;[::1]');
+    args.push('--disable-quic');
+    if (/^socks5h?:\/\//i.test(proxy)) {
+      args.push('--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1');
+    }
+  } else if (item?.disableQuic === true || manifest?.disableQuic === true) {
+    args.push('--disable-quic');
+  }
+  const lang = String(item?.lang || manifest?.lang || '').trim();
+  if (lang && /^[a-zA-Z0-9_-]{2,16}$/.test(lang)) args.push(`--lang=${lang}`);
+  const winSize = String(item?.windowSize || manifest?.windowSize || '').trim();
+  if (winSize && /^\d{3,4},\d{3,4}$/.test(winSize)) args.push(`--window-size=${winSize}`);
   if (!IS_WIN) args.push(...getLinuxExtraChromeFlags());
   if (targetUrl) args.push(targetUrl);
+  return args;
+}
+
+function spawnChromeRaw(manifest, chromeProfile, targetUrl, dryRun, quiet = false, item = null) {
+  const chromeBin = manifest.chromeBin || (IS_WIN ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' : '/usr/local/bin/google-chrome');
+  const args = buildChromeArgs(manifest, chromeProfile, targetUrl, item);
   if (dryRun) {
     if (!quiet) console.log(`  [DRY-RUN] "${chromeBin}" --profile-directory="${chromeProfile}" ... "${targetUrl}"`);
     return true;
@@ -338,11 +365,17 @@ function runVerify(manifest, liveTabs, gui) {
       if (it.expectedExitIp && liveIp) {
         if (liveIp === it.expectedExitIp) notes.push(`IP:${liveIp}✓`);
         else {
-          notes.push(`⚠IP變更(${liveIp})`);
-          issues.push(`${it.code} ${it.charName}: exitIp=${liveIp} (原 ${it.expectedExitIp})`);
+          ok = false;
+          notes.push(`✗IP不符(${liveIp})`);
+          issues.push(`${it.code} ${it.charName}: exitIp=${liveIp} (預期 ${it.expectedExitIp})`);
         }
       } else if (liveIp) {
         notes.push(`IP:${liveIp}`);
+      }
+      if (String(live.devMode || '').toLowerCase() === 'real' || live.privacyShieldOn === false) {
+        ok = false;
+        notes.push('⚠隱私盾關');
+        issues.push(`${it.code} ${it.charName}: 隱私防護盾已關閉（真實硬體曝露）`);
       }
       if (liveAcct && liveAcct !== it.account.toLowerCase()) {
         ok = false;
@@ -446,11 +479,11 @@ async function main() {
     const profWarm = manifest.accounts.some(x => x.chromeProfile === item.chromeProfile && !!findMatchingLiveTab(x, liveTabs));
     if (!profWarm && item.expectedExitIp && !opts.dryRun) {
       log(`  [冷啟動預熱] ${item.chromeProfile} 先喚醒代理／油猴環境 (${(coldWaitMs / 1000).toFixed(1)}s)…`);
-      spawnChromeRaw(manifest, item.chromeProfile, 'about:blank', false, opts.json);
+      spawnChromeRaw(manifest, item.chromeProfile, 'about:blank', false, opts.json, item);
       await sleep(coldWaitMs);
     }
     log(`  ▶ 啟動 ${item.code} ${item.charName} (${item.account}) · ${item.chromeProfile}`);
-    const spawned = spawnChromeRaw(manifest, item.chromeProfile, buildUrl(item), opts.dryRun, opts.json);
+    const spawned = spawnChromeRaw(manifest, item.chromeProfile, buildUrl(item), opts.dryRun, opts.json, item);
     emitJson({ ok: spawned, hostId: manifest.hostId, hostLabel: manifest.hostLabel, launched: spawned ? 1 : 0, skipped: 0, blocked: 0, items: [{ account: item.account, charName: item.charName, chromeProfile: item.chromeProfile, status: spawned ? 'launched' : 'failed' }] });
     return;
   }
@@ -512,16 +545,16 @@ async function main() {
   }
 
   // Phase 1: Parallel cold-start pre-warm across ALL cold profiles needing VPN/proxy settle
-  const coldPrewarmProfiles = new Set();
+  const coldPrewarmProfiles = new Map();
   for (const it of toLaunch) {
-    if (!warmProfiles.has(it.chromeProfile) && it.expectedExitIp) {
-      coldPrewarmProfiles.add(it.chromeProfile);
+    if (!warmProfiles.has(it.chromeProfile) && it.expectedExitIp && !coldPrewarmProfiles.has(it.chromeProfile)) {
+      coldPrewarmProfiles.set(it.chromeProfile, it);
     }
   }
   if (coldPrewarmProfiles.size > 0) {
-    log(`  [並行預熱] 同時喚醒 ${coldPrewarmProfiles.size} 個冷啟動代理設定檔 (${[...coldPrewarmProfiles].join(', ')})，統一等待 ${(coldWaitMs / 1000).toFixed(1)}s…`);
-    for (const prof of coldPrewarmProfiles) {
-      spawnChromeRaw(manifest, prof, 'about:blank', opts.dryRun, opts.json);
+    log(`  [並行預熱] 同時喚醒 ${coldPrewarmProfiles.size} 個冷啟動代理設定檔 (${[...coldPrewarmProfiles.keys()].join(', ')})，統一等待 ${(coldWaitMs / 1000).toFixed(1)}s…`);
+    for (const [prof, sampleItem] of coldPrewarmProfiles) {
+      spawnChromeRaw(manifest, prof, 'about:blank', opts.dryRun, opts.json, sampleItem);
       warmProfiles.add(prof);
     }
     if (!opts.dryRun) await sleep(coldWaitMs);
@@ -533,6 +566,11 @@ async function main() {
     if (!byProfile.has(it.chromeProfile)) byProfile.set(it.chromeProfile, []);
     byProfile.get(it.chromeProfile).push(it);
   }
+  for (const [prof, list] of byProfile) {
+    if (list.length > 3) {
+      log(`  ⚠ [隱私提示] 設定檔 ${prof} 單次將開啟 ${list.length} 個帳號（超過 3 開上限，建議分拆設定檔或改用分頁隔離）`);
+    }
+  }
   const profQueues = [...byProfile.values()];
   const maxWaves = Math.max(...profQueues.map(q => q.length));
   let launched = 0;
@@ -543,7 +581,7 @@ async function main() {
       const it = q[w];
       seq++;
       log(`  [波次${w + 1} · ${seq}/${toLaunch.length}] ${it.code} ${it.charName} (${it.account}) · ${it.chromeProfile}`);
-      const okSpawn = spawnChromeRaw(manifest, it.chromeProfile, buildUrl(it), opts.dryRun, opts.json);
+      const okSpawn = spawnChromeRaw(manifest, it.chromeProfile, buildUrl(it), opts.dryRun, opts.json, it);
       if (okSpawn) launched++;
       reportItems.push({ account: it.account, charName: it.charName, chromeProfile: it.chromeProfile, status: okSpawn ? 'launched' : 'failed' });
     }
@@ -560,7 +598,11 @@ async function main() {
   emitJson({ ok: true, hostId: manifest.hostId, hostLabel: manifest.hostLabel, launched, skipped, blocked, items: reportItems, msg: doneMsg });
 }
 
-main().catch((e) => {
-  console.error('啟動器發生錯誤:', e);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((e) => {
+    console.error('啟動器發生錯誤:', e);
+    process.exit(1);
+  });
+} else {
+  module.exports = { COMMON_CHROME_FLAGS, buildChromeArgs, verifyChromeProfileDisk, buildUrl, parseArgs };
+}

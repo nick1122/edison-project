@@ -2476,7 +2476,9 @@ function computeFleetHealthQuick(snapshot) {
   score -= Math.min(10, zeroEffCnt * 4);
   const dupIpAlerts = Number(snap.deviceIpAudit?.ipOverLimitCount) || (Array.isArray(snap.deviceIpAudit?.dupIps) ? snap.deviceIpAudit.dupIps.length : 0);
   const dupDevAlerts = Number(snap.deviceIpAudit?.deviceOverLimitCount) || (Array.isArray(snap.deviceIpAudit?.dupDevices) ? snap.deviceIpAudit.dupDevices.length : 0);
+  const exposedRealCnt = Math.max(0, Number(snap.deviceIpAudit?.exposedRealCount) || 0);
   score -= Math.min(10, (dupIpAlerts + dupDevAlerts) * 4);
+  score -= Math.min(12, exposedRealCnt * 4);
   const remoteNodes = Array.isArray(snap.serverStats?.remoteNodes) ? snap.serverStats.remoteNodes : [];
   let offlineNodes = 0;
   for (let i = 0; i < remoteNodes.length; i++) if (remoteNodes[i] && !remoteNodes[i].connected) offlineNodes++;
@@ -2526,7 +2528,9 @@ function analyzeFleetQuery(query, snapshot, extra = {}) {
   score -= Math.min(10, zeroEff.length * 4);
   const dupIpAlerts = Number(snap.deviceIpAudit?.ipOverLimitCount) || (Array.isArray(snap.deviceIpAudit?.dupIps) ? snap.deviceIpAudit.dupIps.length : 0);
   const dupDevAlerts = Number(snap.deviceIpAudit?.deviceOverLimitCount) || (Array.isArray(snap.deviceIpAudit?.dupDevices) ? snap.deviceIpAudit.dupDevices.length : 0);
+  const exposedRealCnt = Math.max(0, Number(snap.deviceIpAudit?.exposedRealCount) || 0);
   score -= Math.min(10, (dupIpAlerts + dupDevAlerts) * 4);
+  score -= Math.min(12, exposedRealCnt * 4);
   const remoteNodes = Array.isArray(snap.serverStats?.remoteNodes) ? snap.serverStats.remoteNodes : [];
   const offlineNodes = remoteNodes.filter(n => n && !n.connected);
   score -= Math.min(20, offlineNodes.length * 10);

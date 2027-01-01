@@ -1670,6 +1670,7 @@
         <span style="font-size:11px;font-weight:600;color:#d6a5b0" id="dev-ip-warn-sub"></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+        <button class="btn sm ok" type="button" id="btn-devip-harden" style="display:none" title="對所有隱私盾關閉（真實硬體曝露）或指紋碰撞的帳號一鍵開啟深層隱私盾與獨立虛擬規格">🛡 一鍵強化隱私盾</button>
         <button class="btn sm pri" type="button" id="btn-devip-rot-all" style="display:none" title="對所有超標規格第 4 隻起的超額帳號自動配發最少使用的獨立虛擬裝置與指紋">🎲 全部重配超額</button>
         <button class="btn sm gold" type="button" id="btn-devip-sel-all" title="一鍵勾選所有虛擬裝置或 IP 重複超過 3 個的帳號">☑ 勾選超標</button>
         <button class="btn sm" type="button" id="btn-devip-flt" title="僅篩選顯示虛擬裝置或 IP 重複超過 3 個的帳號">🔍 篩選超標</button>
@@ -4863,7 +4864,7 @@
   const cleanCharName = (name) => String(name || '').replace(/^\[☁[^\]]+\]\s*/, '').trim();
   const LOW_GOLD_WARN_THRESHOLD = 10000;
   const isCharLowGold = (c) => !!(c && c.inWorld && c.gold != null && Number.isFinite(Number(c.gold)) && Number(c.gold) < LOW_GOLD_WARN_THRESHOLD);
-  const isCharDupWarn = (c) => !!(c && (c.devDupWarn || c.ipDupWarn || num(c.devDupCount) > 3 || num(c.ipDupCount) > 3));
+  const isCharDupWarn = (c) => !!(c && (c.devDupWarn || c.ipDupWarn || num(c.devDupCount) > 3 || num(c.ipDupCount) > 3 || String(c.devMode || '').toLowerCase() === 'real' || c.privacyShieldOn === false));
   const isCharAlert = (c) => !!(c.dead || c.reconnecting || c.stale || (c.hpPct != null && num(c.hpPct, 100) < 35) || c.weightWarn === 'over' || c.weightWarn === 'no-attack' || isCharDupWarn(c) || isCharLowGold(c));
   const isCharPath = (c) => !!(c.pathHuntStage && c.pathHuntStage !== 'idle');
   const VIRTUAL_PROFILE_KEYS = ['gtx1660','rtx3060','rtx4060','rtx4070','rtx3050m','uhd770','irisxe','rx6600','rx7600','gtx1650','rtx2060s','rtx3060ti','rtx3070','rtx3080','rtx4060ti','rtx4070s','rtx4070ti','rtx4080','rtx5060','rtx5070','rtx4050m','rx6600xt','rx6700xt','rx7700xt','rx7800xt','arca750'];
@@ -6537,13 +6538,18 @@
   }
 
   function buildClientDeviceIpAudit(chars, srvAudit) {
-    if (!accountFilter.enabled && srvAudit && typeof srvAudit === 'object' && Array.isArray(srvAudit.dupDevices)) {
+    // Always trust server fleet-wide audit when available so account visibility filters can never mask fleet collisions or exposed tabs.
+    if (srvAudit && typeof srvAudit === 'object' && (Array.isArray(srvAudit.dupDevices) || Array.isArray(srvAudit.exposedRealChars))) {
       return srvAudit;
     }
     const active = chars.filter(c => c && (c.online || c.inWorld));
     const devMap = new Map();
     const ipMap = new Map();
+    const exposedRealChars = [];
     for (const c of active) {
+      if (String(c.devMode || '').toLowerCase() === 'real' || c.privacyShieldOn === false) {
+        exposedRealChars.push({ charName: cleanCharName(c.charName) || c.tabId, tabId: String(c.tabId || ''), charKey: charSelKey(c), devSpec: String(c.devSpec || '真實硬體') });
+      }
       const dLbl = String(c.devSpec || '').trim();
       const dKey = String(c.devSpecKey || (dLbl ? ('spec:' + dLbl.toLowerCase()) : '')).trim();
       if (dKey && dLbl) {
@@ -6572,7 +6578,7 @@
       const dLbl = String(c.devSpec || '').trim();
       const dKey = String(c.devSpecKey || (dLbl ? ('spec:' + dLbl.toLowerCase()) : '')).trim();
       c.devDupCount = (dKey && dLbl && devMap.has(dKey)) ? devMap.get(dKey).count : 0;
-      c.devDupWarn = c.devDupCount > 3;
+      c.devDupWarn = c.devDupCount > 3 || String(c.devMode || '').toLowerCase() === 'real' || c.privacyShieldOn === false;
       const ipVal = String(c.publicIp || '').trim();
       c.ipDupCount = (ipVal && ipMap.has(ipVal.toLowerCase())) ? ipMap.get(ipVal.toLowerCase()).count : 0;
       c.ipDupWarn = c.ipDupCount > 3;
@@ -6580,8 +6586,11 @@
     const dupDevices = [...devMap.values()].filter(g => g.count > 3).sort((a, b) => b.count - a.count);
     const dupIps = [...ipMap.values()].filter(g => g.count > 3).sort((a, b) => b.count - a.count);
     return {
-      warn: dupDevices.length > 0 || dupIps.length > 0,
+      warn: dupDevices.length > 0 || dupIps.length > 0 || exposedRealChars.length > 0,
       threshold: 3,
+      exposedRealCount: exposedRealChars.length,
+      exposedRealChars,
+      fpCollisions: [],
       uniqueDeviceCount: devMap.size,
       uniqueIpCount: ipMap.size,
       dupDevices,
@@ -6623,7 +6632,7 @@
     return counts;
   }
 
-  function pickLeastUsedVprof(counts, excludeGroupKey) {
+  function pickLeastUsedVprof(counts, excludeGroupKey, weight = 1) {
     const ex = String(excludeGroupKey || '').startsWith('vprof:') ? String(excludeGroupKey).slice(6) : String(excludeGroupKey || '');
     let best = '';
     let bestCnt = Infinity;
@@ -6633,8 +6642,15 @@
       if (n < bestCnt) { bestCnt = n; best = k; }
     }
     if (!best) return 'auto';
-    counts[best] = (counts[best] || 0) + 1;
+    counts[best] = (counts[best] || 0) + Math.max(1, num(weight, 1));
     return best;
+  }
+
+  function countTabsInSameFpGroup(tid) {
+    const me = allChars.find(c => String(c?.tabId || '') === String(tid || ''));
+    const fp = String(me?.devFp || '').trim();
+    if (!fp) return 1;
+    return Math.max(1, allChars.filter(c => String(c?.devFp || '').trim() === fp).length);
   }
 
   function dedupeTabsByFpGroup(tids) {
@@ -6657,23 +6673,42 @@
 
   async function rotateDuplicateGroupDevices(group, sharedCounts) {
     const tids = Array.isArray(group?.tabIds) ? group.tabIds.filter(Boolean) : [];
-    if (tids.length <= 3) return sharedCounts ? 0 : showToast('目前此規格未超過 3 個帳號', 'warn');
-    const excessTids = dedupeTabsByFpGroup(tids.slice(3));
+    const skipN = String(group?.key || '').startsWith('fp:') ? 1 : 3;
+    if (tids.length <= skipN) return sharedCounts ? 0 : showToast('目前此規格未超過上限', 'warn');
+    const excessTids = dedupeTabsByFpGroup(tids.slice(skipN));
     const counts = sharedCounts || buildVprofUsageMap();
     let sent = 0;
     for (let i = 0; i < excessTids.length; i++) {
       if (i > 0) await new Promise(res => setTimeout(res, Math.round(220 + Math.random() * 300)));
-      const pick = pickLeastUsedVprof(counts, group.key);
+      const pick = pickLeastUsedVprof(counts, group.key, countTabsInSameFpGroup(excessTids[i]));
       const r = await sendControl('rotate-device-fp', [excessTids[i]], { profileKey: pick }, false, 0);
       if (r?.ok && num(r.dispatchedCount) > 0) sent++;
     }
     if (sharedCounts) return sent;
     if (sent > 0) {
-      showToast('🎲 已對多出的 ' + sent + ' 組超額指紋群組配發全新虛擬裝置規格！', 'ok', 4800);
+      showToast('🎲 已對多出的 ' + sent + ' 組超額指紋群組配發全新虛擬裝置規格（重整分頁後生效）！', 'ok', 4800);
     } else {
       showToast('⚠ 重配未送達（請先對舊版分頁按 F5 升級至 v7.0.266+）', 'warn', 4800);
     }
     return sent;
+  }
+
+  async function hardenExposedAndCollidingTabs(audit) {
+    const set = new Set();
+    for (const ex of (audit?.exposedRealChars || [])) if (ex?.tabId) set.add(String(ex.tabId));
+    for (const fc of (audit?.fpCollisions || [])) for (const tid of (fc?.tabIds || []).slice(1)) if (tid) set.add(String(tid));
+    for (const c of allChars) if ((String(c?.devMode || '').toLowerCase() === 'real' || c?.privacyShieldOn === false) && c?.tabId) set.add(String(c.tabId));
+    const targets = dedupeTabsByFpGroup([...set]);
+    if (!targets.length) return showToast('目前沒有需要強化的曝露或碰撞帳號', 'warn');
+    const counts = buildVprofUsageMap();
+    let sent = 0;
+    for (let i = 0; i < targets.length; i++) {
+      if (i > 0) await new Promise(res => setTimeout(res, Math.round(180 + Math.random() * 240)));
+      const pick = pickLeastUsedVprof(counts, '', countTabsInSameFpGroup(targets[i]));
+      const r = await sendControl('privacy-shield-cfg', [targets[i]], { harden: true, rotate: true, profileKey: pick }, false, 0);
+      if (r?.ok && num(r.dispatchedCount) > 0) sent++;
+    }
+    showToast(sent > 0 ? ('🛡 已一鍵強化 ' + sent + ' 組帳號深層隱私盾與獨立虛擬規格（重整分頁後生效）！') : '⚠ 強化指令未送達（請先對舊版分頁按 F5 升級）', sent > 0 ? 'ok' : 'warn', 5200);
   }
 
   function renderDeviceIpAuditBanner(audit) {
@@ -6688,35 +6723,46 @@
     }
     const dupDevs = Array.isArray(audit.dupDevices) ? audit.dupDevices : [];
     const dupIps = Array.isArray(audit.dupIps) ? audit.dupIps : [];
-    const warnSig = 'D:' + dupDevs.map(d => d.key + '=' + d.count).join(',') + '|I:' + dupIps.map(g => g.ip + '=' + g.count).join(',');
+    const exposedChars = Array.isArray(audit.exposedRealChars) ? audit.exposedRealChars : [];
+    const exposedCnt = Math.max(num(audit.exposedRealCount), exposedChars.length);
+    const fpColls = Array.isArray(audit.fpCollisions) ? audit.fpCollisions : [];
+    const warnSig = 'D:' + dupDevs.map(d => d.key + '=' + d.count).join(',') + '|I:' + dupIps.map(g => g.ip + '=' + g.count).join(',') + '|R:' + exposedCnt + '|F:' + fpColls.map(f => f.fp + '=' + f.count).join(',');
     if (warnSig !== lastDevIpToastSig) {
       lastDevIpToastSig = warnSig;
       const parts = [];
+      if (exposedCnt > 0) parts.push('🛡 ' + exposedCnt + ' 隻隱私盾關閉（曝露）');
+      if (fpColls.length) parts.push('🧬 指紋碰撞 ' + fpColls.length + ' 組');
       if (dupDevs.length) parts.push('虛擬裝置「' + dupDevs[0].label + '」×' + dupDevs[0].count + '隻');
       if (dupIps.length) parts.push('IP「' + dupIps[0].ip + '」×' + dupIps[0].count + '隻');
-      showToast('🚨 警告：偵測到重複超過 3 個帳號！（' + parts.join(' · ') + '）', 'err', 6500);
+      showToast('🚨 隱私盾稽核警告：' + (parts.join(' · ') || '偵測到裝置／IP 異常'), 'err', 6500);
     }
     if (dismissedDevIpWarnSig === warnSig) {
       banner.classList.remove('show');
       return;
     }
     banner.classList.add('show');
-    const detailSig = warnSig + '::' + dupDevs.map(d => (d.charNames || []).join(',')).join(';') + '::' + dupIps.map(g => (g.charNames || []).join(',')).join(';');
+    const detailSig = warnSig + '::' + dupDevs.map(d => (d.charNames || []).join(',')).join(';') + '::' + dupIps.map(g => (g.charNames || []).join(',')).join(';') + '::' + exposedChars.map(x => x.charName).join(',') + '::' + fpColls.map(f => (f.charNames || []).join(',')).join(';');
     if (detailSig === lastDevIpBannerSig) return;
     lastDevIpBannerSig = detailSig;
 
     const threshold = num(audit.threshold) > 0 ? num(audit.threshold) : 3;
     const devBadgeEl = $('dev-ip-warn-dev-badge');
     if (devBadgeEl) {
-      setText(devBadgeEl, '💻 裝置超標 ' + dupDevs.length + ' 組');
-      devBadgeEl.classList.toggle('muted', dupDevs.length === 0);
+      const devTxt = '💻 裝置超標 ' + dupDevs.length + ' 組' + (exposedCnt > 0 ? (' · 🛡曝露 ' + exposedCnt) : '') + (fpColls.length > 0 ? (' · 🧬撞 ' + fpColls.length) : '');
+      setText(devBadgeEl, devTxt);
+      devBadgeEl.classList.toggle('muted', dupDevs.length === 0 && exposedCnt === 0 && fpColls.length === 0);
     }
     const ipBadgeEl = $('dev-ip-warn-ip-badge');
     if (ipBadgeEl) {
       setText(ipBadgeEl, '🌐 IP 超標 ' + dupIps.length + ' 組');
       ipBadgeEl.classList.toggle('muted', dupIps.length === 0);
     }
-    setText($('dev-ip-warn-sub'), '同規格或同出口 IP 超過 ' + threshold + ' 個帳號建議分散配置');
+    setText($('dev-ip-warn-sub'), '同規格或同出口 IP 超過 ' + threshold + ' 個帳號、或關閉隱私盾建議立即處理');
+    const hardenBtn = $('btn-devip-harden');
+    if (hardenBtn) {
+      hardenBtn.style.display = (exposedCnt > 0 || fpColls.length > 0) ? '' : 'none';
+      hardenBtn.onclick = () => hardenExposedAndCollidingTabs(audit);
+    }
     const rotAllBtn = $('btn-devip-rot-all');
     if (rotAllBtn) {
       rotAllBtn.style.display = dupDevs.length > 0 ? '' : 'none';
@@ -6724,19 +6770,97 @@
         const counts = buildVprofUsageMap();
         let total = 0;
         for (const d of dupDevs) total += await rotateDuplicateGroupDevices(d, counts);
-        showToast(total > 0 ? ('🎲 已為 ' + total + ' 個超額帳號換發獨立虛擬裝置規格與指紋！') : '⚠ 重配未送達（請先對舊版分頁按 F5 升級至 v7.0.266+）', total > 0 ? 'ok' : 'warn', 4800);
+        showToast(total > 0 ? ('🎲 已為 ' + total + ' 組超額指紋換發獨立虛擬裝置規格（重整分頁後生效）！') : '⚠ 重配未送達（請先對舊版分頁按 F5 升級至 v7.0.266+）', total > 0 ? 'ok' : 'warn', 4800);
       };
     }
     const selAllBtn = $('btn-devip-sel-all');
     if (selAllBtn) {
       selAllBtn.onclick = () => {
-        const allKeys = [...dupDevs.flatMap(d => d.charKeys || []), ...dupIps.flatMap(g => g.charKeys || [])];
-        selectAccountsByKeys(allKeys, '全部超標帳號');
+        const allKeys = [...exposedChars.map(x => x.charKey), ...fpColls.flatMap(f => f.charKeys || []), ...dupDevs.flatMap(d => d.charKeys || []), ...dupIps.flatMap(g => g.charKeys || [])];
+        selectAccountsByKeys(allKeys, '全部超標／曝露帳號');
       };
     }
 
     const listEl = $('dev-ip-warn-list');
     const frag = document.createDocumentFragment();
+    if (exposedCnt > 0) {
+      const row = document.createElement('div');
+      row.className = 'dev-ip-item';
+      const left = document.createElement('div');
+      left.className = 'di-left';
+      const pill = document.createElement('span');
+      pill.className = 'di-pill';
+      pill.textContent = '🛡 隱私盾關';
+      const ratio = document.createElement('span');
+      ratio.className = 'di-ratio';
+      ratio.textContent = exposedCnt + ' 隻';
+      left.append(pill, ratio);
+      const txt = document.createElement('div');
+      txt.className = 'di-txt';
+      const b1 = document.createElement('strong');
+      b1.textContent = '真實硬體指紋曝露';
+      const cnt = document.createElement('span');
+      cnt.className = 'di-cnt';
+      cnt.textContent = '請點「🛡 一鍵強化隱私盾」開啟深層防護';
+      const nms = document.createElement('div');
+      nms.className = 'di-names';
+      nms.textContent = exposedChars.length ? exposedChars.map(x => x.charName).join('  ·  ') : (exposedCnt + ' 個在線帳號');
+      txt.append(b1, cnt, nms);
+      const acts = document.createElement('div');
+      acts.className = 'di-acts';
+      const bH = document.createElement('button');
+      bH.type = 'button';
+      bH.className = 'btn sm ok';
+      bH.textContent = '🛡 一鍵強化';
+      bH.onclick = () => hardenExposedAndCollidingTabs(audit);
+      const bSel = document.createElement('button');
+      bSel.type = 'button';
+      bSel.className = 'btn sm gold';
+      bSel.textContent = '☑ 勾選 (' + exposedCnt + ')';
+      bSel.onclick = () => selectAccountsByKeys(exposedChars.map(x => x.charKey), '隱私盾關閉');
+      acts.append(bH, bSel);
+      row.append(left, txt, acts);
+      frag.appendChild(row);
+    }
+    for (const fc of fpColls) {
+      const row = document.createElement('div');
+      row.className = 'dev-ip-item';
+      const left = document.createElement('div');
+      left.className = 'di-left';
+      const pill = document.createElement('span');
+      pill.className = 'di-pill';
+      pill.textContent = '🧬 指紋碰撞';
+      const ratio = document.createElement('span');
+      ratio.className = 'di-ratio';
+      ratio.textContent = fc.kind === 'clone-browser' ? (fc.browserCount + '瀏覽器') : (fc.count + '/' + threshold);
+      left.append(pill, ratio);
+      const txt = document.createElement('div');
+      txt.className = 'di-txt';
+      const b1 = document.createElement('strong');
+      b1.textContent = '指紋 #' + fc.fp;
+      const cnt = document.createElement('span');
+      cnt.className = 'di-cnt';
+      cnt.textContent = fc.kind === 'clone-browser' ? '偵測到跨 Chrome 設定檔重疊，建議重配' : '同指紋超過 3 開';
+      const nms = document.createElement('div');
+      nms.className = 'di-names';
+      nms.textContent = (fc.charNames || []).join('  ·  ');
+      txt.append(b1, cnt, nms);
+      const acts = document.createElement('div');
+      acts.className = 'di-acts';
+      const bRot = document.createElement('button');
+      bRot.type = 'button';
+      bRot.className = 'btn sm pri';
+      bRot.textContent = '🎲 重配碰撞';
+      bRot.onclick = () => rotateDuplicateGroupDevices({ key: 'fp:' + fc.fp, tabIds: fc.tabIds });
+      const bSel = document.createElement('button');
+      bSel.type = 'button';
+      bSel.className = 'btn sm gold';
+      bSel.textContent = '☑ 勾選 (' + fc.count + ')';
+      bSel.onclick = () => selectAccountsByKeys(fc.charKeys, '指紋 #' + fc.fp);
+      acts.append(bRot, bSel);
+      row.append(left, txt, acts);
+      frag.appendChild(row);
+    }
     for (const d of dupDevs) {
       const row = document.createElement('div');
       row.className = 'dev-ip-item';

@@ -801,12 +801,16 @@ function mergeProfilesState(disk, incoming, now) {
   const isSharedProfileName = (nm) => sharedProfSet.has(nm) || /共用|隊長|隊員/.test(String(nm || ''));
   for (const [name, pObj] of Object.entries(next.profiles)) {
     if (!pObj || !isSharedProfileName(name)) continue;
-    const needsStrip = !!(pObj.charName || pObj.account || pObj.settings?.loginAccount || pObj.settings?.loginCharName);
+    const s = pObj.settings && typeof pObj.settings === 'object' ? pObj.settings : null;
+    const hasPinnedVprof = !!(s && typeof s.privacyVirtualProfile === 'string' && s.privacyVirtualProfile && s.privacyVirtualProfile !== 'auto');
+    const needsStrip = !!(pObj.charName || pObj.account || s?.loginAccount || s?.loginCharName || s?.privacyFpSalt || hasPinnedVprof);
     if (!needsStrip) continue;
-    const clonedSettings = pObj.settings && typeof pObj.settings === 'object' ? { ...pObj.settings } : pObj.settings;
+    const clonedSettings = s ? { ...s } : pObj.settings;
     if (clonedSettings && typeof clonedSettings === 'object') {
       if (clonedSettings.loginAccount) clonedSettings.loginAccount = '';
       if (clonedSettings.loginCharName) clonedSettings.loginCharName = '';
+      if (clonedSettings.privacyFpSalt) clonedSettings.privacyFpSalt = '';
+      if (hasPinnedVprof) clonedSettings.privacyVirtualProfile = 'auto';
     }
     next.profiles[name] = { ...pObj, charName: '', account: '', settings: clonedSettings };
   }
@@ -1037,6 +1041,8 @@ function sendJson(res, status, payload, req = null) {
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
+            'Cross-Origin-Resource-Policy': 'same-origin',
+            'Referrer-Policy': 'no-referrer',
             'Content-Length': raw.length
           });
         }
@@ -1056,6 +1062,8 @@ function sendJson(res, status, payload, req = null) {
               'Vary': 'Accept-Encoding',
               'Cache-Control': 'no-store',
               'X-Content-Type-Options': 'nosniff',
+              'Cross-Origin-Resource-Policy': 'same-origin',
+              'Referrer-Policy': 'no-referrer',
               'Content-Length': gz.length
             });
           }
@@ -1077,6 +1085,8 @@ function sendText(res, status, contentType, body, extraHeaders = null) {
         'Content-Type': contentType,
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Referrer-Policy': 'no-referrer',
         'Content-Length': buf.length,
         ...(extraHeaders || {})
       });
@@ -1332,7 +1342,7 @@ function startServer(opts = {}) {
   const MONITOR_STALE_MS = 30000;
   const MONITOR_EXPIRE_MS = 180000; // keep frozen/stale tabs visible 3m for 60s auto-rescue; closed tabs vanish instantly via telemetry-bye
   const MONITOR_CMD_TTL_MS = 120000;
-  const MONITOR_VALID_ACTIONS = new Set(['reload', 'hot-update', 'game-auto', 'edison-auto', 'town-recall', 'manual-takeover', 'ping-title', 'pin-tab-identity', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-sync', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'follow-char', 'follow-char-sync', 'follow-char-stop', 'follow-anchor', 'native-auto-settings', 'auto-party-join', 'auto-party-leader', 'auto-party-stop', 'ai-exec', 'ai-exec-stop', 'reset-auto-loot', 'rotate-device-fp', 'bag-auto-sell', 'pet-settings', 'revive-char', 'auto-revive-cfg', 'sync-pk-blacklist', 'login-control']);
+  const MONITOR_VALID_ACTIONS = new Set(['reload', 'hot-update', 'game-auto', 'edison-auto', 'town-recall', 'manual-takeover', 'ping-title', 'pin-tab-identity', 'squad-leader-cmd', 'squad-duty', 'squad-heal', 'squad-ping', 'squad-fix-leader-name', 'squad-stop-all', 'squad-human-profile', 'path-hunt-start', 'path-hunt-stop', 'path-hunt-skip-rest', 'path-hunt-reset-hits', 'group-hunt', 'group-hunt-sync', 'group-hunt-stop', 'group-find', 'group-find-stop', 'group-find-converge', 'follow-char', 'follow-char-sync', 'follow-char-stop', 'follow-anchor', 'native-auto-settings', 'auto-party-join', 'auto-party-leader', 'auto-party-stop', 'ai-exec', 'ai-exec-stop', 'reset-auto-loot', 'rotate-device-fp', 'privacy-shield-cfg', 'bag-auto-sell', 'pet-settings', 'revive-char', 'auto-revive-cfg', 'sync-pk-blacklist', 'login-control']);
   const MONITOR_HUMAN_PROFILES = {
     fast: { id: 'fast', label: '⚡ 緊急快速', mult: 0.60, lo: 220, hi: 560, emergLo: 110, emergHi: 270, pauseProb: 0.10, capMs: 18000, sameIpGapMs: 360 },
     natural: { id: 'natural', label: '🧑 標準擬人', mult: 1.00, lo: 450, hi: 1200, emergLo: 180, emergHi: 460, pauseProb: 0.22, capMs: 42000, sameIpGapMs: 850 },
@@ -5380,11 +5390,20 @@ function startServer(opts = {}) {
     const s = String(raw || '').trim().replace(/^["'\s]+|["'\s]+$/g, '');
     if (!s || s.length > 48) return '';
     if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(s)) {
-      const parts = s.split('.').map(Number);
-      if (parts.every(n => n >= 0 && n <= 255) && parts[0] !== 0 && parts[0] !== 127) return parts.join('.');
-      return '';
+      const p = s.split('.').map(Number);
+      if (!p.every(n => n >= 0 && n <= 255)) return '';
+      if (p[0] === 0 || p[0] === 10 || p[0] === 127
+        || (p[0] === 100 && p[1] >= 64 && p[1] <= 127)
+        || (p[0] === 169 && p[1] === 254)
+        || (p[0] === 172 && p[1] >= 16 && p[1] <= 31)
+        || (p[0] === 192 && p[1] === 168)) return '';
+      return p.join('.');
     }
-    if (/^[0-9a-fA-F:]{3,45}$/.test(s) && s.includes(':') && s !== '::1') return s.toLowerCase();
+    if (/^[0-9a-fA-F:]{3,45}$/.test(s) && s.includes(':')) {
+      const low = s.toLowerCase();
+      if (low === '::1' || low === '::' || low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd')) return '';
+      return low;
+    }
     return '';
   };
   const detectLocalLanIp = () => {
@@ -5411,7 +5430,7 @@ function startServer(opts = {}) {
     let settled = false;
     const done = (val) => { if (!settled) { settled = true; resolve(val); } };
     try {
-      const req = https.get(urlStr, { timeout: timeoutMs, headers: { 'User-Agent': 'EdisonLocalSync/1.0', 'Accept': 'text/plain,application/json' } }, (res) => {
+      const req = https.get(urlStr, { timeout: timeoutMs, headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'text/plain,application/json' } }, (res) => {
         if (!res || res.statusCode < 200 || res.statusCode >= 300) {
           res?.resume?.();
           return done('');
@@ -10102,16 +10121,34 @@ function startServer(opts = {}) {
     const visFilterSet = (!localOnly && monitorAccountFilter.enabled)
       ? new Set((monitorAccountFilter.keys || []).map(x => String(x || '').trim()).filter(Boolean))
       : null;
-    const auditedChars = characters.filter(c => {
-      if (!c) return false;
-      if (visFilterSet && !visFilterSet.has(String(c.charKey || c.tabId || '').trim())) return false;
-      return !!(c.online || c.inWorld);
-    });
+    // Always audit the ENTIRE active fleet so account visibility filters can NEVER mask >3 device/IP collisions or exposed tabs.
+    const allActiveChars = characters.filter(c => c && (c.online || c.inWorld));
+    const auditedChars = visFilterSet
+      ? allActiveChars.filter(c => visFilterSet.has(String(c.charKey || c.tabId || '').trim()))
+      : allActiveChars;
+    const hiddenAuditedCount = Math.max(0, allActiveChars.length - auditedChars.length);
     const devGroupsMap = new Map();
     const ipGroupsMap = new Map();
+    const fpGroupsMap = new Map();
+    const exposedRealChars = [];
     let exposedRealCount = 0;
-    for (const c of auditedChars) {
-      if (String(c.devMode || '').toLowerCase() === 'real') exposedRealCount++;
+    let deepHardenedCount = 0;
+    let needsReloadIdentityCount = 0;
+    for (const c of allActiveChars) {
+      const dispNm = c.remoteNodeLabel ? ('[☁' + c.remoteNodeLabel + '] ' + stripTagName(c.charName)) : stripTagName(c.charName);
+      const isHiddenTab = !!(visFilterSet && !visFilterSet.has(String(c.charKey || c.tabId || '').trim()));
+      const taggedNm = isHiddenTab ? (dispNm + ' [隱]') : dispNm;
+      if (c.deepHardened === true) deepHardenedCount++;
+      if (c.needsReloadForNewIdentity === true) needsReloadIdentityCount++;
+      if (String(c.devMode || '').toLowerCase() === 'real' || c.privacyShieldOn === false) {
+        exposedRealCount++;
+        exposedRealChars.push({
+          charName: taggedNm,
+          tabId: String(c.tabId || ''),
+          charKey: String(c.charKey || c.tabId || ''),
+          devSpec: String(c.devSpec || '真實硬體').slice(0, 72)
+        });
+      }
       const dLabel = String(c.devSpec || '').trim();
       const dKey = String(c.devSpecKey || (dLabel ? ('spec:' + dLabel.toLowerCase()) : '')).trim();
       if (dKey && dLabel) {
@@ -10122,8 +10159,20 @@ function startServer(opts = {}) {
         }
         dg.count++;
         const fp = String(c.devFp || '').trim();
-        if (fp) dg.fpCounts.set(fp, (dg.fpCounts.get(fp) || 0) + 1);
-        dg.charNames.push(c.remoteNodeLabel ? ('[☁' + c.remoteNodeLabel + '] ' + stripTagName(c.charName)) : stripTagName(c.charName));
+        if (fp) {
+          dg.fpCounts.set(fp, (dg.fpCounts.get(fp) || 0) + 1);
+          let fg = fpGroupsMap.get(fp);
+          if (!fg) {
+            fg = { fp, count: 0, browserIds: new Set(), charNames: [], tabIds: [], charKeys: [] };
+            fpGroupsMap.set(fp, fg);
+          }
+          fg.count++;
+          if (c.browserId) fg.browserIds.add(String(c.browserId));
+          fg.charNames.push(taggedNm);
+          fg.tabIds.push(String(c.tabId || ''));
+          fg.charKeys.push(String(c.charKey || c.tabId || ''));
+        }
+        dg.charNames.push(taggedNm);
         dg.tabIds.push(String(c.tabId || ''));
         dg.charKeys.push(String(c.charKey || c.tabId || ''));
       }
@@ -10139,11 +10188,26 @@ function startServer(opts = {}) {
         }
         ig.count++;
         if (isNodeFallback) ig.nodeFallbackCount++;
-        ig.charNames.push(c.remoteNodeLabel ? ('[☁' + c.remoteNodeLabel + '] ' + stripTagName(c.charName)) : stripTagName(c.charName));
+        ig.charNames.push(taggedNm);
         ig.tabIds.push(String(c.tabId || ''));
         ig.charKeys.push(String(c.charKey || c.tabId || ''));
       }
     }
+    const fpCollisions = [];
+    for (const fg of fpGroupsMap.values()) {
+      if (fg.count > DUP_WARN_THRESHOLD || fg.browserIds.size > 1) {
+        fpCollisions.push({
+          fp: fg.fp,
+          count: fg.count,
+          browserCount: fg.browserIds.size,
+          kind: fg.browserIds.size > 1 ? 'clone-browser' : 'over-fp',
+          charNames: fg.charNames,
+          tabIds: fg.tabIds,
+          charKeys: fg.charKeys
+        });
+      }
+    }
+    fpCollisions.sort((a, b) => b.count - a.count || b.browserCount - a.browserCount);
     let maxSameDevice = 0, maxSameIp = 0;
     const dupDevices = [];
     for (const dg of devGroupsMap.values()) {
@@ -10184,16 +10248,19 @@ function startServer(opts = {}) {
       const dKey = String(c.devSpecKey || (dLabel ? ('spec:' + dLabel.toLowerCase()) : '')).trim();
       const dg = (dKey && dLabel) ? devGroupsMap.get(dKey) : null;
       c.devDupCount = dg ? dg.count : 0;
-      c.devDupWarn = c.devDupCount > DUP_WARN_THRESHOLD;
+      c.devDupWarn = c.devDupCount > DUP_WARN_THRESHOLD || String(c.devMode || '').toLowerCase() === 'real' || c.privacyShieldOn === false;
       const ipVal = String(c.publicIp || '').trim();
       const ig = ipVal ? ipGroupsMap.get(ipVal.toLowerCase()) : null;
       c.ipDupCount = ig ? ig.count : 0;
       c.ipDupWarn = c.ipDupCount > DUP_WARN_THRESHOLD;
     }
-    const auditWarn = dupDevices.length > 0 || dupIps.length > 0 || exposedRealCount > 0;
+    const auditWarn = dupDevices.length > 0 || dupIps.length > 0 || exposedRealCount > 0 || fpCollisions.length > 0;
     const warnParts = [];
     if (exposedRealCount > 0) {
       warnParts.push('⚠ ' + exposedRealCount + ' 個在線帳號隱私防護盾已關閉（真實硬體曝露）');
+    }
+    for (const fc of fpCollisions) {
+      warnParts.push('🧬 指紋 #' + fc.fp + (fc.kind === 'clone-browser' ? (' 跨 ' + fc.browserCount + ' 個瀏覽器碰撞') : (' 超過 3 開 (' + fc.count + ')')) + ' (' + fc.charNames.slice(0, 5).join('、') + ')');
     }
     for (const d of dupDevices) {
       warnParts.push('💻 虛擬裝置「' + d.label + '」重複 ' + d.count + ' 個帳號 (' + d.charNames.slice(0, 6).join('、') + (d.charNames.length > 6 ? '…' : '') + ')');
@@ -10204,17 +10271,24 @@ function startServer(opts = {}) {
     const deviceIpAudit = {
       warn: auditWarn,
       threshold: DUP_WARN_THRESHOLD,
-      auditedCount: auditedChars.length,
+      auditedCount: allActiveChars.length,
+      hiddenAuditedCount,
       exposedRealCount,
+      exposedRealChars,
+      deepHardenedCount,
+      needsReloadIdentityCount,
+      deviceOverLimitCount: dupDevices.length,
+      ipOverLimitCount: dupIps.length,
       uniqueDeviceCount: devGroupsMap.size,
       uniqueIpCount: ipGroupsMap.size,
       maxSameDevice,
       maxSameIp,
       dupDevices,
       dupIps,
+      fpCollisions,
       summaryText: auditWarn
         ? ('🚨 裝置／IP 隱私稽核警告：' + warnParts.join(' ｜ '))
-        : ('✅ 裝置與 IP 分流正常（裝置 ' + devGroupsMap.size + ' 組最高 ' + maxSameDevice + '/3 · IP ' + ipGroupsMap.size + ' 組最高 ' + maxSameIp + '/3）')
+        : ('✅ 裝置與 IP 分流正常（裝置 ' + devGroupsMap.size + ' 組最高 ' + maxSameDevice + '/3 · IP ' + ipGroupsMap.size + ' 組最高 ' + maxSameIp + '/3' + (deepHardenedCount > 0 ? (' · 深層隱私盾 ' + deepHardenedCount + '/' + allActiveChars.length) : '') + '）')
     };
 
     const bagCatSig = !localOnly
@@ -10482,6 +10556,9 @@ function startServer(opts = {}) {
         latestBackupName: bkMeta.latestName,
         security: {
           loopbackMetaOnly: true,
+          proxyHeaderGuard: true,
+          sharedProfileFpStrip: true,
+          extAllowlistUnified: true,
           remoteMonitorAuth: true,
           aiCliAllowlist: true,
           aiKeyMasked: true,
@@ -14162,7 +14239,21 @@ function startServer(opts = {}) {
       devDetail: String(raw.devDetail || prev?.devDetail || '').slice(0, 160),
       devFp: String(raw.devFp || prev?.devFp || '').slice(0, 24),
       devScope: String(raw.devScope || prev?.devScope || '').slice(0, 64),
-      rawPublicIp: normalizePublicIp(raw.publicIp) || prev?.rawPublicIp || '',
+      privacyShieldOn: raw.privacyShieldOn !== undefined ? !!raw.privacyShieldOn : (prev?.privacyShieldOn !== undefined ? !!prev.privacyShieldOn : String(raw.devMode || prev?.devMode || '') !== 'real'),
+      privacyRuntimeApiShieldOn: raw.privacyRuntimeApiShieldOn !== undefined ? !!raw.privacyRuntimeApiShieldOn : (prev?.privacyRuntimeApiShieldOn !== false),
+      diagStealthOn: raw.diagStealthOn !== undefined ? !!raw.diagStealthOn : (prev?.diagStealthOn !== false),
+      privacyStealthIpProbeOn: raw.privacyStealthIpProbeOn !== undefined ? !!raw.privacyStealthIpProbeOn : !!prev?.privacyStealthIpProbeOn,
+      privacyIsolateMode: raw.privacyIsolateMode === 'tab' ? 'tab' : (raw.privacyIsolateMode === 'chrome' ? 'chrome' : (prev?.privacyIsolateMode || 'chrome')),
+      fpPatched: raw.fpPatched !== undefined ? !!raw.fpPatched : !!prev?.fpPatched,
+      deepHardened: raw.deepHardened !== undefined ? !!raw.deepHardened : !!prev?.deepHardened,
+      chromeFpGroup: Number.isFinite(Number(raw.chromeFpGroup)) ? Math.max(0, Math.round(Number(raw.chromeFpGroup))) : (prev?.chromeFpGroup || 0),
+      chromeFpGroupTabs: Number.isFinite(Number(raw.chromeFpGroupTabs)) ? Math.max(1, Math.round(Number(raw.chromeFpGroupTabs))) : (prev?.chromeFpGroupTabs || 1),
+      needsReloadForNewIdentity: raw.needsReloadForNewIdentity !== undefined ? !!raw.needsReloadForNewIdentity : !!prev?.needsReloadForNewIdentity,
+      beaconBlockedCount: Number.isFinite(Number(raw.beaconBlockedCount)) ? Math.max(0, Math.round(Number(raw.beaconBlockedCount))) : (prev?.beaconBlockedCount || 0),
+      rawPublicIp: (raw.privacyStealthIpProbeOn === true)
+        ? ''
+        : (normalizePublicIp(raw.publicIp) || ((prev?.rawPublicIp && prev?.rawPublicIpAt && (now - prev.rawPublicIpAt) < 900000) ? prev.rawPublicIp : '')),
+      rawPublicIpAt: normalizePublicIp(raw.publicIp) ? now : ((raw.privacyStealthIpProbeOn === true) ? 0 : (prev?.rawPublicIpAt || 0)),
       loginAccount: loginAccountIn || prev?.loginAccount || '',
       loginAutoOn: raw.loginAutoOn !== undefined ? !!raw.loginAutoOn : !!prev?.loginAutoOn,
       loginCharName: String(raw.loginCharName || prev?.loginCharName || '').trim().slice(0, 48),
@@ -16215,11 +16306,13 @@ function startServer(opts = {}) {
       || /^\[fd7a:115c:a1e0:[0-9a-f:]+\](:\d+)?$/.test(h);
   };
   const ALLOWED_EXT_IDS_GLOBAL = new Set([
-    'dhdgffkkebhmkfjojejmpbldmpobfkfo',
-    'iikmkjmpaadaobahmlepeloendndfphd',
-    'gcalenpjmijncebpfijmoaglllgpjagf',
-    'jinjaccalgkegednnccohejagnlnfdag',
-    'ndjpnladcallmjemlbaebfadecfhkepb'
+    'dhdgffkkebhmkfjojejmpbldmpobfkfo', // Tampermonkey Chrome
+    'iikmkjmpaadaobahmlepeloendndfphd', // Tampermonkey Edge
+    'gcalenpjmijncebpfijmoaglllgpjagf', // Tampermonkey Beta
+    'jinjaccalgkegednnccohejagnlnfdag', // Violentmonkey
+    'ndcooeababalnlpkfedmmbbbgkljhpjf', // ScriptCat
+    'ndjpnladcallmjemlbaebfadecfhkepb',
+    ...String(process.env.EDISON_ALLOWED_EXT_IDS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
   ]);
   const isAllowedMonitorOrigin = (originHdr) => {
     const o = String(originHdr || '').trim();
@@ -17621,20 +17714,14 @@ function startServer(opts = {}) {
     }
     const urlPath = String(req.url || '/').split('?')[0];
     const originHdr = String(req.headers.origin || '').trim();
-    const ALLOWED_USERSCRIPT_EXT_IDS = new Set([
-      'dhdgffkkebhmkfjojejmpbldmpobfkfo', // Tampermonkey Chrome
-      'gcalenpjmijncebpfijmoaglllgpjagf', // Tampermonkey Beta
-      'iikmkjmpaadaobahmlepeloendndfphd', // Tampermonkey Edge
-      'jinjaccalgkegednnccohejagnlnfdag', // Violentmonkey
-      'ndcooeababalnlpkfedmmbbbgkljhpjf', // ScriptCat
-      ...String(process.env.EDISON_ALLOWED_EXT_IDS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
-    ]);
-    const extMatch = /^(?:chrome|moz|edge)-extension:\/\/([a-z0-9-]+)$/i.exec(originHdr);
-    const isExtOrigin = !!(extMatch && ALLOWED_USERSCRIPT_EXT_IDS.has(extMatch[1].toLowerCase()));
+    const hasProxyFwd = !!(req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'] || req.headers['forwarded'] || req.headers['tailscale-user-login'] || req.headers['via']);
+    const isDirectLoopback = !hasProxyFwd && isLoopbackRemote(req) && isLoopbackHostHeader(hostHdr);
+    const extMatch = /^(?:chrome|moz|edge)-extension:\/\/([a-z0-9_-]+)$/i.exec(originHdr);
+    const isExtOrigin = !!(extMatch && ALLOWED_EXT_IDS_GLOBAL.has(extMatch[1].toLowerCase()));
     const isExtOrEmptyOrigin = !originHdr || isExtOrigin;
     if (req.method === 'OPTIONS') {
-      // Allow CORS/PNA preflight strictly from local browser extensions (never arbitrary web origins)
-      if (isExtOrigin && isLoopbackRemote(req) && isLoopbackHostHeader(hostHdr)) {
+      // Allow CORS/PNA preflight strictly from local browser extensions over direct loopback (never reverse proxies or arbitrary web origins)
+      if (isExtOrigin && isDirectLoopback) {
         res.writeHead(204, {
           'Access-Control-Allow-Origin': originHdr,
           'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -17652,6 +17739,16 @@ function startServer(opts = {}) {
     const activeUrl = 'http://' + HOST + ':' + activePort;
 
     if (req.method === 'GET' && urlPath === '/') {
+      if (!isDirectLoopback) {
+        let qTk = '';
+        try { qTk = String(new URL(req.url, activeUrl).searchParams.get('tk') || ''); } catch (_) {}
+        const hdrTk = String(req.headers['x-edison-token'] || '');
+        const ckMatch = /(?:^|;\s*)edison_mon_tk=([0-9a-f]{64})/i.exec(String(req.headers.cookie || ''));
+        const candTk = hdrTk || qTk || (ckMatch ? ckMatch[1] : '');
+        if (!tokenEquals(candTk, keys.token) && !(keys.monitorToken && tokenEquals(candTk, keys.monitorToken))) {
+          return sendJson(res, 401, { ok: false, error: 'UNAUTHORIZED' });
+        }
+      }
       const snap = readScriptSnapshot(latestScriptFile, latestCache);
       const lSnap = readScriptSnapshot(loaderScriptFile, loaderCache);
       const html = '<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>Edison 本機同步與自動載入服務</title>' +
@@ -17670,8 +17767,7 @@ function startServer(opts = {}) {
 
     if (req.method === 'GET' && (urlPath === '/monitor' || urlPath === '/monitor/' || urlPath === '/monitor/3d' || urlPath === '/monitor/3d/')) {
       const is3dView = urlPath === '/monitor/3d' || urlPath === '/monitor/3d/';
-      const hasProxyFwd = !!(req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'] || req.headers['forwarded'] || req.headers['tailscale-user-login']);
-      const localReq = !hasProxyFwd && isLoopbackRemote(req) && isLoopbackHostHeader(hostHdr);
+      const localReq = isDirectLoopback;
       if (!localReq) {
         let qTk = '';
         try { qTk = String(new URL(req.url, activeUrl).searchParams.get('tk') || ''); } catch (_) {}
@@ -17733,6 +17829,14 @@ function startServer(opts = {}) {
       if (fetchDest === 'script' || fetchDest === 'worker' || fetchDest === 'sharedworker') {
         return sendJson(res, 403, { ok: false, error: 'FORBIDDEN_SCRIPT_INCLUDE' });
       }
+      if (!isDirectLoopback) {
+        let qTk = '';
+        try { qTk = String(new URL(req.url, activeUrl).searchParams.get('tk') || ''); } catch (_) {}
+        const hdrTk = String(req.headers['x-edison-token'] || '');
+        if (!tokenEquals(hdrTk || qTk, keys.token)) {
+          return sendJson(res, 403, { ok: false, error: 'LOOPBACK_ONLY' });
+        }
+      }
       const lSnap = readScriptSnapshot(loaderScriptFile, loaderCache);
       if (!lSnap) return sendJson(res, 404, { ok: false, error: 'LOADER_NOT_FOUND' });
       const loaderHdrs = {
@@ -17752,7 +17856,7 @@ function startServer(opts = {}) {
     }
 
     if (req.method === 'GET' && (urlPath === '/script/meta' || urlPath === '/script/latest.js')) {
-      if (!isLoopbackRemote(req) || !isLoopbackHostHeader(hostHdr)) {
+      if (!isDirectLoopback) {
         return sendJson(res, 403, { ok: false, error: 'LOOPBACK_ONLY' });
       }
       if (String(req.headers['x-edison-loader'] || '') !== '1') {
@@ -23279,6 +23383,7 @@ function startServer(opts = {}) {
     }
 
     if (req.method === 'GET' && urlPath === '/api/monitor/debug-bundle') {
+      const isMasterAuth = tokenEquals(providedToken, keys.token);
       const nowD = Date.now();
       const chSummary = {};
       for (const [k, c] of squadChannels) {
@@ -23286,15 +23391,28 @@ function startServer(opts = {}) {
         chSummary[k] = {
           ch: c.ch, srv: c.srv || 's2', seq: c.seq, wsClients: c.wsClients.size, waiters: c.waiters.size,
           peers: [...c.peers.entries()].map(([tid, rec]) => ({
-            tabId: tid, bid: rec.msg?._bid || '', ver: rec.msg?._ver || c.tabVers.get(tid) || '',
+            tabId: tid, bid: isMasterAuth ? (rec.msg?._bid || '') : (rec.msg?._bid ? 'redacted' : ''), ver: rec.msg?._ver || c.tabVers.get(tid) || '',
             role: rec.msg?.role || '', name: rec.msg?.name || '', mapId: rec.msg?.mapId, followAll: !!rec.msg?.followAllActive, ageMs: nowD - rec.at
           }))
         };
       }
+      const snapOut = buildMonitorSnapshot(nowD);
+      if (!isMasterAuth && snapOut && Array.isArray(snapOut.characters)) {
+        snapOut.characters = snapOut.characters.map(c => ({
+          ...c,
+          publicIp: c.publicIp ? '[masked]' : '',
+          rawPublicIp: '',
+          loginAccount: c.loginAccount ? '[masked]' : '',
+          browserId: c.browserId ? '[masked]' : '',
+          devFp: c.devFp ? '[masked]' : ''
+        }));
+        if (snapOut.serverStats) snapOut.serverStats = { ...snapOut.serverStats, nodePublicIp: snapOut.serverStats.nodePublicIp ? '[masked]' : '' };
+      }
       return sendJson(res, 200, {
         ok: true,
+        redacted: !isMasterAuth,
         generatedAt: new Date(nowD).toISOString(),
-        snapshot: buildMonitorSnapshot(nowD),
+        snapshot: snapOut,
         channels: chSummary,
         recentHttp: squadRecentHttp.slice(-60)
       }, req);

@@ -596,18 +596,42 @@ public sealed class DeviceIpDupIpItem
     [JsonPropertyName("charKeys")] public List<string>? CharKeys { get; set; }
 }
 
+public sealed class DeviceIpExposedItem
+{
+    [JsonPropertyName("charName")] public string CharName { get; set; } = "";
+    [JsonPropertyName("tabId")] public string TabId { get; set; } = "";
+    [JsonPropertyName("charKey")] public string CharKey { get; set; } = "";
+    [JsonPropertyName("devSpec")] public string DevSpec { get; set; } = "";
+}
+
+public sealed class DeviceIpFpCollisionItem
+{
+    [JsonPropertyName("fp")] public string Fp { get; set; } = "";
+    [JsonPropertyName("count")] public int Count { get; set; }
+    [JsonPropertyName("browserCount")] public int BrowserCount { get; set; }
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "";
+    [JsonPropertyName("charNames")] public List<string>? CharNames { get; set; }
+    [JsonPropertyName("tabIds")] public List<string>? TabIds { get; set; }
+    [JsonPropertyName("charKeys")] public List<string>? CharKeys { get; set; }
+}
+
 public sealed class DeviceIpAuditState
 {
     [JsonPropertyName("warn")] public bool Warn { get; set; }
     [JsonPropertyName("threshold")] public int Threshold { get; set; } = 3;
     [JsonPropertyName("auditedCount")] public int AuditedCount { get; set; }
+    [JsonPropertyName("hiddenAuditedCount")] public int HiddenAuditedCount { get; set; }
     [JsonPropertyName("uniqueDeviceCount")] public int UniqueDeviceCount { get; set; }
     [JsonPropertyName("uniqueIpCount")] public int UniqueIpCount { get; set; }
     [JsonPropertyName("maxSameDevice")] public int MaxSameDevice { get; set; }
     [JsonPropertyName("maxSameIp")] public int MaxSameIp { get; set; }
     [JsonPropertyName("exposedRealCount")] public int ExposedRealCount { get; set; }
+    [JsonPropertyName("exposedRealChars")] public List<DeviceIpExposedItem>? ExposedRealChars { get; set; }
+    [JsonPropertyName("deepHardenedCount")] public int DeepHardenedCount { get; set; }
+    [JsonPropertyName("needsReloadIdentityCount")] public int NeedsReloadIdentityCount { get; set; }
     [JsonPropertyName("dupDevices")] public List<DeviceIpDupDeviceItem>? DupDevices { get; set; }
     [JsonPropertyName("dupIps")] public List<DeviceIpDupIpItem>? DupIps { get; set; }
+    [JsonPropertyName("fpCollisions")] public List<DeviceIpFpCollisionItem>? FpCollisions { get; set; }
     [JsonPropertyName("summaryText")] public string SummaryText { get; set; } = "";
 }
 
@@ -1919,6 +1943,17 @@ public sealed class CharacterTelemetry
     [JsonPropertyName("devDetail")] public string DevDetail { get; set; } = "";
     [JsonPropertyName("devFp")] public string DevFp { get; set; } = "";
     [JsonPropertyName("devScope")] public string DevScope { get; set; } = "";
+    [JsonPropertyName("privacyShieldOn")] public bool? PrivacyShieldOn { get; set; }
+    [JsonPropertyName("privacyRuntimeApiShieldOn")] public bool? PrivacyRuntimeApiShieldOn { get; set; }
+    [JsonPropertyName("diagStealthOn")] public bool? DiagStealthOn { get; set; }
+    [JsonPropertyName("privacyStealthIpProbeOn")] public bool PrivacyStealthIpProbeOn { get; set; }
+    [JsonPropertyName("privacyIsolateMode")] public string PrivacyIsolateMode { get; set; } = "";
+    [JsonPropertyName("fpPatched")] public bool FpPatched { get; set; }
+    [JsonPropertyName("deepHardened")] public bool DeepHardened { get; set; }
+    [JsonPropertyName("chromeFpGroup")] public int ChromeFpGroup { get; set; }
+    [JsonPropertyName("chromeFpGroupTabs")] public int ChromeFpGroupTabs { get; set; }
+    [JsonPropertyName("needsReloadForNewIdentity")] public bool NeedsReloadForNewIdentity { get; set; }
+    [JsonPropertyName("beaconBlockedCount")] public int BeaconBlockedCount { get; set; }
     [JsonPropertyName("publicIp")] public string PublicIp { get; set; } = "";
     [JsonPropertyName("publicIpSource")] public string PublicIpSource { get; set; } = "";
     [JsonPropertyName("devDupCount")] public int DevDupCount { get; set; }
@@ -2584,18 +2619,26 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         IsPkActive = live && t.PkEnabled;
         IsAutoActive = live && (t.EdisonAutoOn || t.GameAutoOn);
         var badWt = t.WeightWarn == "over" || t.WeightWarn == "no-attack";
-        var devWarn = t.DevDupWarn || t.DevDupCount > 3;
+        var isExposed = string.Equals(t.DevMode, "real", StringComparison.OrdinalIgnoreCase) || t.PrivacyShieldOn == false;
+        var devWarn = t.DevDupWarn || t.DevDupCount > 3 || isExposed;
         var ipWarn = t.IpDupWarn || t.IpDupCount > 3;
         IsDupWarn = devWarn || ipWarn;
         IsLowGold = IsCharLowGold(t);
         IsAlert = t.HasRosterAlert;
 
         var rawSpec = (t.DevSpec ?? "").Trim();
-        if (!string.IsNullOrEmpty(rawSpec))
+        if (isExposed)
+        {
+            DeviceSpecText = "⚠ 🛡隱私盾關 · " + (string.IsNullOrEmpty(rawSpec) ? "真實硬體曝露" : rawSpec);
+            DeviceSpecBrush = CRed;
+        }
+        else if (!string.IsNullOrEmpty(rawSpec))
         {
             var cntSfx = devWarn ? $" (重複×{t.DevDupCount}!)" : (t.DevDupCount >= 2 ? $" · ×{t.DevDupCount}" : "");
-            DeviceSpecText = (devWarn ? "⚠ 💻 " : "💻 ") + rawSpec + cntSfx;
-            DeviceSpecBrush = devWarn ? CRed : (t.DevDupCount >= 3 ? CGold : CCyan);
+            var relSfx = t.NeedsReloadForNewIdentity ? " 🔄需重整" : "";
+            var shieldIco = t.DeepHardened ? "🛡 " : "💻 ";
+            DeviceSpecText = (devWarn ? "⚠ 💻 " : shieldIco) + rawSpec + cntSfx + relSfx;
+            DeviceSpecBrush = devWarn ? CRed : (t.NeedsReloadForNewIdentity ? CGold : (t.DevDupCount >= 3 ? CGold : CCyan));
         }
         else
         {
@@ -2604,16 +2647,23 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
         }
 
         var rawIp = (t.PublicIp ?? "").Trim();
+        var ipSrcTag = t.PublicIpSource switch
+        {
+            "browser" => "",
+            "node" or "remote-node" => " [主機]",
+            "lan" => " [內網]",
+            _ => ""
+        };
         if (!string.IsNullOrEmpty(rawIp))
         {
             var ipSfx = ipWarn ? $" (重複×{t.IpDupCount}!)" : (t.IpDupCount >= 2 ? $" · ×{t.IpDupCount}" : "");
-            PublicIpText = (ipWarn ? "⚠ 🌐 " : "🌐 ") + rawIp + ipSfx;
+            PublicIpText = (ipWarn ? "⚠ 🌐 " : "🌐 ") + rawIp + ipSrcTag + ipSfx;
             PublicIpBrush = ipWarn ? CRed : (t.IpDupCount >= 3 ? CGold : CGreen);
         }
         else
         {
-            PublicIpText = "🌐 IP偵測中…";
-            PublicIpBrush = CMuted;
+            PublicIpText = t.PrivacyStealthIpProbeOn ? "🌐 靜默隱匿" : "🌐 IP偵測中…";
+            PublicIpBrush = t.PrivacyStealthIpProbeOn ? CCyan : CMuted;
         }
 
         var ipSrcText = t.PublicIpSource switch
@@ -2624,10 +2674,16 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             "node" => "本機公網出口",
             _ => "自動偵測"
         };
+        var shieldStateTxt = isExposed
+            ? "⚠ 已關閉（真實硬體曝露）"
+            : (t.DeepHardened ? "🛡 深層強化 v2（跨 iframe / Worker / 原生偽裝）" : "🛡 標準開啟")
+              + (t.BeaconBlockedCount > 0 ? $" · 已攔截遙測 {t.BeaconBlockedCount} 次" : "")
+              + (t.NeedsReloadForNewIdentity ? " · ⚠ 換機需 F5 生效" : "");
         DeviceIpTooltip =
+            $"隱私盾狀態：{shieldStateTxt}\n" +
             $"虛擬裝置：{(string.IsNullOrEmpty(t.DevDetail) ? (string.IsNullOrEmpty(rawSpec) ? "待重整 F5 升級後回報" : rawSpec) : t.DevDetail)}\n" +
             $"同規格帳號數：{(string.IsNullOrEmpty(rawSpec) ? "—" : $"{Math.Max(1, t.DevDupCount)} 隻（安全上限 3 隻）")}\n" +
-            $"出口 IP：{(string.IsNullOrEmpty(rawIp) ? "偵測中" : $"{rawIp} ({ipSrcText})")}\n" +
+            $"出口 IP：{(string.IsNullOrEmpty(rawIp) ? (t.PrivacyStealthIpProbeOn ? "靜默模式（未外探）" : "偵測中") : $"{rawIp} ({ipSrcText})")}\n" +
             $"同 IP 帳號數：{(string.IsNullOrEmpty(rawIp) ? "—" : $"{Math.Max(1, t.IpDupCount)} 隻（安全上限 3 隻）")}";
         _baseAccentBrush = (IsPkActive || IsAlert)
             ? CRed
