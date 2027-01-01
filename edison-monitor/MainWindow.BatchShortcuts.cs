@@ -39,24 +39,18 @@ public partial class MainWindow
     private void LoadSelectionGroups()
     {
         _savedSelectionGroups.Clear();
-        try
+        var list = AtomicJsonStore.Read<List<SavedSelectionGroup?>>(SelectionGroupsPath, out var corrupted);
+        if (list != null)
         {
-            if (File.Exists(SelectionGroupsPath))
+            foreach (var g in list)
             {
-                var list = JsonSerializer.Deserialize<List<SavedSelectionGroup>>(File.ReadAllText(SelectionGroupsPath));
-                if (list != null)
-                {
-                    foreach (var g in list)
-                    {
-                        if (!string.IsNullOrWhiteSpace(g.Name) && g.Keys != null && g.Keys.Count > 0)
-                            _savedSelectionGroups.Add(g);
-                    }
-                }
+                if (g is not null && !string.IsNullOrWhiteSpace(g.Name) && g.Keys != null && g.Keys.Count > 0)
+                    _savedSelectionGroups.Add(g);
             }
         }
-        catch (Exception ex)
+        else if (corrupted)
         {
-            System.Diagnostics.Debug.WriteLine($"LoadSelectionGroups: {ex.Message}");
+            ShowToast("⚠ selection-groups.json 格式損毀，已自動備份原檔", 4.5);
         }
         LoadBagPresets();
         LoadPetPresets();
@@ -65,16 +59,7 @@ public partial class MainWindow
 
     private void SaveSelectionGroups()
     {
-        try
-        {
-            var path = SelectionGroupsPath;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(_savedSelectionGroups));
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"SaveSelectionGroups: {ex.Message}");
-        }
+        AtomicJsonStore.Write(SelectionGroupsPath, _savedSelectionGroups);
         RefreshSavedGroupsChipBar(force: true);
     }
 
@@ -608,14 +593,6 @@ public partial class MainWindow
                 RefreshNativeAutoKpis();
                 ShowToast("✓ 已儲存群體內建 AUTO 配置（桌面／網頁共享，勾選「出發同步內建AUTO」即可於出發時一併套用）", 4.5);
             }
-            else
-            {
-                _savedGroupNativeAutoPatch = dlg.CurrentPatch;
-                if (_nativeAutoEditorReady && _savedGroupNativeAutoPatch != null)
-                    NativeAutoTabEditor?.HydrateFromPatch(_savedGroupNativeAutoPatch, "目前配置");
-                UpdateGhApplyNaUi();
-                RefreshNativeAutoKpis();
-            }
         }
         catch (Exception ex)
         {
@@ -660,10 +637,12 @@ public partial class MainWindow
             return;
         }
 
+        Interlocked.Increment(ref _loginDataGen);
         var (status, txt) = await PostMonitorJsonAsync("/api/monitor/accounts", body);
         var res = string.IsNullOrWhiteSpace(txt) ? null : JsonSerializer.Deserialize<LoginAccountsResponse>(txt, JsonOpts);
         if (status is >= 200 and < 300 && res is { Ok: true })
         {
+            Interlocked.Increment(ref _loginDataGen);
             _loginMgrData = res;
             RenderLoginAccountsTab();
             ShowToast($"🛠 已批量更新 {ids.Count} 筆帳號（{changes} 項欄位）", 4.5);
@@ -684,10 +663,12 @@ public partial class MainWindow
         }
         if (MessageBox.Show($"確定從帳號管理庫批量刪除已勾選的 {ids.Count} 筆帳號？\n（僅刪除管理庫紀錄，不會關閉已開啟的瀏覽器分頁）", "確認批量刪除", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
+        Interlocked.Increment(ref _loginDataGen);
         var (status, txt) = await PostMonitorJsonAsync("/api/monitor/accounts", new Dictionary<string, object?> { ["action"] = "delete", ["ids"] = ids });
         var res = string.IsNullOrWhiteSpace(txt) ? null : JsonSerializer.Deserialize<LoginAccountsResponse>(txt, JsonOpts);
         if (status is >= 200 and < 300 && res is { Ok: true })
         {
+            Interlocked.Increment(ref _loginDataGen);
             _loginMgrData = res;
             RenderLoginAccountsTab();
             ShowToast($"🗑 已批量刪除 {ids.Count} 筆帳號紀錄", 4.5);
@@ -702,27 +683,17 @@ public partial class MainWindow
     private void LoadBagPresets()
     {
         _savedBagPresets.Clear();
-        try
-        {
-            if (File.Exists(BagPresetsPath))
-            {
-                var list = JsonSerializer.Deserialize<List<SavedBagPreset>>(File.ReadAllText(BagPresetsPath));
-                if (list != null) _savedBagPresets.AddRange(list.Where(p => !string.IsNullOrWhiteSpace(p.Name) && p.Rules?.Count > 0));
-            }
-        }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"LoadBagPresets: {ex.Message}"); }
+        var list = AtomicJsonStore.Read<List<SavedBagPreset?>>(BagPresetsPath, out var corrupted);
+        if (list != null)
+            _savedBagPresets.AddRange(list.Where(p => p is not null && !string.IsNullOrWhiteSpace(p.Name) && p.Rules?.Count > 0)!);
+        else if (corrupted)
+            ShowToast("⚠ bag-presets.json 格式損毀，已自動備份原檔", 4.5);
         SyncBagPresetCombo();
     }
 
     private void SaveBagPresets()
     {
-        try
-        {
-            var path = BagPresetsPath;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(_savedBagPresets));
-        }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"SaveBagPresets: {ex.Message}"); }
+        AtomicJsonStore.Write(BagPresetsPath, _savedBagPresets);
         SyncBagPresetCombo();
     }
 
@@ -931,27 +902,17 @@ public partial class MainWindow
     private void LoadPetPresets()
     {
         _savedPetPresets.Clear();
-        try
-        {
-            if (File.Exists(PetPresetsPath))
-            {
-                var list = JsonSerializer.Deserialize<List<SavedPetPreset>>(File.ReadAllText(PetPresetsPath));
-                if (list != null) _savedPetPresets.AddRange(list.Where(p => !string.IsNullOrWhiteSpace(p.Name)));
-            }
-        }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"LoadPetPresets: {ex.Message}"); }
+        var list = AtomicJsonStore.Read<List<SavedPetPreset?>>(PetPresetsPath, out var corrupted);
+        if (list != null)
+            _savedPetPresets.AddRange(list.Where(p => p is not null && !string.IsNullOrWhiteSpace(p.Name))!);
+        else if (corrupted)
+            ShowToast("⚠ pet-presets.json 格式損毀，已自動備份原檔", 4.5);
         SyncPetCustomPresetCombo();
     }
 
     private void SavePetPresets()
     {
-        try
-        {
-            var path = PetPresetsPath;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(_savedPetPresets));
-        }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"SavePetPresets: {ex.Message}"); }
+        AtomicJsonStore.Write(PetPresetsPath, _savedPetPresets);
         SyncPetCustomPresetCombo();
     }
 
@@ -1245,23 +1206,25 @@ public partial class MainWindow
         }
     }
 
-    private async Task PostBatchCredentialsAsync(Dictionary<string, object?> body, string okPrefix)
+    private async Task<bool> PostBatchCredentialsAsync(Dictionary<string, object?> body, string okPrefix)
     {
         body["action"] = "batch-credentials";
         body["alsoFillLiveTabs"] = LoginQcAutoFillChk?.IsChecked != false;
         body["triggerLogin"] = LoginQcAlsoLoginChk?.IsChecked == true;
+        Interlocked.Increment(ref _loginDataGen);
         var (status, txt) = await PostMonitorJsonAsync("/api/monitor/accounts", body);
         if (status is < 200 or >= 300 || string.IsNullOrWhiteSpace(txt))
         {
             ShowToast($"⚠ 批次寫入帳密失敗（HTTP {status}）", 4.5);
-            return;
+            return false;
         }
         var res = JsonSerializer.Deserialize<LoginAccountsResponse>(txt, JsonOpts);
         if (res is not { Ok: true })
         {
             ShowToast($"⚠ 批次寫入帳密失敗：{res?.Msg ?? res?.Error ?? "unknown"}", 4.5);
-            return;
+            return false;
         }
+        Interlocked.Increment(ref _loginDataGen);
         int upd = 0, cre = 0, filled = 0;
         try
         {
@@ -1276,6 +1239,7 @@ public partial class MainWindow
         RebuildQuickCredsTable();
         var fillNote = filled > 0 ? $" · 已自動帶入 {filled} 個登入頁分頁" : "";
         ShowToast($"🔑 {okPrefix}：更新 {upd} 筆{(cre > 0 ? $"、新增 {cre} 筆" : "")}{fillNote}", 5.5);
+        return true;
     }
 
     private async void LoginQcApplyUniform_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
@@ -1295,8 +1259,8 @@ public partial class MainWindow
         {
             if (MessageBox.Show("確定將此統一密碼套用到管理庫中「全部」帳號？", "確認統一套用密碼", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         }
-        await PostBatchCredentialsAsync(body, "統一密碼套用完成");
-        if (LoginQcUniformPwdBox != null) LoginQcUniformPwdBox.Password = "";
+        if (await PostBatchCredentialsAsync(body, "統一密碼套用完成") && LoginQcUniformPwdBox != null)
+            LoginQcUniformPwdBox.Password = "";
     }, "套用統一密碼");
 
     private async void LoginQcSaveTable_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
@@ -1325,7 +1289,11 @@ public partial class MainWindow
         {
             var t = ln.Trim();
             if (string.IsNullOrEmpty(t) || t.StartsWith("#") || t.StartsWith("//")) continue;
-            var parts = t.Split(new[] { '\t', ',', ':', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            string[] parts;
+            if (t.Contains('\t') || t.Contains(',') || t.Contains(' '))
+                parts = t.Split(new[] { '\t', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            else
+                parts = t.Split(':', 2, StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length < 2) continue;
             var rec = new Dictionary<string, object?>
             {
@@ -1337,8 +1305,8 @@ public partial class MainWindow
             items.Add(rec);
         }
         if (items.Count == 0) { ShowToast("⚠ 找不到有效的「帳號 密碼」資料行，每行請以空白／Tab／逗號／冒號分隔", 4.5); return; }
-        await PostBatchCredentialsAsync(new Dictionary<string, object?> { ["items"] = items, ["createMissing"] = true }, "批次貼上匯入完成");
-        if (LoginQcPasteBox != null) LoginQcPasteBox.Text = "";
+        if (await PostBatchCredentialsAsync(new Dictionary<string, object?> { ["items"] = items, ["createMissing"] = true }, "批次貼上匯入完成") && LoginQcPasteBox != null)
+            LoginQcPasteBox.Text = "";
     }, "解析貼上帳密");
 
     private async void LoginAutoFillAll_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>

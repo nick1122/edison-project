@@ -31,8 +31,10 @@ try {
   $highPerf     = '8c5e7fda-e8bf-4a9a-9a85-a6e23a8c635c'
   $schemes = (powercfg /list) -join "`n"
 
-  # Try Ultimate Performance first, then High Performance
-  if ($schemes -notmatch $ultimatePerf) {
+  # Try Ultimate Performance first (reuse existing named scheme to avoid creating duplicates), then High Performance
+  if ($schemes -match '([0-9a-fA-F-]{36})\s*\((?:Ultimate Performance|終極效能)\)') {
+    $ultimatePerf = $Matches[1]
+  } elseif ($schemes -notmatch $ultimatePerf) {
     $dupOut = (powercfg /duplicatescheme $ultimatePerf 2>&1) -join "`n"
     if ($dupOut -match '([0-9a-fA-F-]{36})') {
       $ultimatePerf = $Matches[1]
@@ -96,9 +98,9 @@ public static class EdisonPowerOverlay {
   powercfg /setactive SCHEME_CURRENT | Out-Null
   Write-Host "  Active scheme: $(powercfg /getactivescheme)"
 
-  # Disable "Allow the computer to turn off this device to save power" on Wi-Fi/Ethernet (no adapter restart!)
+  # Disable "Allow the computer to turn off this device to save power" on Wi-Fi/Ethernet (including Traditional Chinese names)
   if ($isAdmin) {
-    $nics = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'Wi-Fi|Ethernet' }
+    $nics = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'Wi-Fi|Ethernet|乙太網路|無線網路' }
     foreach ($nic in $nics) {
       $pnpId = $nic.PnPDeviceID
       if ($pnpId) {
@@ -241,7 +243,7 @@ public static class EdisonWinQoS {
     } catch {}
   }
   $syncBoosted = 0
-  foreach ($np in (Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'edison-local-sync' })) {
+  foreach ($np in (Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'edison-local-sync|server\.js' })) {
     try {
       $proc = Get-Process -Id $np.ProcessId -ErrorAction SilentlyContinue
       if ($proc) {

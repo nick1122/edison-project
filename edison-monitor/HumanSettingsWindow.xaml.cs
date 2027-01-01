@@ -140,7 +140,7 @@ public partial class HumanSettingsWindow : Window
         {
             foreach (var rec in recs)
             {
-                var tStr = rec.At > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(rec.At).ToLocalTime().ToString("HH:mm:ss") : "";
+                var tStr = Fmt.UnixMsLocal(rec.At, "HH:mm:ss", "");
                 var tags = new List<string>();
                 if (rec.SpanMs > 0) tags.Add($"錯峰 {rec.SpanMs / 1000.0:0.00}s");
                 if (rec.IpGuards > 0) tags.Add($"IP防撞×{rec.IpGuards}");
@@ -268,10 +268,10 @@ public partial class HumanSettingsWindow : Window
         }
     }
 
-    private async void SaveOnlyBtn_Click(object sender, RoutedEventArgs e) => await DoSaveAsync(false);
-    private async void SaveAndSyncBtn_Click(object sender, RoutedEventArgs e) => await DoSaveAsync(true);
+    private async void SaveOnlyBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(() => DoSaveAsync(false), "儲存擬人設定", m => FooterStatusText.Text = m);
+    private async void SaveAndSyncBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(() => DoSaveAsync(true), "儲存並同步擬人設定", m => FooterStatusText.Text = m);
 
-    private async void ResetAuditBtn_Click(object sender, RoutedEventArgs e)
+    private async void ResetAuditBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         ResetAuditBtn.IsEnabled = false;
         try
@@ -292,7 +292,7 @@ public partial class HumanSettingsWindow : Window
         {
             ResetAuditBtn.IsEnabled = true;
         }
-    }
+    }, "歸零擬人稽核統計", m => FooterStatusText.Text = m);
 
     private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
 

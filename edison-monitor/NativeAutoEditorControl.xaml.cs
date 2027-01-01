@@ -174,8 +174,7 @@ public partial class NativeAutoEditorControl : UserControl
             PopulateBuffCheckboxes(overrideSelected: null);
         }
 
-        if (!string.IsNullOrEmpty(_classFilter) && GetActiveTargets().Count == 0)
-            _classFilter = "";
+        // Preserve explicit _classFilter even if matching chars transiently disconnect.
 
         if (_mode != EditorMode.Spot) RenderClassFilterPills();
         RenderTargetSummary();
@@ -1316,6 +1315,21 @@ public partial class NativeAutoEditorControl : UserControl
         _syncingMutex = true;
         try
         {
+            // Reset optional/destructive fields before applying preset/template so stale state never leaks across loads.
+            if (CmbBuffsMode != null) SelectComboTag(CmbBuffsMode, "keep");
+            if (ChkDodgeOn != null) ChkDodgeOn.IsChecked = false;
+            if (TxtHealMpMin != null) TxtHealMpMin.Text = "0";
+            ChkCloneSkills.IsChecked = false;
+            ChkCloneBuffs.IsChecked = false;
+            ChkCloneLists.IsChecked = false;
+            ChkCloneSameClassOnly.IsChecked = true;
+            _rawSkills = null;
+            _rawBuffs = null;
+            _rawLists = null;
+            _rawClassType = -1;
+            _rawSrcName = "";
+            if (TxtCloneInfo != null) TxtCloneInfo.Text = "尚未載入單一角色範本（如需複製特定角色的技能／清單，請先從上方「從角色載入」挑選）";
+
             if (d.TryGetProperty("sections", out var secEl) && secEl.ValueKind == JsonValueKind.Array && secEl.GetArrayLength() > 0)
             {
                 var set = new HashSet<string>(secEl.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? ""));
@@ -1462,7 +1476,8 @@ public partial class NativeAutoEditorControl : UserControl
                 }
                 var totalSellDel = sCnt + dCnt;
                 var delNote = dCnt > 0 ? $"（含強制改刪 {dCnt} 項）" : (totalSellDel > 0 ? "（含無收購直刪）" : "");
-                TxtCloneInfo.Text = $"已載入範本 {clsLabel}「{_rawSrcName}」：輔助魔法 {bCnt} 個 · 賣出／刪除清單 {totalSellDel} 項{delNote}（勾選上方項目即一併複製）";
+                if (TxtCloneInfo != null)
+                    TxtCloneInfo.Text = $"已載入範本 {clsLabel}「{_rawSrcName}」：輔助魔法 {bCnt} 個 · 賣出／刪除清單 {totalSellDel} 項{delNote}（勾選上方項目即一併複製）";
             }
         }
         finally
@@ -1804,7 +1819,7 @@ public partial class NativeAutoEditorControl : UserControl
         StatusText.Text = "⏳ 正在派發完整內建 AUTO 設置…";
         try
         {
-            var scoped = string.IsNullOrEmpty(_classFilter) ? null : GetActiveTargets();
+            var scoped = (_mode == EditorMode.Dialog || !string.IsNullOrEmpty(_classFilter)) ? GetActiveTargets() : null;
             var msg = await _applyCallback(CurrentPatch, stagger, false, scoped);
             if (!_isClosing) StatusText.Text = msg;
         }
@@ -1829,7 +1844,7 @@ public partial class NativeAutoEditorControl : UserControl
         StatusText.Text = "⏳ 正在派發內建 AUTO 設置並開啟遊戲 AUTO…";
         try
         {
-            var scoped = string.IsNullOrEmpty(_classFilter) ? null : GetActiveTargets();
+            var scoped = (_mode == EditorMode.Dialog || !string.IsNullOrEmpty(_classFilter)) ? GetActiveTargets() : null;
             var msg = await _applyCallback(CurrentPatch, stagger, true, scoped);
             if (!_isClosing) StatusText.Text = msg;
         }

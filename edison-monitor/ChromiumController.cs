@@ -132,18 +132,57 @@ public static class ChromiumController
 
         public void Line(string line)
         {
-            _sb.Append('[').Append(DateTime.Now.ToString("HH:mm:ss.fff")).Append("] ").Append(line).Append('\n');
+            var safe = App.RedactSecrets(System.Text.RegularExpressions.Regex.Replace(
+                line,
+                @"https?://(?!(?:[a-z0-9-]+\.)?webl1\.com(?::\d+)?(?:/|\s|$))[^\s""'<>]+",
+                "[redacted-url]",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+            _sb.Append('[').Append(DateTime.Now.ToString("HH:mm:ss.fff")).Append("] ").Append(safe).Append('\n');
         }
 
         public void Dispose()
         {
             try
             {
-                var path = Path.Combine(Path.GetTempPath(), "EdisonMonitor-uia.log");
+                var path = App.GetSafeLogPath("EdisonMonitor-uia.log");
                 File.WriteAllText(path, _sb.ToString(), Encoding.UTF8);
             }
             catch { }
         }
+    }
+
+    internal static bool IsWebL1Url(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var s = raw.Trim();
+        if (!s.Contains("://", StringComparison.Ordinal))
+        {
+            if (s.StartsWith("chrome:", StringComparison.OrdinalIgnoreCase)
+                || s.StartsWith("edge:", StringComparison.OrdinalIgnoreCase)
+                || s.StartsWith("about:", StringComparison.OrdinalIgnoreCase)
+                || s.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
+                || s.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
+                return false;
+            s = "https://" + s;
+        }
+        if (!Uri.TryCreate(s, UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var host = uri.Host.TrimEnd('.');
+        return host.Equals("webl1.com", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".webl1.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsSafeLoopbackCdpWsUrl(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, "ws", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(uri.Scheme, "wss", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!uri.IsLoopback) return false;
+        return uri.Port >= 9222 && uri.Port <= 9230;
     }
 
     private static bool SleepCancelable(int ms, CancellationToken ct) =>
@@ -190,8 +229,8 @@ public static class ChromiumController
             foreach (var t in batch)
             {
                 if (!string.Equals(t.Type, "page", StringComparison.OrdinalIgnoreCase)) continue;
-                if (string.IsNullOrEmpty(t.Url) || !t.Url.Contains("webl1.com", StringComparison.OrdinalIgnoreCase)) continue;
-                if (string.IsNullOrEmpty(t.WebSocketDebuggerUrl)) continue;
+                if (!IsWebL1Url(t.Url)) continue;
+                if (!IsSafeLoopbackCdpWsUrl(t.WebSocketDebuggerUrl)) continue;
                 if (seen.Add(t.WebSocketDebuggerUrl)) list.Add(t);
             }
         }
@@ -226,6 +265,7 @@ public static class ChromiumController
 
     private static async Task<bool> SendCdpCommandAsync(string wsUrl, string jsonCmd, CancellationToken ct)
     {
+        if (!IsSafeLoopbackCdpWsUrl(wsUrl)) return false;
         try
         {
             using var ws = new ClientWebSocket();
@@ -312,7 +352,8 @@ public static class ChromiumController
             {
                 if (ct.IsCancellationRequested) break;
                 var w = item.Win;
-                diag.Line($"  Win [{w.ProcName}] HWND={w.Handle} tabs={item.Tabs.Count} addr='{item.ActiveAddr}' title='{w.Title}'");
+                var safeAddr = IsWebL1Url(item.ActiveAddr) ? item.ActiveAddr : "[non-game]";
+                diag.Line($"  Win [{w.ProcName}] HWND={w.Handle} tabs={item.Tabs.Count} addr='{safeAddr}'");
                 foreach (var tab in item.Tabs)
                 {
                     string tn;
@@ -320,7 +361,7 @@ public static class ChromiumController
                     if (string.IsNullOrWhiteSpace(tn)) continue;
                     var isSel = IsTabSelected(tab);
                     var isGame = IsGameTabTitle(tn, knownCharNames, learnedTitles)
-                                 || (isSel && item.ActiveAddr.Contains("webl1.com", StringComparison.OrdinalIgnoreCase));
+                                 || (isSel && IsWebL1Url(item.ActiveAddr));
                     var matchedChar = knownCharNames.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n) && n.Length >= 2 && tn.Contains(n, StringComparison.OrdinalIgnoreCase)) ?? "—";
                     rows.Add(new ChromiumTabRow
                     {
@@ -1143,7 +1184,8 @@ public static class ChromiumController
                     var btns = item.Buttons;
                     var activeAddr = item.ActiveAddr;
                     totalTabsScanned += tabs.Count;
-                    diag.Line($"Win [{w.ProcName}] HWND={w.Handle} min={wasMinimized} tabs={tabs.Count} btns={btns.Count} addr='{activeAddr}' title='{w.Title}'");
+                    var safeActiveAddr = IsWebL1Url(activeAddr) ? activeAddr : "[non-game]";
+                    diag.Line($"Win [{w.ProcName}] HWND={w.Handle} min={wasMinimized} tabs={tabs.Count} btns={btns.Count} addr='{safeActiveAddr}'");
 
                     var targets = new List<(AutomationElement tab, string name)>();
                     if (!string.IsNullOrWhiteSpace(onlyCharName))
@@ -1167,8 +1209,8 @@ public static class ChromiumController
                             string tn;
                             try { tn = tab.Current.Name ?? ""; } catch { continue; }
                             var byTitle = IsGameTabTitle(tn, knownCharNames, learnedTitles);
-                            var byActiveUrl = IsTabSelected(tab) && activeAddr.Contains("webl1.com", StringComparison.OrdinalIgnoreCase);
-                            diag.Line($"   Tab '{tn}' byTitle={byTitle} byActiveUrl={byActiveUrl}");
+                            var byActiveUrl = IsTabSelected(tab) && IsWebL1Url(activeAddr);
+                            if (byTitle || byActiveUrl) diag.Line($"   Tab '{tn}' byTitle={byTitle} byActiveUrl={byActiveUrl}");
                             if (!byTitle && !byActiveUrl) continue;
                             var cleanTn = CleanTabName(tn);
                             if (cdpHandledExactTitles != null && !string.IsNullOrWhiteSpace(cleanTn) && cdpHandledExactTitles.Contains(cleanTn))
@@ -1203,10 +1245,10 @@ public static class ChromiumController
                         var addr = ReadAddressBarUrl(curEdits);
                         if (!string.IsNullOrWhiteSpace(addr) &&
                             (addr.Contains('.') || addr.StartsWith("http", StringComparison.OrdinalIgnoreCase) || addr.StartsWith("chrome", StringComparison.OrdinalIgnoreCase)) &&
-                            !addr.Contains("webl1.com", StringComparison.OrdinalIgnoreCase))
+                            !IsWebL1Url(addr))
                         {
-                            diag.Line($"   SKIP non-game addr='{addr}' for tab '{tn}'");
-                            details.Add($"安全略過非遊戲網址：{addr}");
+                            diag.Line($"   SKIP non-game tab");
+                            details.Add("安全略過非遊戲網址");
                             continue;
                         }
 

@@ -21,18 +21,17 @@ public partial class MainWindow
         _restoringRoster = true;
         try
         {
-            if (File.Exists(RosterSettingsPath) &&
-                JsonSerializer.Deserialize<RosterPreferences>(File.ReadAllText(RosterSettingsPath)) is { } p)
+            if (AtomicJsonStore.Read<RosterPreferences>(RosterSettingsPath, out var corrupted) is { } p)
             {
                 SortCombo.SelectedIndex = p.Mode >= 0 && p.Mode < SortCombo.Items.Count ? p.Mode : 0;
                 _rosterReverse = p.Reversed;
                 RosterLayout.SelectedIndex = p.Layout >= 0 && p.Layout < RosterLayout.Items.Count ? p.Layout : 0;
                 CompactGridToggle.IsChecked = p.Compact;
             }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
-        {
-            System.Diagnostics.Debug.WriteLine(e.Message);
+            else if (corrupted)
+            {
+                ShowToast("⚠ roster.json 格式損毀，已自動備份原檔並套用預設排序", 4.5);
+            }
         }
         finally { _restoringRoster = false; }
         ApplyRosterLayout();
@@ -43,18 +42,9 @@ public partial class MainWindow
     private void SaveRoster()
     {
         if (!IsLoaded || _restoringRoster) return;
-        try
-        {
-            var path = RosterSettingsPath;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var prefs = new RosterPreferences(SortCombo.SelectedIndex, _rosterReverse,
-                RosterLayout.SelectedIndex, CompactGridToggle.IsChecked == true);
-            File.WriteAllText(path, JsonSerializer.Serialize(prefs));
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            System.Diagnostics.Debug.WriteLine(e.Message);
-        }
+        var prefs = new RosterPreferences(SortCombo.SelectedIndex, _rosterReverse,
+            RosterLayout.SelectedIndex, CompactGridToggle.IsChecked == true);
+        AtomicJsonStore.Write(RosterSettingsPath, prefs);
     }
 
     private void RosterLayout_Changed(object sender, SelectionChangedEventArgs e)

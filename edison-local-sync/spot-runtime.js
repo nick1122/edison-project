@@ -31,21 +31,28 @@ function position(c, dest, track, driftRadius, driftMode = 'leash', now = Date.n
   const freeHuntActive = driftMode === 'guard-free' && Number(track.freeHuntUntil) > now;
   const freeHuntExpired = driftMode === 'guard-free' && Number(track.freeHuntUntil) > 0 && now >= Number(track.freeHuntUntil);
   const guardFreeAutoRoam = patrolling && driftMode === 'guard-free' && !freeHuntExpired && c.zoneKind !== 'safe';
-  const freeRoam = (patrolling && (driftMode === 'free-map' || driftMode === 'once' || Number(driftRadius) === 0))
+  // Prevent freeHuntActive from short-circuiting pos.reached while still travelling/failed/rejected
+  const inFailedOrActiveTransit = travelling(track.stage) && !arrival && (
+    c.groupHuntOutcome === 'failed' || c.groupHuntOutcome === 'cancelled' || !!track.rejected || hasPoint
+  );
+  const freeHuntReady = freeHuntActive && c.zoneKind !== 'safe' && (patrolling || arrival || !inFailedOrActiveTransit);
+  const isAnchor = driftMode === 'anchor';
+  const freeRoam = (patrolling && (driftMode === 'free-map' || driftMode === 'once' || (!isAnchor && Number(driftRadius) === 0)))
     || guardFreeAutoRoam
-    || (freeHuntActive && c.zoneKind !== 'safe');
-  const patrolRadius = Math.max(Number(driftRadius) || 0, dest.arriveRadius);
+    || freeHuntReady;
+  const patrolRadius = isAnchor ? dest.arriveRadius : Math.max(Number(driftRadius) || 0, dest.arriveRadius);
   const radius = patrolling ? patrolRadius : dest.arriveRadius;
   // Client's strict arrival gate already verified dist <= arriveRadius before
   // reporting outcome='arrived' and enabling AUTO. Do not reject an arrival just
   // because AUTO chased a monster a few tiles before the next telemetry poll.
-  const confirmedArrival = arrival && !active(c.groupHuntStage) && sameMap && (
+  const confirmedArrival = travelling(track.stage) && arrival && !active(c.groupHuntStage) && sameMap && (
     !hasPoint ||
-    ((driftMode === 'free-map' || driftMode === 'once' || driftMode === 'guard-free' || Number(driftRadius) === 0)
+    ((driftMode === 'free-map' || driftMode === 'once' || driftMode === 'guard-free' || (!isAnchor && Number(driftRadius) === 0))
       ? c.zoneKind !== 'safe'
       : (distance != null && distance <= patrolRadius))
   );
-  const reached = sameMap && (freeRoam || confirmedArrival || !hasPoint || (distance != null && distance <= radius));
+  const teleportNeedsArrival = (Number(dest.teleportId) || 0) > 0 && !patrolling;
+  const reached = sameMap && (freeRoam || confirmedArrival || (!hasPoint && !teleportNeedsArrival && c.zoneKind !== 'safe') || (distance != null && distance <= radius));
   return { sameMap, distance, reached, matches, arrival, radius, freeRoam, freeHuntActive };
 }
 
@@ -112,7 +119,9 @@ function advancingAroundObstacle(w, now) {
 // Consume a sample only once. Wait for the actual scheduled start, then
 // distinguish a failed command, a stationary actor, circling and a long detour.
 function inspectTrip(track, c, pos, now) {
-  if (!travelling(track.stage) || now < track.dueAt) return null;
+  if (!travelling(track.stage)) return null;
+  if (track.dueAt > now + 300000) track.dueAt = now;
+  if (now < track.dueAt) return null;
   const fail = (code, reason) => ({ code, reason });
   const cancellation = tripCancellation(track, c);
   if (cancellation) return cancellation;
@@ -162,6 +171,11 @@ function inspectTrip(track, c, pos, now) {
       best: Infinity, last: sig, samples: [], visited: new Set(), sawMoving: false, endedAt: 0 };
   }
   const w = track.watch;
+  // Guard against backward system wall-clock jumps stalling elapsed timers
+  if (w.since > now) w.since = now;
+  if (w.movedAt > now) w.movedAt = now;
+  if (w.progressAt > now) w.progressAt = now;
+  if (w.endedAt > now) w.endedAt = now;
   w.stamp = stamp;
   if (moving) {
     if (pos.matches) w.claimed = true;
@@ -180,6 +194,17 @@ function inspectTrip(track, c, pos, now) {
   }
   if (!sig) return now - w.movedAt >= 45000 ? fail('position-missing', '持續缺少地圖或座標回報') : null;
   if (w.map !== c.mapId || (pos.distance != null && pos.distance < w.best)) {
+    // Track repeated portal-bounce oscillations (Map A <-> Map B) so they cannot reset progress for 7 minutes
+    if (w.map != null && c.mapId != null && w.map !== c.mapId) {
+      const pairKey = `${w.map}->${c.mapId}`;
+      if (!Array.isArray(w.mapTransitions)) w.mapTransitions = [];
+      w.mapTransitions = w.mapTransitions.filter(tr => (now - tr.at) <= 90000);
+      w.mapTransitions.push({ pair: pairKey, at: now });
+      const samePairCnt = w.mapTransitions.filter(tr => tr.pair === pairKey).length;
+      if (samePairCnt >= 3) {
+        return { code: 'portal-loop', reason: `傳送門反覆來回跳動（圖${w.map}↔圖${c.mapId}），無法抵達目的地`, portalFail: true };
+      }
+    }
     w.progressAt = now;
     w.best = pos.distance ?? Infinity;
     w.map = c.mapId;
@@ -225,6 +250,7 @@ function inspectHunt(track, c, now) {
   return { code: 'hunt-stalled', reason: '掛機尋路異常，持續原地且無戰鬥進展' };
 }
 
+const hasValidBackup = (b) => !!(b && b.enabled && (b.mapId !== null || (Number(b.teleportId) || 0) > 0));
 function recovery(track, profile, failure, limit, now) {
   track.watch = null;
   track.idleProbe = null;
@@ -244,8 +270,13 @@ function recovery(track, profile, failure, limit, now) {
     return 'blocked';
   }
   if (failure?.deterministic) {
-    if (!failure.resourceShortage && track.activeSlot !== 'backup' && profile?.backup?.enabled) {
+    if (!failure.resourceShortage && track.activeSlot !== 'backup' && hasValidBackup(profile?.backup)) {
       track.activeSlot = 'backup';
+      track.cmdId = '';
+      track.switchedToBackupAt = now;
+      track.freeHuntUntil = 0;
+      track.freeHuntStartedAt = 0;
+      track.freeHuntReason = '';
       track.landingMap = null;
       track.everAtSpot = false;
       track.failoverCount = (track.failoverCount || 0) + 1;
@@ -264,8 +295,13 @@ function recovery(track, profile, failure, limit, now) {
     return 'blocked';
   }
   if (track.consecutiveFails >= limit) {
-    if (track.activeSlot !== 'backup' && profile.onLimitAction === 'fallback' && profile.backup?.enabled) {
+    if (track.activeSlot !== 'backup' && profile.onLimitAction === 'fallback' && hasValidBackup(profile?.backup)) {
       track.activeSlot = 'backup';
+      track.cmdId = '';
+      track.switchedToBackupAt = now;
+      track.freeHuntUntil = 0;
+      track.freeHuntStartedAt = 0;
+      track.freeHuntReason = '';
       track.landingMap = null;
       track.everAtSpot = false;
       track.failoverCount++;
@@ -512,9 +548,14 @@ function recordDeath(track, profile, now, opts = {}) {
   }
 
   // 7) Backup training spot fallback
-  if (track.activeSlot !== 'backup' && profile?.backup?.enabled) {
+  if (track.activeSlot !== 'backup' && hasValidBackup(profile?.backup)) {
     track.activeSlot = 'backup';
+    track.cmdId = '';
+    track.switchedToBackupAt = now;
     track.onBackupRoute = true;
+    track.freeHuntUntil = 0;
+    track.freeHuntStartedAt = 0;
+    track.freeHuntReason = '';
     track.landingMap = null;
     track.everAtSpot = false;
     track.failoverCount = (track.failoverCount || 0) + 1;
@@ -547,9 +588,13 @@ function recordLossSpiral(track, profile, now, opts = {}) {
   track.lossSpiralTimes = list;
   if (list.length < threshold) return { triggered: false, count: list.length, threshold };
   track.lossSpiralTimes = [];
-  if (track.activeSlot !== 'backup' && profile?.backup?.enabled && (profile.backup.mapId != null || profile.backup.teleportId > 0)) {
+  if (track.activeSlot !== 'backup' && hasValidBackup(profile?.backup)) {
     track.activeSlot = 'backup';
+    track.cmdId = '';
     track.switchedToBackupAt = now;
+    track.freeHuntUntil = 0;
+    track.freeHuntStartedAt = 0;
+    track.freeHuntReason = '';
     track.landingMap = null;
     track.everAtSpot = false;
     track.returnTimes = [];

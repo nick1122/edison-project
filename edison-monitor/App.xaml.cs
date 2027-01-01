@@ -47,15 +47,24 @@ public partial class App : Application
             new RoutedEventHandler((sender, _) => { if (sender is Window w) ApplyDarkTitleBar(w); }));
 
         bool createdNew = false;
-        try
-        {
-            _singleInstanceMutex = new Mutex(true, @"Local\EdisonMonitor_SingleInstance_v1", out createdNew);
-            _ownsMutex = createdNew;
-        }
-        catch
+        var allowMulti = string.Equals(Environment.GetEnvironmentVariable("EDISON_ALLOW_MULTI_INSTANCE"), "1", StringComparison.Ordinal);
+        if (allowMulti)
         {
             createdNew = true;
             _ownsMutex = false;
+        }
+        else
+        {
+            try
+            {
+                _singleInstanceMutex = new Mutex(true, @"Local\EdisonMonitor_SingleInstance_v1", out createdNew);
+                _ownsMutex = createdNew;
+            }
+            catch
+            {
+                createdNew = true;
+                _ownsMutex = false;
+            }
         }
         if (!createdNew)
         {
@@ -133,18 +142,43 @@ public partial class App : Application
         base.OnExit(e);
     }
 
+    internal static string GetSafeLogPath(string fileName)
+    {
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "EdisonMonitor", "logs");
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, fileName);
+    }
+
+    internal static string RedactSecrets(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        var s = System.Text.RegularExpressions.Regex.Replace(
+            text,
+            @"([?&](?:tk|token|key|api_key|password|pwd)=)[^&\s""'<>]+",
+            "$1[REDACTED]",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        s = System.Text.RegularExpressions.Regex.Replace(
+            s,
+            @"(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}",
+            "$1[REDACTED]",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return s;
+    }
+
     private static void LogCrash(string kind, Exception ex)
     {
         try
         {
-            var path = Path.Combine(Path.GetTempPath(), "EdisonMonitor-error.log");
+            var path = GetSafeLogPath("EdisonMonitor-error.log");
             if (File.Exists(path) && new FileInfo(path).Length > 2 * 1024 * 1024)
             {
                 var bak = path + ".1";
                 try { if (File.Exists(bak)) File.Delete(bak); } catch { }
                 try { File.Move(path, bak); } catch { }
             }
-            File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {kind}:\n{ex}\n\n");
+            File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {kind}:\n{RedactSecrets(ex.ToString())}\n\n");
         }
         catch { }
     }

@@ -89,9 +89,7 @@ public partial class MainWindow
             DiagRevSub.Text = $"rev #{st.Rev} · 密鑰 {st.SecretCount} · 金庫 {st.AccountVaultCount}";
             if (DiagBackupSub != null)
             {
-                var bkTime = st.LatestBackupAt > 0
-                    ? DateTimeOffset.FromUnixTimeMilliseconds(st.LatestBackupAt).ToLocalTime().ToString("MM/dd HH:mm")
-                    : "無";
+                var bkTime = Fmt.UnixMsLocal(st.LatestBackupAt, "MM/dd HH:mm", "無");
                 DiagBackupSub.Text = $"硬碟備份：{st.BackupCount} 份（最新 {bkTime}）";
             }
         }

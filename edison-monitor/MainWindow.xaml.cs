@@ -38,6 +38,8 @@ public partial class MainWindow : Window
     private string _loginEditingId = "";
     private bool _syncingLoginUi;
     private int _loginFetchInFlight;
+    private long _loginDataGen;
+    private int _loginFetchQueued;
     private DateTime _lastLoginAutoRefreshAt = DateTime.MinValue;
     private string _lastLoginRenderSig = "";
     private string _lastLoginEventsSig = "";
@@ -165,6 +167,8 @@ public partial class MainWindow : Window
     private readonly CancellationTokenSource _cts = new();
     private CancellationTokenSource? _activeAiReqCts;
     private int _aiStatusInFlight;
+    private long _aiStateGen;
+    private int _aiStatusPendingForceHydrate;
     private DateTime _aiStatusFailUntil = DateTime.MinValue;
 
     private MonitorAiStatusResponse? _aiState;
@@ -372,31 +376,45 @@ public partial class MainWindow : Window
         _toastTimer?.Stop();
         var aiCts = Interlocked.Exchange(ref _activeAiReqCts, null);
         try { aiCts?.Cancel(); } catch { }
-        try { aiCts?.Dispose(); } catch { }
+        try { _naPatchDebounceTimer?.Stop(); } catch { }
         try { _cts.Cancel(); } catch { }
         try { _ws?.Abort(); } catch { }
         try { _http.Dispose(); } catch { }
         try { _aiHttp.Dispose(); } catch { }
     }
 
+    private bool _syncKeyCorrupt;
+
     private bool LoadSyncConfig()
     {
+        _syncKeyCorrupt = false;
         var baseDir = AppContext.BaseDirectory;
         var parentDir = Directory.GetParent(baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.FullName ?? "";
         var grandParentDir = string.IsNullOrEmpty(parentDir) ? "" : (Directory.GetParent(parentDir)?.FullName ?? "");
 
-        var candidates = new[]
+        var envDataDir = (Environment.GetEnvironmentVariable("EDISON_SYNC_DATA_DIR") ?? "").Trim();
+        var candidates = new List<(string SyncDir, string KeyFile)>();
+        if (!string.IsNullOrEmpty(envDataDir))
+        {
+            var envParent = Directory.GetParent(envDataDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.FullName ?? envDataDir;
+            candidates.Add((envParent, Path.Combine(envDataDir, "sync-key.json")));
+        }
+        foreach (var dir in new[]
         {
             Path.Combine(baseDir, "edison-local-sync"),
             string.IsNullOrEmpty(parentDir) ? "" : Path.Combine(parentDir, "edison-local-sync"),
             string.IsNullOrEmpty(grandParentDir) ? "" : Path.Combine(grandParentDir, "edison-local-sync"),
             @"E:\edisonProject\edison-local-sync"
-        };
-
-        foreach (var dir in candidates)
+        })
         {
-            if (string.IsNullOrEmpty(dir)) continue;
-            var keyFile = Path.Combine(dir, "data", "sync-key.json");
+            if (!string.IsNullOrEmpty(dir)) candidates.Add((dir, Path.Combine(dir, "data", "sync-key.json")));
+        }
+
+        foreach (var (dir, keyFile) in candidates)
+        {
+            if (File.Exists(Path.Combine(dir, "server.js")) && string.IsNullOrEmpty(_syncDir))
+                _syncDir = dir;
+
             if (File.Exists(keyFile))
             {
                 try
@@ -405,16 +423,22 @@ public partial class MainWindow : Window
                     if (cfg != null && !string.IsNullOrWhiteSpace(cfg.Token))
                     {
                         _token = cfg.Token.Trim();
-                        _port = cfg.Port > 1024 && cfg.Port <= 65535 ? cfg.Port : 38945;
+                        _port = cfg.Port >= 1024 && cfg.Port <= 65535 ? cfg.Port : 38945;
                         _syncDir = dir;
+                        _syncKeyCorrupt = false;
                         return true;
                     }
+                    _syncKeyCorrupt = true;
                 }
-                catch { }
-            }
-            else if (File.Exists(Path.Combine(dir, "server.js")) && string.IsNullOrEmpty(_syncDir))
-            {
-                _syncDir = dir;
+                catch
+                {
+                    _syncKeyCorrupt = true;
+                }
+                if (File.Exists(Path.Combine(dir, "server.js")))
+                {
+                    _syncDir = dir;
+                    return false;
+                }
             }
         }
         return false;
@@ -440,7 +464,9 @@ public partial class MainWindow : Window
         {
             if (string.IsNullOrEmpty(_token) && !LoadSyncConfig())
             {
-                SetConnectionState(false, "🔴 找不到 sync-key.json（請先啟動本機同步服務）", showStartServer: true);
+                SetConnectionState(false, _syncKeyCorrupt
+                    ? "🔴 sync-key.json 損毀或格式錯誤（請檢查 data/backups 備份檔）"
+                    : "🔴 找不到 sync-key.json（請先啟動本機同步服務）", showStartServer: !_syncKeyCorrupt);
                 await SafeDelay(2000, ct).ConfigureAwait(false);
                 continue;
             }
@@ -452,7 +478,7 @@ public partial class MainWindow : Window
                 var token = _token;
                 ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(12);
                 ws.Options.SetRequestHeader("X-Edison-Token", token);
-                var uri = new Uri($"ws://127.0.0.1:{_port}/api/monitor/ws?tk={Uri.EscapeDataString(token)}&delta=1");
+                var uri = new Uri($"ws://127.0.0.1:{_port}/api/monitor/ws?delta=1");
                 session.CancelAfter(TimeSpan.FromSeconds(5));
                 await ws.ConnectAsync(uri, session.Token).ConfigureAwait(false);
                 _ws = ws;
@@ -473,7 +499,9 @@ public partial class MainWindow : Window
                 _wsConnected = false;
                 _ws = null;
                 session.Cancel();
-                ws.Dispose();
+                try { ws.Abort(); } catch { }
+                await _wsSendLock.WaitAsync().ConfigureAwait(false);
+                try { ws.Dispose(); } finally { _wsSendLock.Release(); }
             }
             if (ct.IsCancellationRequested) break;
 
@@ -565,6 +593,25 @@ public partial class MainWindow : Window
             SetConnectionState(false, $"🔴 本機服務未回應 (127.0.0.1:{_port}) — 自動重連中...", showStartServer: true);
     }
 
+    private async Task<HttpResponseMessage> AuthedGetAsync(string path, CancellationToken ct, HttpCompletionOption opt = HttpCompletionOption.ResponseContentRead, string? tokenOverride = null, int? portOverride = null)
+    {
+        var tk = tokenOverride ?? _token;
+        var pt = portOverride ?? _port;
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{pt}{path}");
+        if (!string.IsNullOrEmpty(tk)) req.Headers.TryAddWithoutValidation("X-Edison-Token", tk);
+        return await _http.SendAsync(req, opt, ct).ConfigureAwait(false);
+    }
+
+    private async Task<HttpResponseMessage> AuthedPostAsync(HttpClient client, string path, string jsonBody, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{_port}{path}")
+        {
+            Content = new StringContent(jsonBody, Encoding.UTF8, "application/json")
+        };
+        if (!string.IsNullOrEmpty(_token)) req.Headers.TryAddWithoutValidation("X-Edison-Token", _token);
+        return await client.SendAsync(req, ct).ConfigureAwait(false);
+    }
+
     private async Task<bool> TryHttpSnapshotAsync(CancellationToken ct)
     {
         var version = _inbox.StreamVersion;
@@ -576,8 +623,7 @@ public partial class MainWindow : Window
         ct = deadline.Token;
         try
         {
-            var url = $"http://127.0.0.1:{port}/api/monitor/snapshot?tk={Uri.EscapeDataString(token)}";
-            using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var resp = await AuthedGetAsync("/api/monitor/snapshot", ct, HttpCompletionOption.ResponseHeadersRead, token, port).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return false;
             await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             var snap = await JsonSerializer.DeserializeAsync<MonitorSnapshot>(stream, JsonOpts, ct).ConfigureAwait(false);
@@ -621,7 +667,7 @@ public partial class MainWindow : Window
         });
         return await SendControlRequestAsync(_http, () =>
         {
-            var address = $"http://127.0.0.1:{_port}/api/monitor/control?tk={Uri.EscapeDataString(_token)}";
+            var address = $"http://127.0.0.1:{_port}/api/monitor/control";
             var request = new HttpRequestMessage(HttpMethod.Post, address)
             {
                 Content = new StringContent(reqBody, Encoding.UTF8, "application/json")
@@ -3167,20 +3213,33 @@ public partial class MainWindow : Window
         var json = JsonSerializer.Serialize(body);
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            var url = $"http://127.0.0.1:{_port}{apiPath}?tk={Uri.EscapeDataString(_token)}";
+            var prevPort = _port;
+            var url = $"http://127.0.0.1:{prevPort}{apiPath}";
             using var req = new HttpRequestMessage(HttpMethod.Post, url)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json")
             };
             if (!string.IsNullOrEmpty(_token)) req.Headers.TryAddWithoutValidation("X-Edison-Token", _token);
-            using var resp = await _http.SendAsync(req, _cts.Token);
-            if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
+            HttpResponseMessage resp;
+            try
             {
-                LoadSyncConfig();
-                continue;
+                resp = await _http.SendAsync(req, _cts.Token);
             }
-            var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
-            return ((int)resp.StatusCode, txt);
+            catch (HttpRequestException ex) when (attempt == 0 && ex.InnerException is System.Net.Sockets.SocketException se && se.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionRefused)
+            {
+                if (LoadSyncConfig() && _port != prevPort) continue;
+                throw;
+            }
+            using (resp)
+            {
+                if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
+                {
+                    LoadSyncConfig();
+                    continue;
+                }
+                var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
+                return ((int)resp.StatusCode, txt);
+            }
         }
         return (401, "{\"ok\":false,\"error\":\"UNAUTHORIZED\"}");
     }
@@ -4038,9 +4097,18 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
         if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return; }
 
-        if (!ResolveBulkTargets(out var targets, out _, out var restricted, out var scopeLabel)) return;
         var body = new Dictionary<string, object?>();
-        if (restricted) body["targets"] = targets;
+        string scopeLabel = "全部";
+        if (OnlyCheckedToggle.IsChecked == true && _checkedKeys.Count == 0)
+        {
+            // Never lock out emergency Stop when OnlyCheckedToggle is on with 0 checked rows.
+            scopeLabel = "全部（緊急停止）";
+        }
+        else
+        {
+            if (!ResolveBulkTargets(out var targets, out _, out var restricted, out scopeLabel)) return;
+            if (restricted) body["targets"] = targets;
+        }
         var (statusCode, txt) = await PostMonitorJsonAsync("/api/monitor/follow-char/stop", body);
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(txt) ? "{}" : txt);
         var root = doc.RootElement;
@@ -4075,9 +4143,9 @@ public partial class MainWindow : Window
         var body = new Dictionary<string, object?> { ["includePk"] = includePk, ["droppedOnly"] = targets == null };
         if (targets == null && retryTabs != null)
         {
-            var dropped = _followChar.Members?.Where(m => m.Dropped).Select(m => m.TabId).ToHashSet(StringComparer.Ordinal);
+            var dropped = _followChar.Members?.Where(m => m.Dropped || string.Equals(m.State, "paused", StringComparison.OrdinalIgnoreCase) || string.Equals(m.Stage, "paused", StringComparison.OrdinalIgnoreCase)).Select(m => m.TabId).ToHashSet(StringComparer.Ordinal);
             retryTabs = retryTabs.Where(t => dropped?.Contains(t) == true).ToArray();
-            if (retryTabs.Length == 0) { ShowToast("範圍內沒有掉隊角色。"); return; }
+            if (retryTabs.Length == 0) { ShowToast("範圍內沒有掉隊或暫停的角色。"); return; }
         }
         if (retryTabs != null) body["targets"] = retryTabs;
         var (statusCode, txt) = await PostMonitorJsonAsync("/api/monitor/follow-char/retry", body);
@@ -6151,50 +6219,57 @@ public partial class MainWindow : Window
 
     private async Task<MonitorCharSpotsState?> PostCharSpotsApiAsync(string subPath, object body, string? okToast = null)
     {
-        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
-        if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return null; }
-        var url = $"http://127.0.0.1:{_port}/api/monitor/char-spots{subPath}";
-        var json = JsonSerializer.Serialize(body);
-        using var content = new StringContent(json, Encoding.UTF8, "application/json");
-        using var resp = await _http.PostAsync(url, content, _cts.Token);
-        var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
-        using var doc = JsonDocument.Parse(txt);
-        if (!doc.RootElement.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.True)
+        try
         {
-            var err = doc.RootElement.TryGetProperty("error", out var ee) ? ee.GetString() : $"HTTP {(int)resp.StatusCode}";
-            ShowToast($"⚠ 操作失敗：{err}", 4.5);
+            if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+            if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return null; }
+            var json = JsonSerializer.Serialize(body);
+            using var resp = await AuthedPostAsync(_http, $"/api/monitor/char-spots{subPath}", json, _cts.Token);
+            var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(txt) ? "{}" : txt);
+            if (!doc.RootElement.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.True)
+            {
+                var err = doc.RootElement.TryGetProperty("error", out var ee) ? ee.GetString() : $"HTTP {(int)resp.StatusCode}";
+                ShowToast($"⚠ 操作失敗：{err}", 4.5);
+                return null;
+            }
+            if (doc.RootElement.TryGetProperty("charSpots", out var csEl))
+            {
+                var parsed = JsonSerializer.Deserialize<MonitorCharSpotsState>(csEl.GetRawText(), JsonOpts);
+                if (parsed != null) { _charSpots = parsed; SyncCharSpotsUi(); RefreshSpotTacLiveStatsUi(); }
+            }
+            if (subPath == "/dispatch")
+            {
+                var d = doc.RootElement.TryGetProperty("dispatchedCount", out var dc) ? dc.GetInt32() : 0;
+                var maxD = doc.RootElement.TryGetProperty("maxDelayMs", out var md) ? md.GetInt32() : 0;
+                var minD = doc.RootElement.TryGetProperty("minDelayMs", out var mn) ? mn.GetInt32() : 0;
+                var span = maxD > 0 ? $" · 錯峰 {minD / 1000.0:0.0}~{maxD / 1000.0:0.0}s" : "";
+                ShowToast(d > 0 ? $"🚀 已各自出發 {d} 隻角色前往專屬練功點{span}" : "ℹ 目前無需派發的角色（可能已在點或未設點）", 4.5);
+            }
+            else if (subPath == "/batch" && doc.RootElement.TryGetProperty("affected", out var count) &&
+                doc.RootElement.TryGetProperty("op", out var operation) && operation.GetString() is "start-auto-hunt" or "pause-auto-hunt" or "stop-auto-hunt")
+            {
+                var action = operation.GetString() switch { "start-auto-hunt" => "啟動", "pause-auto-hunt" => "暫停", _ => "停止" };
+                var affected = count.GetInt32();
+                var status = affected == 0 ? "沒有符合條件的角色，請確認選取範圍與練功點" : $"已更新 {affected} 位角色的練功狀態（{action}）";
+                if (doc.RootElement.TryGetProperty("stopResult", out var result) && result.ValueKind == JsonValueKind.Object &&
+                    result.TryGetProperty("unconfirmedCount", out var missing) && missing.GetInt32() > 0)
+                    status += $" · ⚠ {missing.GetInt32()} 位未確認停止動作，請檢查日誌";
+                ShowToast(status, 5);
+                _spotManager?.ShowControlResult(status);
+            }
+            else if (!string.IsNullOrEmpty(okToast))
+            {
+                ShowToast(okToast, 4.0);
+            }
+            return _charSpots;
+        }
+        catch (OperationCanceledException) { return null; }
+        catch (Exception ex)
+        {
+            ShowToast($"⚠ 練功點 API 失敗：{ex.Message}", 4.5);
             return null;
         }
-        if (doc.RootElement.TryGetProperty("charSpots", out var csEl))
-        {
-            var parsed = JsonSerializer.Deserialize<MonitorCharSpotsState>(csEl.GetRawText());
-            if (parsed != null) { _charSpots = parsed; SyncCharSpotsUi(); RefreshSpotTacLiveStatsUi(); }
-        }
-        if (subPath == "/dispatch")
-        {
-            var d = doc.RootElement.TryGetProperty("dispatchedCount", out var dc) ? dc.GetInt32() : 0;
-            var maxD = doc.RootElement.TryGetProperty("maxDelayMs", out var md) ? md.GetInt32() : 0;
-            var minD = doc.RootElement.TryGetProperty("minDelayMs", out var mn) ? mn.GetInt32() : 0;
-            var span = maxD > 0 ? $" · 錯峰 {minD / 1000.0:0.0}~{maxD / 1000.0:0.0}s" : "";
-            ShowToast(d > 0 ? $"🚀 已各自出發 {d} 隻角色前往專屬練功點{span}" : "ℹ 目前無需派發的角色（可能已在點或未設點）", 4.5);
-        }
-        else if (subPath == "/batch" && doc.RootElement.TryGetProperty("affected", out var count) &&
-            doc.RootElement.TryGetProperty("op", out var operation) && operation.GetString() is "start-auto-hunt" or "pause-auto-hunt" or "stop-auto-hunt")
-        {
-            var action = operation.GetString() switch { "start-auto-hunt" => "啟動", "pause-auto-hunt" => "暫停", _ => "停止" };
-            var affected = count.GetInt32();
-            var status = affected == 0 ? "沒有符合條件的角色，請確認選取範圍與練功點" : $"已更新 {affected} 位角色的練功狀態（{action}）";
-            if (doc.RootElement.TryGetProperty("stopResult", out var result) && result.ValueKind == JsonValueKind.Object &&
-                result.TryGetProperty("unconfirmedCount", out var missing) && missing.GetInt32() > 0)
-                status += $" · ⚠ {missing.GetInt32()} 位未確認停止動作，請檢查日誌";
-            ShowToast(status, 5);
-            _spotManager?.ShowControlResult(status);
-        }
-        else if (!string.IsNullOrEmpty(okToast))
-        {
-            ShowToast(okToast, 4.0);
-        }
-        return _charSpots;
     }
 
     private (bool Accepted, bool Cleared, JsonElement? Patch) OpenSpotAutoDialog(string spotTitle, JsonElement? existing, string? preselectTabId = null)
@@ -6352,25 +6427,34 @@ public partial class MainWindow : Window
 
     private async Task<List<CustomLocationItem>?> PostCustomLocationApiAsync(Dictionary<string, object?> body)
     {
-        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
-        if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return null; }
-        var (_, txt) = await PostMonitorJsonAsync("/api/monitor/locations", body);
-        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(txt) ? "{}" : txt);
-        var root = doc.RootElement;
-        var ok = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
-        if (ok && root.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+        try
         {
-            _customLocations = JsonSerializer.Deserialize<List<CustomLocationItem>>(itemsEl.GetRawText(), JsonOpts) ?? _customLocations;
-            _spotTacChipsSig = "";
-            _spotTacCatalogSig = "";
-            RefreshSpotTacUi();
-            var msg = root.TryGetProperty("msg", out var mEl) ? (mEl.GetString() ?? "") : "";
-            if (!string.IsNullOrWhiteSpace(msg)) ShowToast(msg, 3.0);
-            return _customLocations.ToList();
+            if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+            if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return null; }
+            var (_, txt) = await PostMonitorJsonAsync("/api/monitor/locations", body);
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(txt) ? "{}" : txt);
+            var root = doc.RootElement;
+            var ok = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+            if (ok && root.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+            {
+                _customLocations = JsonSerializer.Deserialize<List<CustomLocationItem>>(itemsEl.GetRawText(), JsonOpts) ?? _customLocations;
+                _spotTacChipsSig = "";
+                _spotTacCatalogSig = "";
+                RefreshSpotTacUi();
+                var msg = root.TryGetProperty("msg", out var mEl) ? (mEl.GetString() ?? "") : "";
+                if (!string.IsNullOrWhiteSpace(msg)) ShowToast(msg, 3.0);
+                return _customLocations.ToList();
+            }
+            var errMsg = root.TryGetProperty("msg", out var eEl) ? (eEl.GetString() ?? "") : (root.TryGetProperty("error", out var erEl) ? (erEl.GetString() ?? "") : "操作失敗");
+            ShowToast($"⚠ 練功點清單操作失敗：{errMsg}");
+            return null;
         }
-        var errMsg = root.TryGetProperty("msg", out var eEl) ? (eEl.GetString() ?? "") : (root.TryGetProperty("error", out var erEl) ? (erEl.GetString() ?? "") : "操作失敗");
-        ShowToast($"⚠ 練功點清單操作失敗：{errMsg}");
-        return null;
+        catch (OperationCanceledException) { return null; }
+        catch (Exception ex)
+        {
+            ShowToast($"⚠ 練功點清單操作失敗：{ex.Message}", 4.5);
+            return null;
+        }
     }
 
     private void OpenSpotLibraryDialog(Window? owner = null, string[]? explicitTargets = null, string? explicitScopeLabel = null)
@@ -6598,7 +6682,7 @@ public partial class MainWindow : Window
                             var auto = (SpotTacAutoCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? (string.IsNullOrWhiteSpace(item.DefaultAutoMode) ? "game" : item.DefaultAutoMode);
                             var preset = (SpotTacPresetCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "__active__";
                             if (preset == "__active__" && !string.IsNullOrWhiteSpace(item.NativeAutoPreset)) preset = item.NativeAutoPreset;
-                            var cfg = _spotTacAutoCfg ?? (hasLocAuto ? item.NativeAutoConfig!.Value.Clone() : (JsonElement?)null);
+                            var cfg = hasLocAuto ? item.NativeAutoConfig!.Value.Clone() : _spotTacAutoCfg;
                             return new CharSpotDest
                             {
                                 SpotName = item.Name, MapId = item.MapId, MapName = string.IsNullOrWhiteSpace(item.MapName) ? item.Name : item.MapName,
@@ -6681,6 +6765,8 @@ public partial class MainWindow : Window
     }
 
     private string _spotTacLiveStatsSig = "";
+    private string _spotTacLiveStructSig = "";
+    private readonly List<Button> _spotTacLivePillButtons = new();
 
     private void RefreshSpotTacLiveStatsUi()
     {
@@ -6691,131 +6777,188 @@ public partial class MainWindow : Window
             if (_spotTacLiveStatsSig != "__empty__")
             {
                 _spotTacLiveStatsSig = "__empty__";
+                _spotTacLiveStructSig = "";
+                _spotTacLivePillButtons.Clear();
                 SpotTacLiveStatsBorder.Visibility = Visibility.Collapsed;
                 SpotTacLivePillsPanel.Children.Clear();
             }
             return;
         }
+        if (IsLoaded && !ReferenceEquals(MainTabs?.SelectedItem, OverviewTabItem)) return;
         var sum = _charSpots.Summary;
         var dzCnt = _charSpots.DangerZones?.Count ?? 0;
-        var kpiGold = (sum?.TotalGoldPerHour ?? 0) >= 1000 ? $"{(sum!.TotalGoldPerHour / 1000.0):0.#}k/h" : $"{sum?.TotalGoldPerHour ?? 0}/h";
+        static string FmtRate(long v) => v >= 1000 ? $"{v / 1000.0:0.#}k/h" : $"{v}/h";
+        var kpiGold = FmtRate(sum?.TotalGoldPerHour ?? 0);
         var dzTag = dzCnt > 0 ? $" · 🚨避險區 {dzCnt}" : "";
         var kpiTxt = $"📊 即時戰況：總時薪 {kpiGold} · 掛機 {sum?.HuntingCount ?? 0} · 移動 {sum?.MovingCount ?? 0} · 備用 {sum?.FallbackCount ?? 0}{dzTag}（左鍵勾選 · 右鍵指令）";
-        var sig = kpiTxt + "|" + string.Join("|", stats.Select(s => $"{s.Key}:{s.AssignedCount}/{s.MaxCharsPerSpot}:{s.HuntingCount}:{s.TotalGoldPerHour}:{s.Grade}:{s.RiskLevel}:{s.PvpHits1h}:{s.AvgCrowd:0.#}:{s.DangerEvacuated}"));
+        var topStats = stats.Take(12).ToList();
+        var sig = kpiTxt + "|" + string.Join("|", topStats.Select(s => $"{s.Key}:{s.AssignedCount}/{s.MaxCharsPerSpot}:{s.HuntingCount}:{FmtRate(s.TotalGoldPerHour)}:{s.Grade}:{s.RiskLevel}:{s.PvpHits1h}:{s.AvgCrowd:0.#}:{s.DangerEvacuated}"));
         if (sig == _spotTacLiveStatsSig) return;
         _spotTacLiveStatsSig = sig;
         SpotTacLiveStatsBorder.Visibility = Visibility.Visible;
-        if (SpotTacFleetKpiText != null) SpotTacFleetKpiText.Text = kpiTxt;
-        SpotTacLivePillsPanel.Children.Clear();
-        foreach (var st in stats.Take(12))
+        if (SpotTacFleetKpiText != null && SpotTacFleetKpiText.Text != kpiTxt) SpotTacFleetKpiText.Text = kpiTxt;
+
+        var structSig = string.Join("|", topStats.Select(s => $"{s.Key}:{s.RiskLevel}:{(s.OverCapacity ? 1 : 0)}"));
+        if (structSig != _spotTacLiveStructSig || _spotTacLivePillButtons.Count != topStats.Count)
         {
-            var item = st;
-            var gTxt = item.TotalGoldPerHour >= 1000 ? $"{item.TotalGoldPerHour / 1000.0:0.#}k/h" : $"{item.TotalGoldPerHour}/h";
-            var histG = item.HistAvgGoldPerHour >= 1000 ? $"{item.HistAvgGoldPerHour / 1000.0:0.#}k/h" : $"{item.HistAvgGoldPerHour}/h";
-            var styleKey = item.RiskLevel == "danger" ? "DangerBtn" : ((item.RiskLevel == "warn" || item.OverCapacity) ? "GoldBtn" : "DarkBtn");
+            _spotTacLiveStructSig = structSig;
+            _spotTacLivePillButtons.Clear();
+            SpotTacLivePillsPanel.Children.Clear();
+            foreach (var st in topStats)
+            {
+                var styleKey = st.RiskLevel == "danger" ? "DangerBtn" : ((st.RiskLevel == "warn" || st.OverCapacity) ? "GoldBtn" : "DarkBtn");
+                var btn = new Button
+                {
+                    Style = (Style)FindResource(styleKey),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    FontSize = 10.5,
+                    Margin = new Thickness(0, 0, 4, 2),
+                    Tag = st
+                };
+                btn.Click += (_, _) =>
+                {
+                    if (btn.Tag is not CharSpotStatItem cur) return;
+                    var keys = cur.CharKeys ?? new List<string>();
+                    if (keys.Count == 0) return;
+                    _checkedKeys.Clear();
+                    foreach (var k in keys) _checkedKeys.Add(k);
+                    foreach (var r in _rows) r.IsChecked = _checkedKeys.Contains(KeyOf(r.Raw));
+                    UpdateSelectionScopeUi();
+                    ShowToast($"🎯 已勾選「{cur.SpotName}」的 {keys.Count} 隻角色", 2.6);
+                };
+                var cm = new ContextMenu();
+                var miStart = new MenuItem();
+                miStart.Click += async (_, _) => await SafeUiAsync(async () =>
+                {
+                    if (btn.Tag is not CharSpotStatItem cur) return;
+                    var keys = (cur.CharKeys ?? new List<string>()).ToArray();
+                    if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "start-auto-hunt", targets = keys, dispatchAfter = true }, $"▶ 已啟動「{cur.SpotName}」{keys.Length} 隻角色");
+                }, "啟動練功點全員");
+                var miPause = new MenuItem();
+                miPause.Click += async (_, _) => await SafeUiAsync(async () =>
+                {
+                    if (btn.Tag is not CharSpotStatItem cur) return;
+                    var keys = (cur.CharKeys ?? new List<string>()).ToArray();
+                    if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "pause-auto-hunt", targets = keys }, $"⏸ 已暫停「{cur.SpotName}」{keys.Length} 隻角色");
+                }, "暫停練功點全員");
+                var miBk = new MenuItem();
+                miBk.Click += async (_, _) => await SafeUiAsync(async () =>
+                {
+                    if (btn.Tag is not CharSpotStatItem cur) return;
+                    var keys = (cur.CharKeys ?? new List<string>()).ToArray();
+                    if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "switch-slot", slot = "backup", targets = keys, dispatchAfter = true }, $"🔀 已將「{cur.SpotName}」{keys.Length} 隻切往備用點出發");
+                }, "本點全員切備用");
+                var miPri = new MenuItem();
+                miPri.Click += async (_, _) => await SafeUiAsync(async () =>
+                {
+                    if (btn.Tag is not CharSpotStatItem cur) return;
+                    var keys = (cur.CharKeys ?? new List<string>()).ToArray();
+                    if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "switch-slot", slot = "primary", targets = keys, dispatchAfter = true }, $"↺ 已將「{cur.SpotName}」{keys.Length} 隻切回練功點1");
+                }, "本點全員回主點");
+                var miParty = new MenuItem();
+                miParty.Click += async (_, _) => await SafeUiAsync(async () =>
+                {
+                    if (btn.Tag is not CharSpotStatItem cur) return;
+                    var keys = (cur.CharKeys ?? new List<string>()).ToArray();
+                    if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "party-spot", targets = keys }, $"🤝 已觸發「{cur.SpotName}」{keys.Length} 隻自動組隊！");
+                }, "本點全員組隊");
+                var miCoord = new MenuItem();
+                miCoord.Click += async (_, _) => await SafeUiAsync(async () =>
+                {
+                    if (btn.Tag is not CharSpotStatItem cur) return;
+                    var keys = (cur.CharKeys ?? new List<string>()).ToArray();
+                    if (keys.Length == 0) return;
+                    var firstC = _latestChars.FirstOrDefault(c => keys.Contains(KeyOf(c)));
+                    var cs = firstC?.CharSpot;
+                    var dlg = new SpotCoordEditorWindow($"本點全員：{cur.SpotName} ({keys.Length}隻)", cur.MapId ?? cs?.MapId, cs?.X ?? firstC?.X, cs?.Y ?? firstC?.Y, _latestChars.ToList(), cs?.PatrolRadius ?? 16, 2, cs?.DriftRadius ?? 28, 2, showApplyGoButton: true) { Owner = this };
+                    if (dlg.ShowDialog() != true || !dlg.Result.Accepted) return;
+                    await PostCharSpotsApiAsync("/batch", new
+                    {
+                        op = "adjust-coords",
+                        mode = "set",
+                        slot = "active",
+                        targets = keys,
+                        mapId = dlg.Result.MapId,
+                        x = dlg.Result.X,
+                        y = dlg.Result.Y,
+                        clearXY = dlg.Result.ClearXY,
+                        autoSpreadRadius = dlg.Result.SpreadRadius,
+                        dispatchAfter = dlg.Result.DispatchAfter
+                    }, $"🎯 已調整「{cur.SpotName}」{keys.Length} 隻座標（散點 {dlg.Result.SpreadRadius} 格）！");
+                }, "調整本點全員座標");
+                var miLib = new MenuItem { Header = "📚 開啟練功點清單管理" };
+                miLib.Click += (_, _) =>
+                {
+                    if (btn.Tag is not CharSpotStatItem cur) return;
+                    OpenSpotLibraryDialog(this, (cur.CharKeys ?? new List<string>()).ToArray(), $"練功點「{cur.SpotName}」({cur.AssignedCount}隻)");
+                };
+                cm.Opened += (_, _) =>
+                {
+                    if (btn.Tag is not CharSpotStatItem cur) return;
+                    miStart.Header = $"▶ 啟動「{cur.SpotName}」全員 ({cur.AssignedCount}隻)";
+                    miPause.Header = $"⏸ 暫停「{cur.SpotName}」全員";
+                    miBk.Header = $"🔀 將「{cur.SpotName}」全員切往備用點出發";
+                    miPri.Header = $"↺ 將「{cur.SpotName}」全員切回練功點1";
+                    miParty.Header = $"🤝 「{cur.SpotName}」本點全員自動組隊";
+                    miCoord.Header = $"🎯 視覺雷達調整「{cur.SpotName}」全員座標";
+                };
+                cm.Items.Add(miStart); cm.Items.Add(miPause); cm.Items.Add(new Separator());
+                cm.Items.Add(miBk); cm.Items.Add(miPri); cm.Items.Add(miParty); cm.Items.Add(miCoord); cm.Items.Add(new Separator());
+                cm.Items.Add(miLib);
+                btn.ContextMenu = cm;
+                _spotTacLivePillButtons.Add(btn);
+                SpotTacLivePillsPanel.Children.Add(btn);
+            }
+        }
+
+        for (int i = 0; i < topStats.Count; i++)
+        {
+            var item = topStats[i];
+            var btn = _spotTacLivePillButtons[i];
+            btn.Tag = item;
+            var gTxt = FmtRate(item.TotalGoldPerHour);
+            var histG = FmtRate(item.HistAvgGoldPerHour);
             var riskIcon = item.RiskLevel == "danger" ? "🔴" : (item.RiskLevel == "warn" ? "🟡" : "🟢");
             var gradeTag = string.IsNullOrEmpty(item.Grade) ? "" : $"[{item.Grade}] ";
             var capTag = item.MaxCharsPerSpot > 0 ? $"/{item.MaxCharsPerSpot}{(item.OverCapacity ? "⚠" : "")}" : "";
             var crowdTag = item.AvgCrowd >= 1 ? $" · 👀{item.AvgCrowd:0.#}" : "";
             var bestClsLbl = item.BestClass == "ranged" ? "遠程較優" : (item.BestClass == "melee" ? "近戰較優" : "均衡");
-            var btn = new Button
-            {
-                Content = $"{riskIcon} {gradeTag}{item.SpotName} · 👥{item.AssignedCount}{capTag} · 💰{gTxt}{crowdTag}",
-                Style = (Style)FindResource(styleKey),
-                Padding = new Thickness(7, 2, 7, 2),
-                FontSize = 10.5,
-                Margin = new Thickness(0, 0, 4, 2),
-                ToolTip = $"【{item.SpotName}】評級 {(string.IsNullOrEmpty(item.Grade) ? "—" : $"{item.Grade} ({item.EfficiencyScore}分)")} · {item.RiskLabel}\n派駐 {item.AssignedCount}{(item.MaxCharsPerSpot > 0 ? $"/{item.MaxCharsPerSpot}上限" : "")} 隻（掛機 {item.HuntingCount} · 移動 {item.MovingCount} · 備用 {item.BackupCount} · 異常 {item.IssueCount}）\n即時總時薪 {gTxt} · 歷史單角均時薪 {histG}（累計 {item.HistHuntMinutes}分 · {bestClsLbl}）\n擊殺 {item.TotalKillsPerHour}/h · 附近玩家 {item.AvgCrowd:0.#} · 1h被攻 {item.PvpHits1h} · 陣亡 {item.DeathsSession}\n左鍵：一鍵勾選本點角色 · 右鍵：啟動／暫停／切備用／全員組隊"
-            };
-            btn.Click += (_, _) =>
-            {
-                var keys = item.CharKeys ?? new List<string>();
-                if (keys.Count == 0) return;
-                _checkedKeys.Clear();
-                foreach (var k in keys) _checkedKeys.Add(k);
-                foreach (var r in _rows) r.IsChecked = _checkedKeys.Contains(KeyOf(r.Raw));
-                UpdateSelectionScopeUi();
-                ShowToast($"🎯 已勾選「{item.SpotName}」的 {keys.Count} 隻角色", 2.6);
-            };
-            var cm = new ContextMenu();
-            var miStart = new MenuItem { Header = $"▶ 啟動「{item.SpotName}」全員 ({item.AssignedCount}隻)" };
-            miStart.Click += async (_, _) => await SafeUiAsync(async () =>
-            {
-                var keys = (item.CharKeys ?? new List<string>()).ToArray();
-                if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "start-auto-hunt", targets = keys, dispatchAfter = true }, $"▶ 已啟動「{item.SpotName}」{keys.Length} 隻角色");
-            }, "啟動練功點全員");
-            var miPause = new MenuItem { Header = $"⏸ 暫停「{item.SpotName}」全員" };
-            miPause.Click += async (_, _) => await SafeUiAsync(async () =>
-            {
-                var keys = (item.CharKeys ?? new List<string>()).ToArray();
-                if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "pause-auto-hunt", targets = keys }, $"⏸ 已暫停「{item.SpotName}」{keys.Length} 隻角色");
-            }, "暫停練功點全員");
-            var miBk = new MenuItem { Header = $"🔀 將「{item.SpotName}」全員切往備用點出發" };
-            miBk.Click += async (_, _) => await SafeUiAsync(async () =>
-            {
-                var keys = (item.CharKeys ?? new List<string>()).ToArray();
-                if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "switch-slot", slot = "backup", targets = keys, dispatchAfter = true }, $"🔀 已將「{item.SpotName}」{keys.Length} 隻切往備用點出發");
-            }, "本點全員切備用");
-            var miPri = new MenuItem { Header = $"↺ 將「{item.SpotName}」全員切回練功點1" };
-            miPri.Click += async (_, _) => await SafeUiAsync(async () =>
-            {
-                var keys = (item.CharKeys ?? new List<string>()).ToArray();
-                if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "switch-slot", slot = "primary", targets = keys, dispatchAfter = true }, $"↺ 已將「{item.SpotName}」{keys.Length} 隻切回練功點1");
-            }, "本點全員回主點");
-            var miParty = new MenuItem { Header = $"🤝 「{item.SpotName}」本點全員自動組隊" };
-            miParty.Click += async (_, _) => await SafeUiAsync(async () =>
-            {
-                var keys = (item.CharKeys ?? new List<string>()).ToArray();
-                if (keys.Length > 0) await PostCharSpotsApiAsync("/batch", new { op = "party-spot", targets = keys }, $"🤝 已觸發「{item.SpotName}」{keys.Length} 隻自動組隊！");
-            }, "本點全員組隊");
-            var miCoord = new MenuItem { Header = $"🎯 視覺雷達調整「{item.SpotName}」全員座標" };
-            miCoord.Click += async (_, _) => await SafeUiAsync(async () =>
-            {
-                var keys = (item.CharKeys ?? new List<string>()).ToArray();
-                if (keys.Length == 0) return;
-                var firstC = _latestChars.FirstOrDefault(c => keys.Contains(KeyOf(c)));
-                var cs = firstC?.CharSpot;
-                var dlg = new SpotCoordEditorWindow($"本點全員：{item.SpotName} ({keys.Length}隻)", item.MapId ?? cs?.MapId, cs?.X ?? firstC?.X, cs?.Y ?? firstC?.Y, _latestChars.ToList(), cs?.PatrolRadius ?? 16, 2, cs?.DriftRadius ?? 28, 2, showApplyGoButton: true) { Owner = this };
-                if (dlg.ShowDialog() != true || !dlg.Result.Accepted) return;
-                await PostCharSpotsApiAsync("/batch", new
-                {
-                    op = "adjust-coords",
-                    mode = "set",
-                    slot = "active",
-                    targets = keys,
-                    mapId = dlg.Result.MapId,
-                    x = dlg.Result.X,
-                    y = dlg.Result.Y,
-                    clearXY = dlg.Result.ClearXY,
-                    autoSpreadRadius = dlg.Result.SpreadRadius,
-                    dispatchAfter = dlg.Result.DispatchAfter
-                }, $"🎯 已調整「{item.SpotName}」{keys.Length} 隻座標（散點 {dlg.Result.SpreadRadius} 格）！");
-            }, "調整本點全員座標");
-            var miLib = new MenuItem { Header = "📚 開啟練功點清單管理" };
-            miLib.Click += (_, _) => OpenSpotLibraryDialog(this, (item.CharKeys ?? new List<string>()).ToArray(), $"練功點「{item.SpotName}」({item.AssignedCount}隻)");
-            cm.Items.Add(miStart); cm.Items.Add(miPause); cm.Items.Add(new Separator());
-            cm.Items.Add(miBk); cm.Items.Add(miPri); cm.Items.Add(miParty); cm.Items.Add(miCoord); cm.Items.Add(new Separator());
-            cm.Items.Add(miLib);
-            btn.ContextMenu = cm;
-            SpotTacLivePillsPanel.Children.Add(btn);
+            var content = $"{riskIcon} {gradeTag}{item.SpotName} · 👥{item.AssignedCount}{capTag} · 💰{gTxt}{crowdTag}";
+            if (!Equals(btn.Content, content)) btn.Content = content;
+            var tip = $"【{item.SpotName}】評級 {(string.IsNullOrEmpty(item.Grade) ? "—" : $"{item.Grade} ({item.EfficiencyScore}分)")} · {item.RiskLabel}\n派駐 {item.AssignedCount}{(item.MaxCharsPerSpot > 0 ? $"/{item.MaxCharsPerSpot}上限" : "")} 隻（掛機 {item.HuntingCount} · 移動 {item.MovingCount} · 備用 {item.BackupCount} · 異常 {item.IssueCount}）\n即時總時薪 {gTxt} · 歷史單角均時薪 {histG}（累計 {item.HistHuntMinutes}分 · {bestClsLbl}）\n擊殺 {item.TotalKillsPerHour}/h · 附近玩家 {item.AvgCrowd:0.#} · 1h被攻 {item.PvpHits1h} · 陣亡 {item.DeathsSession}\n左鍵：一鍵勾選本點角色 · 右鍵：啟動／暫停／切備用／全員組隊";
+            if (!Equals(btn.ToolTip, tip)) btn.ToolTip = tip;
         }
     }
+
+    private SpotAnalyticsWindow? _analyticsWindow;
 
     private void SpotTacDiagnostics_Click(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
         if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return; }
-        var win = new SpotAnalyticsWindow(_http, _port, _token, _charSpots.Plans ?? new List<CharSpotPlanSummary>(), async () =>
+        if (_analyticsWindow != null)
+        {
+            try
+            {
+                if (_analyticsWindow.WindowState == WindowState.Minimized) _analyticsWindow.WindowState = WindowState.Normal;
+                _analyticsWindow.Activate();
+                return;
+            }
+            catch { _analyticsWindow = null; }
+        }
+        var win = new SpotAnalyticsWindow(_http, () => _port, () => _token, _charSpots.Plans ?? new List<CharSpotPlanSummary>(), async () =>
         {
             await PostCharSpotsApiAsync("/batch", new { op = "migrate-low-yield", thresholdPct = 65, dispatchAfter = true }, "📈 已將低產掛機角色自動遷移至推薦高評級空位點！");
         })
         { Owner = this };
+        win.Closed += (_, _) => { if (ReferenceEquals(_analyticsWindow, win)) _analyticsWindow = null; };
+        _analyticsWindow = win;
         win.Show();
     }
 
     private async void SpotTacHealIssues_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
-        if (!ResolveBulkTargets(out var targets, out var scopeLabel, out _, out _)) return;
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel)) return;
         object body = targets is string
             ? new { op = "heal-issues", switchBlockedToBackup = true, dispatchAfter = true }
             : new { op = "heal-issues", targets, switchBlockedToBackup = true, dispatchAfter = true };
@@ -6824,7 +6967,7 @@ public partial class MainWindow : Window
 
     private async void SpotTacRebalance_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
-        if (!ResolveBulkTargets(out var targets, out var scopeLabel, out _, out _)) return;
+        if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLabel)) return;
         if (MessageBox.Show($"要針對「{scopeLabel}」執行⚡智慧均衡重配嗎？\n將自動避開高危練功點，並依練功點清單的職業偏好與人數上限平衡分配。", "智慧均衡重配", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         object body = targets is string
             ? new { op = "rebalance-spots", dispatchAfter = true }
@@ -6864,11 +7007,10 @@ public partial class MainWindow : Window
         SpotTacMapBox.Text = ch.Dest.MapId?.ToString() ?? "";
         SpotTacXBox.Text = ch.Dest.X?.ToString() ?? "";
         SpotTacYBox.Text = ch.Dest.Y?.ToString() ?? "";
-        if (ch.Dest.NativeAutoConfig.HasValue && ch.Dest.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object)
-        {
-            _spotTacAutoCfg = ch.Dest.NativeAutoConfig.Value.Clone();
-            RefreshSpotTacAutoBtnVisual();
-        }
+        _spotTacAutoCfg = (ch.Dest.NativeAutoConfig.HasValue && ch.Dest.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object)
+            ? ch.Dest.NativeAutoConfig.Value.Clone()
+            : null;
+        RefreshSpotTacAutoBtnVisual();
     }
 
     private void RefreshSpotTacAutoBtnVisual()
@@ -6921,6 +7063,8 @@ public partial class MainWindow : Window
         SpotTacMapBox.Text = vm.Raw.MapId.Value.ToString();
         SpotTacXBox.Text = vm.Raw.X?.ToString() ?? "";
         SpotTacYBox.Text = vm.Raw.Y?.ToString() ?? "";
+        _spotTacAutoCfg = null;
+        RefreshSpotTacAutoBtnVisual();
         ShowToast($"📍 已帶入「{vm.DisplayCharName}」位置：{_spotTacSelectedName} ({SpotTacXBox.Text},{SpotTacYBox.Text})", 3.2);
     }
 
@@ -7135,22 +7279,25 @@ public partial class MainWindow : Window
     private async Task ExecuteSpotTacAssignAsync(CharSpotDest dest, string slot, int spread, bool dispatchAfter)
     {
         if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLbl)) return;
-        var (driftMode, driftRad) = ReadSpotTacDriftPolicy();
-        if (driftMode == "anchor") dest.PatrolRadius = 0;
+        var applyAdv = string.Equals(slot, "primary", StringComparison.OrdinalIgnoreCase)
+            && SpotTacIncludeAdvChk?.IsChecked == true
+            && SpotTacAdvDrawer?.Visibility == Visibility.Visible;
         var body = new Dictionary<string, object?>
         {
             ["op"] = "assign-spot",
             ["slot"] = slot,
             ["spot"] = dest,
-            ["driftMode"] = driftMode,
-            ["driftRadius"] = driftRad,
-            ["freeHuntReturnMin"] = int.TryParse(SpotTacFreeHuntMinBox?.Text?.Trim(), out var fhAss) ? Math.Clamp(fhAss, 1, 720) : 10,
-            ["countLeashAsDrift"] = SpotTacCountLeashChk?.IsChecked == true,
             ["autoSpreadRadius"] = spread,
             ["dispatchAfter"] = dispatchAfter
         };
-        if (SpotTacIncludeAdvChk?.IsChecked == true)
+        if (applyAdv)
         {
+            var (driftMode, driftRad) = ReadSpotTacDriftPolicy();
+            if (driftMode == "anchor") dest.PatrolRadius = 0;
+            body["driftMode"] = driftMode;
+            body["driftRadius"] = driftRad;
+            body["freeHuntReturnMin"] = int.TryParse(SpotTacFreeHuntMinBox?.Text?.Trim(), out var fhAss) ? Math.Clamp(fhAss, 1, 720) : 10;
+            body["countLeashAsDrift"] = SpotTacCountLeashChk?.IsChecked == true;
             foreach (var kv in ReadSpotTacAdvFields())
             {
                 if (kv.Key is "patrolRadius" or "arriveRadius" or "tightPack") continue;
@@ -7812,36 +7959,39 @@ public partial class MainWindow : Window
         };
         if (includeNa) body["nativeAutoPatch"] = _savedGroupNativeAutoPatch;
 
-        var url = $"http://127.0.0.1:{_port}/api/monitor/group-hunt-to-leader?tk={Uri.EscapeDataString(_token)}";
-        var json = JsonSerializer.Serialize(body);
-        using var content = new StringContent(json, Encoding.UTF8, "application/json");
-        using var resp = await _http.PostAsync(url, content, _cts.Token);
-        var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
-        using var doc = JsonDocument.Parse(txt);
-        var root = doc.RootElement;
-        if (root.TryGetProperty("moveAll", out var maEl) && maEl.ValueKind == JsonValueKind.Object)
+        var (statusCode, txt) = await PostMonitorJsonAsync("/api/monitor/group-hunt-to-leader", body);
+        JsonDocument? doc = null;
+        try { doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(txt) ? "{}" : txt); } catch { }
+        using (doc)
         {
-            try
+            var root = doc?.RootElement ?? default;
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("moveAll", out var maEl) && maEl.ValueKind == JsonValueKind.Object)
             {
-                var parsedMa = JsonSerializer.Deserialize<MonitorMoveAllState>(maEl.GetRawText(), JsonOpts);
-                if (parsedMa != null)
+                try
                 {
-                    _moveAll = parsedMa;
-                    RefreshMoveAllDiagUi(force: true);
+                    var parsedMa = JsonSerializer.Deserialize<MonitorMoveAllState>(maEl.GetRawText(), JsonOpts);
+                    if (parsedMa != null)
+                    {
+                        _moveAll = parsedMa;
+                        RefreshMoveAllDiagUi(force: true);
+                    }
                 }
+                catch { }
             }
-            catch { }
-        }
-        var ok = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
-        var msg = root.TryGetProperty("msg", out var mEl) ? (mEl.GetString() ?? "") : "";
-        if (ok)
-        {
-            ShowToast(string.IsNullOrWhiteSpace(msg) ? $"👑 已派發【{scopeLabel}】移動至隊長身邊（{modeTxt}）" : msg, 5.5);
-            AddAlertEvent("info", "群體跟隊長", scopeLabel, string.IsNullOrWhiteSpace(msg) ? $"移動至隊長身邊（{modeTxt}）" : msg);
-        }
-        else
-        {
-            ShowToast($"⚠ {(string.IsNullOrWhiteSpace(msg) ? "派發隊員至隊長身邊失敗" : msg)}", 5);
+            var ok = statusCode is >= 200 and < 300 && root.ValueKind == JsonValueKind.Object && root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+            var msg = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("msg", out var mEl) ? (mEl.GetString() ?? "") : "";
+            if (ok)
+            {
+                ShowToast(string.IsNullOrWhiteSpace(msg) ? $"👑 已派發【{scopeLabel}】移動至隊長身邊（{modeTxt}）" : msg, 5.5);
+                AddAlertEvent("info", "群體跟隊長", scopeLabel, string.IsNullOrWhiteSpace(msg) ? $"移動至隊長身邊（{modeTxt}）" : msg);
+            }
+            else
+            {
+                var errTxt = root.ValueKind == JsonValueKind.Object
+                    ? FormatMonitorApiFailure(statusCode, root, "派發隊員至隊長身邊失敗")
+                    : $"派發隊員至隊長身邊失敗（HTTP {statusCode}）";
+                ShowToast($"⚠ {errTxt}", 5.5);
+            }
         }
     }
 
@@ -7981,9 +8131,7 @@ public partial class MainWindow : Window
         var posSeg = $"地圖 {(ev.MapId?.ToString() ?? "?")}" + (ev.X.HasValue && ev.Y.HasValue ? $" ({ev.X.Value},{ev.Y.Value})" : "");
         var flags = (ev.Safe ? " [安全區]" : "") + (ev.Dead ? " [死亡]" : "");
         var cntSeg = _findSightingCount > 1 ? $" · 共{_findSightingCount}筆目擊" : "";
-        var tmStr = ev.At > 0
-            ? DateTimeOffset.FromUnixTimeMilliseconds(ev.At).ToLocalTime().ToString("HH:mm:ss")
-            : DateTime.Now.ToString("HH:mm:ss");
+        var tmStr = Fmt.UnixMsLocal(ev.At, "HH:mm:ss", DateTime.Now.ToString("HH:mm:ss"));
         if (GfSpottedText != null)
             GfSpottedText.Text = $"🎯 尋獲「{tName}」{idSeg}{clanSeg}{hpSeg} — 由「{who}」{secSeg} 於 {posSeg}{distSeg}{flags} · {tmStr}{cntSeg}";
         if (GfSpottedBanner != null)
@@ -8067,9 +8215,7 @@ public partial class MainWindow : Window
         var mapSeg = !string.IsNullOrWhiteSpace(top.MapName)
             ? $" · 📍 {top.MapName}"
             : (top.MapId.HasValue ? $" · 📍 地圖{top.MapId.Value}" : "");
-        var tmStr = top.At > 0
-            ? DateTimeOffset.FromUnixTimeMilliseconds(top.At).ToLocalTime().ToString("HH:mm:ss")
-            : DateTime.Now.ToString("HH:mm:ss");
+        var tmStr = Fmt.UnixMsLocal(top.At, "HH:mm:ss", DateTime.Now.ToString("HH:mm:ss"));
         var txt = $"{srv}{hostTag}{who} 打到【{FormatTreasureItemLabel(top)}】{mapSeg} · {tmStr}";
         TreasureAlertText.Text = txt;
         TreasureAlertText.ToolTip = txt;
@@ -8140,7 +8286,7 @@ public partial class MainWindow : Window
                     var iSrv = string.IsNullOrWhiteSpace(it.Server) ? "" : $"[{it.Server.ToUpperInvariant()}] ";
                     var iWho = string.IsNullOrWhiteSpace(it.CharName) ? it.TabId : it.CharName;
                     var iMap = !string.IsNullOrWhiteSpace(it.MapName) ? $" · {it.MapName}" : (it.MapId.HasValue ? $" · 地圖{it.MapId.Value}" : "");
-                    var iTm = it.At > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(it.At).ToLocalTime().ToString("HH:mm:ss") : "";
+                    var iTm = Fmt.UnixMsLocal(it.At, "HH:mm:ss", "");
                     dp.Children.Add(new TextBlock
                     {
                         Text = $"{(string.IsNullOrEmpty(iTm) ? "" : iTm + " · ")}{iSrv}{iWho} 打到【{FormatTreasureItemLabel(it)}】{iMap}",
@@ -8438,7 +8584,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(_token)) return null;
         try
         {
-            var url = $"http://127.0.0.1:{_port}/api/monitor/visible-accounts?tk={Uri.EscapeDataString(_token)}";
+            var url = $"http://127.0.0.1:{_port}/api/monitor/visible-accounts";
             var json = JsonSerializer.Serialize(new { enabled, keys, action });
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
             using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
@@ -8482,7 +8628,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(_token)) return null;
         try
         {
-            var url = $"http://127.0.0.1:{_port}/api/monitor/auto-presets?tk={Uri.EscapeDataString(_token)}";
+            var url = $"http://127.0.0.1:{_port}/api/monitor/auto-presets";
             var json = JsonSerializer.Serialize(new { action, name, settings });
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
             using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
@@ -8904,22 +9050,40 @@ public partial class MainWindow : Window
         if (_syncingAutoReviveUi || !IsLoaded) return;
         bool want = AutoReviveCheck?.IsChecked == true;
         if (want == _autoReviveEnabled) return;
+        var prev = _autoReviveEnabled;
         _autoReviveEnabled = want;
+        void RevertAutoRevive()
+        {
+            _autoReviveEnabled = prev;
+            _syncingAutoReviveUi = true;
+            try { if (AutoReviveCheck != null) AutoReviveCheck.IsChecked = prev; }
+            finally { _syncingAutoReviveUi = false; }
+        }
         await SafeUiAsync(async () =>
         {
-            if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
-            if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return; }
-            var url = $"http://127.0.0.1:{_port}/api/monitor/auto-revive?tk={Uri.EscapeDataString(_token)}";
-            var json = JsonSerializer.Serialize(new { enabled = want, delaySec = 3, resumeMoveAll = true, maxRetries = 3 });
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync(url, content, _cts.Token);
-            if (resp.IsSuccessStatusCode)
+            try
             {
-                ShowToast(want
-                    ? "💫 已開啟「全域自動復活」：角色死亡將自動復活，全體前往途中陣亡也會自動復活續跑！"
-                    : "⏸ 已關閉「全域自動復活」（仍可隨時按「💫 一鍵復活」手動復活）", 4.5);
+                if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+                if (string.IsNullOrEmpty(_token)) { RevertAutoRevive(); ShowToast("⚠ 本機服務尚未連線"); return; }
+                var json = JsonSerializer.Serialize(new { enabled = want, delaySec = 3, resumeMoveAll = true, maxRetries = 3 });
+                using var resp = await AuthedPostAsync(_http, "/api/monitor/auto-revive", json, _cts.Token);
+                if (resp.IsSuccessStatusCode)
+                {
+                    ShowToast(want
+                        ? "💫 已開啟「全域自動復活」：角色死亡將自動復活，全體前往途中陣亡也會自動復活續跑！"
+                        : "⏸ 已關閉「全域自動復活」（仍可隨時按「💫 一鍵復活」手動復活）", 4.5);
+                }
+                else
+                {
+                    RevertAutoRevive();
+                    ShowToast($"⚠ 更新自動復活設定失敗（HTTP {(int)resp.StatusCode}）", 4);
+                }
             }
-            else ShowToast($"⚠ 更新自動復活設定失敗（HTTP {(int)resp.StatusCode}）", 4);
+            catch
+            {
+                RevertAutoRevive();
+                throw;
+            }
         }, "切換自動復活");
     }
 
@@ -9088,10 +9252,8 @@ public partial class MainWindow : Window
                 // An empty array means "all" to the sync service. Stop before saving, too.
                 if (syncClients && syncTargets.Length == 0)
                     return (null, "未儲存或派送。請選擇可操作的在線角色，PK、死亡及重連中會略過。");
-                var url = $"http://127.0.0.1:{_port}/api/monitor/human-profile?tk={Uri.EscapeDataString(_token)}";
                 var json = JsonSerializer.Serialize(new { profile, policy, syncClients, targets = syncTargets, skipPk = true });
-                using var content = new StringContent(json, Encoding.UTF8, "application/json");
-                using var resp = await _http.PostAsync(url, content, _cts.Token);
+                using var resp = await AuthedPostAsync(_http, "/api/monitor/human-profile", json, _cts.Token);
                 var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
                 using var doc = JsonDocument.Parse(txt);
                 if (!doc.RootElement.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.True)
@@ -9120,8 +9282,7 @@ public partial class MainWindow : Window
             {
                 if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
                 if (string.IsNullOrEmpty(_token)) return false;
-                var url = $"http://127.0.0.1:{_port}/api/monitor/human-profile/reset-audit?tk={Uri.EscapeDataString(_token)}";
-                using var resp = await _http.PostAsync(url, new StringContent("{}", Encoding.UTF8, "application/json"), _cts.Token);
+                using var resp = await AuthedPostAsync(_http, "/api/monitor/human-profile/reset-audit", "{}", _cts.Token);
                 return resp.IsSuccessStatusCode;
             })
         {
@@ -9141,10 +9302,8 @@ public partial class MainWindow : Window
         {
             if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
             if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return; }
-            var url = $"http://127.0.0.1:{_port}/api/monitor/human-profile?tk={Uri.EscapeDataString(_token)}";
             var json = JsonSerializer.Serialize(new { profile = p });
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync(url, content, _cts.Token);
+            using var resp = await AuthedPostAsync(_http, "/api/monitor/human-profile", json, _cts.Token);
             var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
             using var doc = JsonDocument.Parse(txt);
             if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
@@ -9271,10 +9430,8 @@ public partial class MainWindow : Window
     {
         if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
         if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return null; }
-        var url = $"http://127.0.0.1:{_port}/api/monitor/auto-party?tk={Uri.EscapeDataString(_token)}";
         var json = JsonSerializer.Serialize(payload);
-        using var content = new StringContent(json, Encoding.UTF8, "application/json");
-        using var resp = await _http.PostAsync(url, content, _cts.Token);
+        using var resp = await AuthedPostAsync(_http, "/api/monitor/auto-party", json, _cts.Token);
         var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
         JsonDocument doc;
         try
@@ -9410,8 +9567,40 @@ public partial class MainWindow : Window
         _syncingAiUi = true;
         try
         {
-            AiModelBox.Text = mode == "http" ? (pCfg.HttpModel ?? "") : (pCfg.Model ?? "");
+            if (mode == "http")
+            {
+                var boxTxt = (prov == "claude" ? AiClaudeHttpModelBox?.Text : AiCodexHttpModelBox?.Text) ?? "";
+                AiModelBox.Text = !string.IsNullOrEmpty(boxTxt) ? boxTxt : (pCfg.HttpModel ?? "");
+            }
+            else
+            {
+                AiModelBox.Text = pCfg.Model ?? "";
+            }
         }
+        finally { _syncingAiUi = false; }
+    }
+
+    private void AiModelBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingAiUi || !IsLoaded || AiModelBox == null) return;
+        if (SelectedAiMode() != "http") return;
+        var target = SelectedAiProvider() == "claude" ? AiClaudeHttpModelBox : AiCodexHttpModelBox;
+        if (target == null || target.Text == AiModelBox.Text) return;
+        _syncingAiUi = true;
+        try { target.Text = AiModelBox.Text; }
+        finally { _syncingAiUi = false; }
+    }
+
+    private void AiHttpModelBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingAiUi || !IsLoaded || AiModelBox == null) return;
+        if (SelectedAiMode() != "http") return;
+        var prov = SelectedAiProvider();
+        var isMatch = (ReferenceEquals(sender, AiCodexHttpModelBox) && prov == "codex")
+            || (ReferenceEquals(sender, AiClaudeHttpModelBox) && prov == "claude");
+        if (!isMatch || sender is not TextBox tb || AiModelBox.Text == tb.Text) return;
+        _syncingAiUi = true;
+        try { AiModelBox.Text = tb.Text; }
         finally { _syncingAiUi = false; }
     }
 
@@ -9513,8 +9702,8 @@ public partial class MainWindow : Window
                 CliPath = (AiCodexCliBox?.Text ?? "").Trim(),
                 Model = (prov == "codex" && mode == "cli") ? quickModel : (baseCodex.Model ?? ""),
                 HttpUrl = (AiCodexUrlBox?.Text ?? "").Trim(),
-                HttpApiKey = (AiCodexKeyBox?.Text ?? "").Trim(),
-                HttpModel = (prov == "codex" && mode == "http" && !string.IsNullOrEmpty(quickModel)) ? quickModel : (AiCodexHttpModelBox?.Text ?? "").Trim()
+                HttpApiKey = SanitizeMaskedApiKey(AiCodexKeyBox?.Password),
+                HttpModel = (prov == "codex" && mode == "http") ? quickModel : (AiCodexHttpModelBox?.Text ?? "").Trim()
             },
             Claude = new MonitorAiProviderConfig
             {
@@ -9522,10 +9711,17 @@ public partial class MainWindow : Window
                 CliPath = (AiClaudeCliBox?.Text ?? "").Trim(),
                 Model = (prov == "claude" && mode == "cli") ? quickModel : (baseClaude.Model ?? ""),
                 HttpUrl = (AiClaudeUrlBox?.Text ?? "").Trim(),
-                HttpApiKey = (AiClaudeKeyBox?.Text ?? "").Trim(),
-                HttpModel = (prov == "claude" && mode == "http" && !string.IsNullOrEmpty(quickModel)) ? quickModel : (AiClaudeHttpModelBox?.Text ?? "").Trim()
+                HttpApiKey = SanitizeMaskedApiKey(AiClaudeKeyBox?.Password),
+                HttpModel = (prov == "claude" && mode == "http") ? quickModel : (AiClaudeHttpModelBox?.Text ?? "").Trim()
             }
         };
+    }
+
+    private static string SanitizeMaskedApiKey(string? raw)
+    {
+        var s = (raw ?? "").Trim();
+        if (string.IsNullOrEmpty(s) || s.Contains('•') || s.Contains("•••")) return "";
+        return s;
     }
 
     private void HydrateAiUi(MonitorAiStatusResponse st, bool force = false)
@@ -9561,11 +9757,23 @@ public partial class MainWindow : Window
                 if (AiCodexCliBox != null) AiCodexCliBox.Text = c.Codex.CliPath ?? "";
                 if (AiCodexUrlBox != null) AiCodexUrlBox.Text = c.Codex.HttpUrl ?? "";
                 if (AiCodexHttpModelBox != null) AiCodexHttpModelBox.Text = c.Codex.HttpModel ?? "";
-                if (AiCodexKeyBox != null) AiCodexKeyBox.Text = c.Codex.HttpApiKey ?? "";
+                if (AiCodexKeyBox != null)
+                {
+                    AiCodexKeyBox.Password = "";
+                    AiCodexKeyBox.ToolTip = !string.IsNullOrEmpty(c.Codex.HttpApiKey)
+                        ? "已儲存加密 API Key（留空保持不變，輸入新 Key 即覆寫）"
+                        : "輸入新 API Key（選填）";
+                }
                 if (AiClaudeCliBox != null) AiClaudeCliBox.Text = c.Claude.CliPath ?? "";
                 if (AiClaudeUrlBox != null) AiClaudeUrlBox.Text = c.Claude.HttpUrl ?? "";
                 if (AiClaudeHttpModelBox != null) AiClaudeHttpModelBox.Text = c.Claude.HttpModel ?? "";
-                if (AiClaudeKeyBox != null) AiClaudeKeyBox.Text = c.Claude.HttpApiKey ?? "";
+                if (AiClaudeKeyBox != null)
+                {
+                    AiClaudeKeyBox.Password = "";
+                    AiClaudeKeyBox.ToolTip = !string.IsNullOrEmpty(c.Claude.HttpApiKey)
+                        ? "已儲存加密 API Key（留空保持不變，輸入新 Key 即覆寫）"
+                        : "輸入新 API Key（選填）";
+                }
                 if (AiMaxUnitBox != null) AiMaxUnitBox.Text = c.MaxUnitPrice.ToString();
                 if (AiMaxTotalBox != null) AiMaxTotalBox.Text = c.MaxTotalSpend.ToString();
                 if (AiStaggerBox != null) AiStaggerBox.Text = c.StaggerMs.ToString();
@@ -9679,7 +9887,7 @@ public partial class MainWindow : Window
             {
                 AiApLogList.ItemsSource = logs.Take(25).Select(a =>
                 {
-                    var tm = a.At > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(a.At).ToLocalTime().ToString("HH:mm:ss") : "--:--:--";
+                    var tm = Fmt.UnixMsLocal(a.At, "HH:mm:ss", "--:--:--");
                     return new AiAutopilotLogVm
                     {
                         TimeText = tm,
@@ -9853,7 +10061,7 @@ public partial class MainWindow : Window
             {
                 var opts = runs.Select(r =>
                 {
-                    var tm = r.At > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(r.At).ToLocalTime().ToString("HH:mm:ss") : "--:--:--";
+                    var tm = Fmt.UnixMsLocal(r.At, "HH:mm:ss", "--:--:--");
                     var rawIns = r.Instruction ?? "";
                     var ins = rawIns.Length > 28 ? rawIns[..28] + "…" : rawIns;
                     return new AiRunComboOption { RunId = r.RunId, Display = $"{(r.Executed ? "🚀" : "🧠")} {tm} · {ins}" };
@@ -10261,7 +10469,13 @@ public partial class MainWindow : Window
     private async Task LoadAiStatusAsync(bool forceHydrate = false, bool bypassCooldown = false)
     {
         if (!bypassCooldown && DateTime.UtcNow < _aiStatusFailUntil) return;
-        if (Interlocked.CompareExchange(ref _aiStatusInFlight, 1, 0) != 0) return;
+        if (Interlocked.CompareExchange(ref _aiStatusInFlight, 1, 0) != 0)
+        {
+            if (forceHydrate) Interlocked.Exchange(ref _aiStatusPendingForceHydrate, 1);
+            return;
+        }
+        var myGen = Interlocked.Increment(ref _aiStateGen);
+        var needRehydrate = false;
         try
         {
             if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
@@ -10270,8 +10484,7 @@ public partial class MainWindow : Window
                 _aiStatusFailUntil = DateTime.UtcNow.AddSeconds(15);
                 return;
             }
-            var url = $"http://127.0.0.1:{_port}/api/monitor/ai/status?tk={Uri.EscapeDataString(_token)}";
-            using var resp = await _http.GetAsync(url, _cts.Token).ConfigureAwait(false);
+            using var resp = await AuthedGetAsync("/api/monitor/ai/status", _cts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 _aiStatusFailUntil = DateTime.UtcNow.AddSeconds(15);
@@ -10282,7 +10495,11 @@ public partial class MainWindow : Window
             if (st != null && st.Ok)
             {
                 _aiStatusFailUntil = DateTime.MinValue;
-                await Dispatcher.InvokeAsync(() => HydrateAiUi(st, forceHydrate));
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (Volatile.Read(ref _aiStateGen) != myGen) return;
+                    HydrateAiUi(st, forceHydrate);
+                });
             }
             else
             {
@@ -10295,22 +10512,25 @@ public partial class MainWindow : Window
         }
         finally
         {
+            needRehydrate = Interlocked.Exchange(ref _aiStatusPendingForceHydrate, 0) == 1;
             Interlocked.Exchange(ref _aiStatusInFlight, 0);
         }
+        if (needRehydrate)
+            _ = LoadAiStatusAsync(forceHydrate: true, bypassCooldown: true);
     }
 
     private async Task<bool> SaveAiConfigAsync(bool silent = false)
     {
         if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
         if (string.IsNullOrEmpty(_token)) return false;
+        Interlocked.Increment(ref _aiStateGen);
         var cfg = ReadAiConfigFromUi();
-        var url = $"http://127.0.0.1:{_port}/api/monitor/ai/config?tk={Uri.EscapeDataString(_token)}";
-        using var content = new StringContent(JsonSerializer.Serialize(cfg), Encoding.UTF8, "application/json");
-        using var resp = await _http.PostAsync(url, content, _cts.Token);
+        using var resp = await AuthedPostAsync(_http, "/api/monitor/ai/config", JsonSerializer.Serialize(cfg), _cts.Token);
         var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
         var st = JsonSerializer.Deserialize<MonitorAiStatusResponse>(txt, JsonOpts);
         if (st != null && st.Ok)
         {
+            Interlocked.Increment(ref _aiStateGen);
             HydrateAiUi(st, force: true);
             if (!silent) ShowToast("💾 已儲存 AI Shim 與消費安全護欄設定（桌面／網頁主控台共用）", 3.8);
             return true;
@@ -10351,7 +10571,6 @@ public partial class MainWindow : Window
         Interlocked.Exchange(ref _activeAiReqCts, reqCts);
         try
         {
-            var url = $"http://127.0.0.1:{_port}/api/monitor/ai/command?tk={Uri.EscapeDataString(_token)}";
             var reqObj = new
             {
                 instruction,
@@ -10359,19 +10578,19 @@ public partial class MainWindow : Window
                 forceLlm,
                 provider = cfg.Provider,
                 config = cfg,
-                targets = matchedChars.Select(c => c.TabId).ToArray(),
+                targets = (matchedChars.Count == 0 && allowZeroOnline) ? null : matchedChars.Select(c => c.TabId).ToArray(),
                 executeNow,
                 maxUnitPrice = cfg.MaxUnitPrice,
                 maxTotalSpend = cfg.MaxTotalSpend,
                 staggerMs = cfg.StaggerMs,
                 skipPk = SkipPkToggle?.IsChecked != false
             };
-            using var content = new StringContent(JsonSerializer.Serialize(reqObj), Encoding.UTF8, "application/json");
-            using var resp = await _aiHttp.PostAsync(url, content, reqCts.Token);
+            using var resp = await AuthedPostAsync(_aiHttp, "/api/monitor/ai/command", JsonSerializer.Serialize(reqObj), reqCts.Token);
             var txt = await resp.Content.ReadAsStringAsync(reqCts.Token);
             var res = JsonSerializer.Deserialize<MonitorAiStatusResponse>(txt, JsonOpts);
             if (res != null && res.Ok)
             {
+                Interlocked.Increment(ref _aiStateGen);
                 if (res.Mode == "analysis" && res.Analysis != null)
                 {
                     HydrateAiUi(res, force: false);
@@ -10450,9 +10669,7 @@ public partial class MainWindow : Window
         Interlocked.Exchange(ref _activeAiReqCts, reqCts);
         try
         {
-            var url = $"http://127.0.0.1:{_port}/api/monitor/ai/test?tk={Uri.EscapeDataString(_token)}";
-            using var content = new StringContent(JsonSerializer.Serialize(new { provider = cfg.Provider, config = cfg }), Encoding.UTF8, "application/json");
-            using var resp = await _aiHttp.PostAsync(url, content, reqCts.Token);
+            using var resp = await AuthedPostAsync(_aiHttp, "/api/monitor/ai/test", JsonSerializer.Serialize(new { provider = cfg.Provider, config = cfg }), reqCts.Token);
             var txt = await resp.Content.ReadAsStringAsync(reqCts.Token);
             var res = JsonSerializer.Deserialize<MonitorAiTestResponse>(txt, JsonOpts);
             if (res != null && res.Ok)
@@ -10476,27 +10693,48 @@ public partial class MainWindow : Window
     private async void AiExecPreviewBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         if (_aiBusy || string.IsNullOrEmpty(_aiSelectedRunId)) return;
-        if (!ResolveBulkTargets(out _, out var matchedChars, out _, out _)) return;
+        var curRun = (_aiState?.Runs ?? new List<MonitorAiRunItem>()).FirstOrDefault(r => r.RunId == _aiSelectedRunId);
+        var hasLoginRecover = curRun?.Plan?.Steps?.Any(s => string.Equals(s.Op, "login-recover", StringComparison.OrdinalIgnoreCase)) == true;
+        string[]? targetTabIds = null;
+        if (hasLoginRecover && _latestChars.Count == 0)
+        {
+            targetTabIds = null;
+        }
+        else
+        {
+            if (!ResolveBulkTargets(out _, out var matchedChars, out _, out _)) return;
+            targetTabIds = matchedChars.Select(c => c.TabId).ToArray();
+        }
         if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
         if (string.IsNullOrEmpty(_token)) return;
         SetAiButtonsBusy(true);
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(90));
         try
         {
+            Interlocked.Increment(ref _aiStateGen);
             var stag = int.TryParse((AiStaggerBox?.Text ?? "").Trim(), out var sg) ? Math.Clamp(sg, 0, 5000) : 650;
-            var url = $"http://127.0.0.1:{_port}/api/monitor/ai/execute?tk={Uri.EscapeDataString(_token)}";
-            var reqObj = new
+            var reqObj = new Dictionary<string, object?>
             {
-                runId = _aiSelectedRunId,
-                targets = matchedChars.Select(c => c.TabId).ToArray(),
-                staggerMs = stag,
-                skipPk = SkipPkToggle?.IsChecked != false
+                ["runId"] = _aiSelectedRunId,
+                ["staggerMs"] = stag,
+                ["skipPk"] = SkipPkToggle?.IsChecked != false
             };
-            using var content = new StringContent(JsonSerializer.Serialize(reqObj), Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync(url, content, _cts.Token);
-            var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
-            var res = JsonSerializer.Deserialize<MonitorAiStatusResponse>(txt, JsonOpts);
-            ShowToast(res?.Msg ?? (res?.Ok == true ? "🚀 已確認下發 AI 計畫" : $"⚠ 派發失敗：{res?.Error}"), 5);
-            await LoadAiStatusAsync(forceHydrate: false, bypassCooldown: true);
+            if (targetTabIds != null) reqObj["targets"] = targetTabIds;
+            using var resp = await AuthedPostAsync(_aiHttp, "/api/monitor/ai/execute", JsonSerializer.Serialize(reqObj), reqCts.Token);
+            var txt = await resp.Content.ReadAsStringAsync(reqCts.Token);
+            MonitorAiStatusResponse? res = null;
+            try { res = JsonSerializer.Deserialize<MonitorAiStatusResponse>(txt, JsonOpts); } catch { }
+            ShowToast(res?.Msg ?? (res?.Ok == true ? "🚀 已確認下發 AI 計畫" : $"⚠ 派發失敗：{res?.Error ?? resp.StatusCode.ToString()}"), 5);
+            if (res?.Runs != null)
+            {
+                Interlocked.Increment(ref _aiStateGen);
+                HydrateAiUi(res, force: false);
+            }
+            else
+            {
+                await LoadAiStatusAsync(forceHydrate: false, bypassCooldown: true);
+            }
         }
         finally { SetAiButtonsBusy(false); }
     }, "確認下發 AI 計畫");
@@ -10509,17 +10747,17 @@ public partial class MainWindow : Window
         SetAiButtonsBusy(true);
         try
         {
+            Interlocked.Increment(ref _aiStateGen);
             var stag = int.TryParse((AiStaggerBox?.Text ?? "").Trim(), out var sg) ? Math.Clamp(sg, 0, 5000) : 650;
-            var url = $"http://127.0.0.1:{_port}/api/monitor/ai/retry?tk={Uri.EscapeDataString(_token)}";
             object reqObj = (tabIds != null && tabIds.Length > 0)
                 ? new { runId, tabIds, onlyUnfinishedSteps, staggerMs = stag, skipPk = SkipPkToggle?.IsChecked != false }
                 : new { runId, onlyUnfinishedSteps, staggerMs = stag, skipPk = SkipPkToggle?.IsChecked != false };
-            using var content = new StringContent(JsonSerializer.Serialize(reqObj), Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync(url, content, _cts.Token);
+            using var resp = await AuthedPostAsync(_http, "/api/monitor/ai/retry", JsonSerializer.Serialize(reqObj), _cts.Token);
             var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
             var res = JsonSerializer.Deserialize<MonitorAiStatusResponse>(txt, JsonOpts);
             if (res != null && res.Ok)
             {
+                Interlocked.Increment(ref _aiStateGen);
                 HydrateAiUi(res, force: false);
                 ShowToast(res.Msg ?? "🔄 已重試未完成角色", 5);
                 AddAlertEvent("info", "AI 重試", runId, res.Msg ?? "已重試未完成角色");
@@ -10545,11 +10783,12 @@ public partial class MainWindow : Window
     {
         if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
         if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 未連線到本機同步服務", 4); return null; }
-        var url = $"http://127.0.0.1:{_port}/api/monitor/ai/{subPath}?tk={Uri.EscapeDataString(_token)}";
-        using var content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
-        using var resp = await _http.PostAsync(url, content, _cts.Token);
+        Interlocked.Increment(ref _aiStateGen);
+        using var resp = await AuthedPostAsync(_http, $"/api/monitor/ai/{subPath}", JsonSerializer.Serialize(body), _cts.Token);
         var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
-        return JsonSerializer.Deserialize<MonitorAiStatusResponse>(txt, JsonOpts);
+        var res = JsonSerializer.Deserialize<MonitorAiStatusResponse>(txt, JsonOpts);
+        if (res != null) Interlocked.Increment(ref _aiStateGen);
+        return res;
     }
 
     private void AiVaultToggleBtn_Click(object sender, RoutedEventArgs e)
@@ -10675,25 +10914,36 @@ public partial class MainWindow : Window
             SetAiButtonsBusy(true);
             ShowToast("🧠 正由大模型深度分析全艦隊戰略效率與優化建議…", 8);
         }
+        using var reqCts = useLlm ? CancellationTokenSource.CreateLinkedTokenSource(_cts.Token) : null;
+        if (reqCts != null)
+        {
+            reqCts.CancelAfter(TimeSpan.FromSeconds(180));
+            Interlocked.Exchange(ref _activeAiReqCts, reqCts);
+        }
         try
         {
             if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
             if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 未連線到本機同步服務", 4); return; }
-            var url = $"http://127.0.0.1:{_port}/api/monitor/ai/analyze?tk={Uri.EscapeDataString(_token)}";
-            using var content = new StringContent(JsonSerializer.Serialize(new { query, useLlm, provider = SelectedAiProvider() }), Encoding.UTF8, "application/json");
             var client = useLlm ? _aiHttp : _http;
-            using var resp = await client.PostAsync(url, content, _cts.Token);
-            var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
+            var tok = reqCts?.Token ?? _cts.Token;
+            Interlocked.Increment(ref _aiStateGen);
+            using var resp = await AuthedPostAsync(client, "/api/monitor/ai/analyze", JsonSerializer.Serialize(new { query, useLlm, provider = SelectedAiProvider() }), tok);
+            var txt = await resp.Content.ReadAsStringAsync(tok);
             var res = JsonSerializer.Deserialize<MonitorAiStatusResponse>(txt, JsonOpts);
             if (res != null && res.Ok && res.Analysis != null)
             {
+                Interlocked.Increment(ref _aiStateGen);
                 HydrateAiUi(res, force: false);
                 RenderAiAnalysisReport(res.Analysis);
                 ShowToast(res.Msg ?? "📊 AI 艦隊深度診斷完成", 4.8);
             }
             else if (res != null) ShowToast(res.Msg ?? "⚠ 無法取得艦隊診斷", 3.5);
         }
-        finally { if (useLlm) SetAiButtonsBusy(false); }
+        finally
+        {
+            if (reqCts != null) Interlocked.CompareExchange(ref _activeAiReqCts, null, reqCts);
+            if (useLlm) SetAiButtonsBusy(false);
+        }
     }
 
     private async void AiAnalyzeBtn_Click(object sender, RoutedEventArgs e) =>
@@ -10937,7 +11187,7 @@ public partial class MainWindow : Window
         if (cur == null) { ShowToast("目前尚無可複製的 AI 任務紀錄", 3); return; }
         var sb = new StringBuilder();
         sb.AppendLine($"【AI 任務稽核報告】{cur.Plan?.Summary ?? cur.Instruction}");
-        var tm = cur.At > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(cur.At).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "-";
+        var tm = Fmt.UnixMsLocal(cur.At, "yyyy-MM-dd HH:mm:ss", "-");
         sb.AppendLine($"時間：{tm} ｜ 引擎：{cur.Via} ({cur.Model})");
         sb.AppendLine($"總進度：{cur.Stats?.OverallPct ?? 0}% ｜ 已完成 {cur.Stats?.Completed ?? cur.Stats?.Ok ?? 0}/{cur.Stats?.Total ?? cur.TargetCount} ｜ 未完成 {cur.Stats?.Incomplete ?? 0} ｜ 總花費 {cur.Stats?.TotalSpentGold ?? 0:N0} 金");
         sb.AppendLine();
@@ -10965,26 +11215,24 @@ public partial class MainWindow : Window
         if (MessageBox.Show("確定清除所有 AI 歷史執行紀錄嗎？", "清除 AI 紀錄", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
         if (string.IsNullOrEmpty(_token)) return;
-        var url = $"http://127.0.0.1:{_port}/api/monitor/ai/clear?tk={Uri.EscapeDataString(_token)}";
-        using var content = new StringContent("{}", Encoding.UTF8, "application/json");
-        using var resp = await _http.PostAsync(url, content, _cts.Token);
+        Interlocked.Increment(ref _aiStateGen);
+        using var resp = await AuthedPostAsync(_http, "/api/monitor/ai/clear", "{}", _cts.Token);
         var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
         var res = JsonSerializer.Deserialize<MonitorAiStatusResponse>(txt, JsonOpts);
-        if (res != null && res.Ok) { _aiSelectedRunId = ""; _aiLastLiveSig = ""; HydrateAiUi(res, force: false); }
+        if (res != null && res.Ok) { Interlocked.Increment(ref _aiStateGen); _aiSelectedRunId = ""; _aiLastLiveSig = ""; HydrateAiUi(res, force: false); }
         ShowToast(res?.Msg ?? "🧹 已清除 AI 歷史紀錄", 3.5);
     }, "清除 AI 歷史紀錄");
 
     private async void AiStopBtn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
+        Interlocked.Increment(ref _aiStateGen);
         try { Interlocked.Exchange(ref _activeAiReqCts, null)?.Cancel(); } catch { }
         if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
         if (string.IsNullOrEmpty(_token)) return;
-        var url = $"http://127.0.0.1:{_port}/api/monitor/ai/stop?tk={Uri.EscapeDataString(_token)}";
-        using var content = new StringContent("{}", Encoding.UTF8, "application/json");
-        using var resp = await _http.PostAsync(url, content, _cts.Token);
+        using var resp = await AuthedPostAsync(_http, "/api/monitor/ai/stop", "{}", _cts.Token);
         var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
         var res = JsonSerializer.Deserialize<MonitorAiStatusResponse>(txt, JsonOpts);
-        if (res?.Runs != null) HydrateAiUi(res, force: false);
+        if (res?.Runs != null) { Interlocked.Increment(ref _aiStateGen); HydrateAiUi(res, force: false); }
         ShowToast(res?.Msg ?? "⏹ 已送出停止 AI 動作指令", 4);
     }, "停止 AI 動作");
 
@@ -11125,9 +11373,7 @@ public partial class MainWindow : Window
             foreach (var c in chars)
             {
                 if (c.AutoLootItems == null || c.AutoLootItems.Count == 0) continue;
-                var sinceTxt = c.AutoStartAt > 0
-                    ? DateTimeOffset.FromUnixTimeMilliseconds(c.AutoStartAt).ToLocalTime().ToString("HH:mm:ss")
-                    : "—";
+                var sinceTxt = Fmt.UnixMsLocal(c.AutoStartAt, "HH:mm:ss", "—");
                 var srv = string.IsNullOrWhiteSpace(c.Server) ? "S2" : c.Server.ToUpperInvariant();
                 foreach (var it in c.AutoLootItems)
                 {
@@ -11135,7 +11381,7 @@ public partial class MainWindow : Window
                     var cls = ClassifyLootItem(it);
                     if (rareOnly && !cls.rare) continue;
                     if (!string.IsNullOrEmpty(query) && !ContainsCI(it.Name, query) && !ContainsCI(c.CharName, query)) continue;
-                    var tm = it.At > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(it.At).ToLocalTime().ToString("HH:mm:ss") : "—";
+                    var tm = Fmt.UnixMsLocal(it.At, "HH:mm:ss", "—");
                     built.Add(new AutoLootDisplayRow
                     {
                         Key = $"{KeyOf(c)}|{it.Name}|{it.Bless}|{it.En}",
@@ -11185,8 +11431,8 @@ public partial class MainWindow : Window
                 var cls = ClassifyLootItem(acc.sample);
                 var contributors = string.Join(" · ", acc.byChar.OrderByDescending(x => x.Value).Select(x => x.Value > 1 ? $"{x.Key}×{x.Value}" : x.Key));
                 if (!string.IsNullOrEmpty(query) && !ContainsCI(acc.sample.Name, query) && !ContainsCI(contributors, query)) continue;
-                var tm = acc.lastAt > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(acc.lastAt).ToLocalTime().ToString("HH:mm:ss") : "—";
-                var sinceTxt = acc.earliestStart > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(acc.earliestStart).ToLocalTime().ToString("HH:mm:ss") : "—";
+                var tm = Fmt.UnixMsLocal(acc.lastAt, "HH:mm:ss", "—");
+                var sinceTxt = Fmt.UnixMsLocal(acc.earliestStart, "HH:mm:ss", "—");
                 built.Add(new AutoLootDisplayRow
                 {
                     Key = kv.Key,
@@ -11361,8 +11607,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(_token)) return null;
         try
         {
-            var url = $"http://127.0.0.1:{_port}/api/monitor/debug-bundle?tk={Uri.EscapeDataString(_token)}";
-            using var resp = await _http.GetAsync(url, _cts.Token);
+            using var resp = await AuthedGetAsync("/api/monitor/debug-bundle", _cts.Token);
             if (!resp.IsSuccessStatusCode) return null;
             return await resp.Content.ReadAsStringAsync(_cts.Token);
         }
@@ -11398,16 +11643,26 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowToast($"⚠ 匯出失敗：{ex.Message}"); }
     }, "匯出診斷包");
 
+    private static void OpenFolderSafe(string dir)
+    {
+        var full = Path.GetFullPath(dir);
+        if (!Directory.Exists(full)) return;
+        var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        var psi = new ProcessStartInfo { FileName = File.Exists(explorer) ? explorer : "explorer.exe", UseShellExecute = false };
+        psi.ArgumentList.Add(full);
+        using var _ = Process.Start(psi);
+    }
+
     private void OpenProjectDirBtn_Click(object sender, RoutedEventArgs e)
     {
         var dir = @"E:\edisonProject";
-        if (Directory.Exists(dir)) { using var _ = Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true }); }
+        if (Directory.Exists(dir)) OpenFolderSafe(dir);
     }
 
     private void OpenBackupDirBtn_Click(object sender, RoutedEventArgs e)
     {
         var dir = Path.Combine(string.IsNullOrEmpty(_syncDir) ? @"E:\edisonProject\edison-local-sync" : _syncDir, "data", "backups");
-        if (Directory.Exists(dir)) { using var _ = Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true }); }
+        if (Directory.Exists(dir)) OpenFolderSafe(dir);
         else ShowToast($"⚠ 找不到備份資料夾：{dir}");
     }
 
@@ -11907,9 +12162,7 @@ public partial class MainWindow : Window
                 _ => "直接攻擊"
             }));
             var dmgTxt = it.Manual ? "手動" : (it.LastDamage.HasValue ? $"{srcLabel} · {it.LastDamage}" : srcLabel);
-            var timeTxt = it.LastAt > 0
-                ? DateTimeOffset.FromUnixTimeMilliseconds(it.LastAt).ToLocalTime().ToString("MM-dd HH:mm:ss")
-                : "—";
+            var timeTxt = Fmt.UnixMsLocal(it.LastAt, "MM-dd HH:mm:ss", "—");
             var vm = new AttackerBlacklistRowVm
             {
                 Id = it.Id,
@@ -12459,7 +12712,10 @@ public partial class MainWindow : Window
         if (!File.Exists(serverJs)) { ShowToast($"⚠ 找不到 {serverJs}"); return; }
         try
         {
-            using var _ = Process.Start(new ProcessStartInfo { FileName = "node", Arguments = $"\"{serverJs}\"", WorkingDirectory = syncDir, UseShellExecute = false, CreateNoWindow = true });
+            var fullServerJs = Path.GetFullPath(serverJs);
+            var psi = new ProcessStartInfo { FileName = "node", WorkingDirectory = Path.GetFullPath(syncDir), UseShellExecute = false, CreateNoWindow = true };
+            psi.ArgumentList.Add(fullServerJs);
+            using var _ = Process.Start(psi);
             ShowToast("▶ 已於背景啟動本機同步服務，正在自動連線...");
         }
         catch (Exception ex) { ShowToast($"⚠ 啟動失敗：{ex.Message}"); }
@@ -12523,9 +12779,15 @@ public partial class MainWindow : Window
     // Auto-Login & Individual Account Manager Tab
     // =========================================================================
 
-    private async Task LoadLoginAccountsAsync(bool silent = false)
+    private async Task LoadLoginAccountsAsync(bool silent = false, bool forceQueue = false)
     {
-        if (Interlocked.CompareExchange(ref _loginFetchInFlight, 1, 0) != 0) return;
+        if (Interlocked.CompareExchange(ref _loginFetchInFlight, 1, 0) != 0)
+        {
+            if (forceQueue || !silent) Interlocked.Exchange(ref _loginFetchQueued, 1);
+            return;
+        }
+        var myGen = Interlocked.Increment(ref _loginDataGen);
+        var needRefetch = false;
         try
         {
             if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
@@ -12534,9 +12796,9 @@ public partial class MainWindow : Window
                 if (!silent) ShowToast("⚠ 本機服務尚未連線");
                 return;
             }
-            var url = $"http://127.0.0.1:{_port}/api/monitor/accounts?tk={Uri.EscapeDataString(_token)}";
-            using var resp = await _http.GetAsync(url, _cts.Token);
+            using var resp = await AuthedGetAsync("/api/monitor/accounts", _cts.Token);
             var txt = await resp.Content.ReadAsStringAsync(_cts.Token);
+            if (Volatile.Read(ref _loginDataGen) != myGen) return;
             var data = JsonSerializer.Deserialize<LoginAccountsResponse>(txt, JsonOpts);
             if (data is { Ok: true })
             {
@@ -12555,8 +12817,11 @@ public partial class MainWindow : Window
         }
         finally
         {
+            needRefetch = Interlocked.Exchange(ref _loginFetchQueued, 0) == 1;
             Interlocked.Exchange(ref _loginFetchInFlight, 0);
         }
+        if (needRefetch)
+            _ = LoadLoginAccountsAsync(silent: true);
     }
 
     private void RenderLoginAccountsTab()
@@ -12702,8 +12967,8 @@ public partial class MainWindow : Window
                   (r.InWorld && !string.IsNullOrWhiteSpace(r.MapName) ? $" · {r.MapName}" : "")
                 : (string.IsNullOrWhiteSpace(r.Note) ? "未偵測到對應瀏覽器分頁" : r.Note);
 
-            var dispLine = r.LastDispatchAt > 0
-                ? $"最近派發 {DateTimeOffset.FromUnixTimeMilliseconds(r.LastDispatchAt).ToLocalTime():HH:mm:ss} · {r.LastDispatchDetail}"
+            var dispLine = r.LastDispatchAt is > 0 and <= Fmt.MaxSafeUnixMs
+                ? $"最近派發 {Fmt.UnixMsLocal(r.LastDispatchAt, "HH:mm:ss", "—")} · {r.LastDispatchDetail}"
                 : (r.Enabled ? "已納入批次登入" : "已排除批次登入");
 
             var isStuck = r.LoginStage is "blocked" or "kicked" or "paused" or "maint";
@@ -12775,7 +13040,7 @@ public partial class MainWindow : Window
                 var who = $"[{(string.IsNullOrWhiteSpace(ev.HostLabel) ? "系統" : ev.HostLabel)}] {(!string.IsNullOrWhiteSpace(ev.Account) ? ev.Account : (!string.IsNullOrWhiteSpace(ev.CharName) ? ev.CharName : "系統"))}";
                 _loginEventRows.Add(new LoginEventRowVm
                 {
-                    TimeText = ev.At > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(ev.At).ToLocalTime().ToString("HH:mm:ss") : "--:--:--",
+                    TimeText = Fmt.UnixMsLocal(ev.At, "HH:mm:ss", "--:--:--"),
                     WhoText = who,
                     MsgText = ev.Msg,
                     MsgFg = Fmt.BrushOf(fg)
@@ -12893,6 +13158,7 @@ public partial class MainWindow : Window
             }
         };
 
+        Interlocked.Increment(ref _loginDataGen);
         var (_, txt) = await PostMonitorJsonAsync("/api/monitor/accounts", body);
         var res = JsonSerializer.Deserialize<LoginAccountsResponse>(txt, JsonOpts);
         if (res is not { Ok: true })
@@ -12900,6 +13166,7 @@ public partial class MainWindow : Window
             ShowToast($"⚠ 儲存帳號失敗：{res?.Msg ?? res?.Error ?? "unknown"}");
             return;
         }
+        Interlocked.Increment(ref _loginDataGen);
         _loginMgrData = res;
         LoginEdPasswordBox.Password = "";
         LoginEditorPanel.Visibility = Visibility.Collapsed;
@@ -12928,7 +13195,7 @@ public partial class MainWindow : Window
         }
         ShowToast(string.IsNullOrWhiteSpace(res.Msg) ? $"🚀 已派發 {res.DispatchedCount} 組帳號" : res.Msg);
         await Task.Delay(450);
-        await LoadLoginAccountsAsync(silent: true);
+        await LoadLoginAccountsAsync(silent: true, forceQueue: true);
     }
 
     private int ReadLoginStaggerMs()
@@ -12941,8 +13208,14 @@ public partial class MainWindow : Window
 
     private async Task LaunchChromeAccountsAsync(Dictionary<string, object?> payload)
     {
+        if (string.IsNullOrEmpty(_token)) LoadSyncConfig();
+        if (string.IsNullOrEmpty(_token)) { ShowToast("⚠ 本機服務尚未連線"); return; }
         ShowToast("🚀 正在呼叫本機／遠端智慧啟動器開啟專屬 Chrome 並極速登入…", 4);
-        var (status, txt) = await PostMonitorJsonAsync("/api/monitor/login/launch", payload);
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(30));
+        using var resp = await AuthedPostAsync(_aiHttp, "/api/monitor/login/launch", JsonSerializer.Serialize(payload), reqCts.Token);
+        var status = (int)resp.StatusCode;
+        var txt = await resp.Content.ReadAsStringAsync(reqCts.Token);
         var msg = "";
         try
         {
@@ -12951,7 +13224,7 @@ public partial class MainWindow : Window
         }
         catch { }
         ShowToast(string.IsNullOrWhiteSpace(msg) ? (status is >= 200 and < 300 ? "✅ 啟動請求已派發" : $"⚠ 啟動失敗 (HTTP {status})") : msg, 5.5);
-        await LoadLoginAccountsAsync(silent: true);
+        await LoadLoginAccountsAsync(silent: true, forceQueue: true);
     }
 
     private async void LoginTurboLaunchAll_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
@@ -12987,11 +13260,30 @@ public partial class MainWindow : Window
     {
         if (_syncingLoginUi || !IsLoaded) return;
         var par = LoginParallelIpCheck?.IsChecked == true;
+        void RevertParallel()
+        {
+            _syncingLoginUi = true;
+            try { if (LoginParallelIpCheck != null) LoginParallelIpCheck.IsChecked = !par; }
+            finally { _syncingLoginUi = false; }
+        }
         await SafeUiAsync(async () =>
         {
-            var (code, _) = await PostMonitorJsonAsync("/api/monitor/login/config", new Dictionary<string, object?> { ["parallelByIp"] = par });
-            if (code is >= 200 and < 300)
-                ShowToast(par ? "🌐 已啟用跨主機／跨出口 IP 並行極速登入" : "🔒 已切換為全體單線錯峰登入");
+            try
+            {
+                var (code, _) = await PostMonitorJsonAsync("/api/monitor/login/config", new Dictionary<string, object?> { ["parallelByIp"] = par });
+                if (code is >= 200 and < 300)
+                    ShowToast(par ? "🌐 已啟用跨主機／跨出口 IP 並行極速登入" : "🔒 已切換為全體單線錯峰登入");
+                else
+                {
+                    RevertParallel();
+                    ShowToast($"⚠ 切換跨IP並行模式失敗（HTTP {code}）", 4);
+                }
+            }
+            catch
+            {
+                RevertParallel();
+                throw;
+            }
         }, "切換跨IP並行模式");
     }
 
@@ -13094,10 +13386,12 @@ public partial class MainWindow : Window
 
     private async void LoginImportProfiles_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
+        Interlocked.Increment(ref _loginDataGen);
         var (_, txt) = await PostMonitorJsonAsync("/api/monitor/accounts", new Dictionary<string, object?> { ["action"] = "import-profiles" });
         var res = JsonSerializer.Deserialize<LoginAccountsResponse>(txt, JsonOpts);
         if (res is { Ok: true })
         {
+            Interlocked.Increment(ref _loginDataGen);
             _loginMgrData = res;
             RenderLoginAccountsTab();
             ShowToast(res.ImportedCount > 0 ? $"📥 已從現有角色設定檔匯入 {res.ImportedCount} 組帳號" : "ℹ 現有設定檔帳號均已在管理庫中");
@@ -13106,10 +13400,12 @@ public partial class MainWindow : Window
 
     private async void LoginImportLive_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
+        Interlocked.Increment(ref _loginDataGen);
         var (_, txt) = await PostMonitorJsonAsync("/api/monitor/accounts", new Dictionary<string, object?> { ["action"] = "import-live" });
         var res = JsonSerializer.Deserialize<LoginAccountsResponse>(txt, JsonOpts);
         if (res is { Ok: true })
         {
+            Interlocked.Increment(ref _loginDataGen);
             _loginMgrData = res;
             RenderLoginAccountsTab();
             ShowToast(res.ImportedCount > 0 ? $"📥 已從目前分頁匯入並綁定 {res.ImportedCount} 組帳號" : "ℹ 目前所有分頁均已納入帳號管理");
@@ -13136,6 +13432,7 @@ public partial class MainWindow : Window
     private async void LoginRetryStuck_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var ids = SelectedLoginAccountIds();
+        var hostTag = (LoginHostFilterCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         var grp = (LoginGroupFilterCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         var pl = new Dictionary<string, object?>
         {
@@ -13143,25 +13440,27 @@ public partial class MainWindow : Window
             ["staggerMs"] = ReadLoginStaggerMs()
         };
         if (ids.Count > 0) pl["accountIds"] = ids;
-        else { pl["filter"] = "stuck"; pl["groupTag"] = grp; }
+        else { pl["filter"] = "stuck"; pl["groupTag"] = grp; pl["hostTag"] = hostTag; }
         await DispatchLoginCommandAsync(pl);
     }, "重試異常帳號");
 
     private async void LoginAutoAllOn_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var ids = SelectedLoginAccountIds();
+        var hostTag = (LoginHostFilterCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         var grp = (LoginGroupFilterCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         var pl = new Dictionary<string, object?> { ["sub"] = "toggle-auto", ["on"] = true, ["staggerMs"] = 250 };
-        if (ids.Count > 0) pl["accountIds"] = ids; else pl["groupTag"] = grp;
+        if (ids.Count > 0) pl["accountIds"] = ids; else { pl["groupTag"] = grp; pl["hostTag"] = hostTag; }
         await DispatchLoginCommandAsync(pl);
     }, "批次開啟自動重登");
 
     private async void LoginAutoAllOff_Click(object sender, RoutedEventArgs e) => await SafeUiAsync(async () =>
     {
         var ids = SelectedLoginAccountIds();
+        var hostTag = (LoginHostFilterCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         var grp = (LoginGroupFilterCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         var pl = new Dictionary<string, object?> { ["sub"] = "toggle-auto", ["on"] = false, ["staggerMs"] = 250 };
-        if (ids.Count > 0) pl["accountIds"] = ids; else pl["groupTag"] = grp;
+        if (ids.Count > 0) pl["accountIds"] = ids; else { pl["groupTag"] = grp; pl["hostTag"] = hostTag; }
         await DispatchLoginCommandAsync(pl);
     }, "批次關閉自動重登");
 
@@ -13224,10 +13523,12 @@ public partial class MainWindow : Window
         var row = FindLoginRowByTag(sender);
         if (row == null) return;
         if (MessageBox.Show($"確定從帳號管理庫移除「{row.Account}」？", "確認移除帳號", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        Interlocked.Increment(ref _loginDataGen);
         var (_, txt) = await PostMonitorJsonAsync("/api/monitor/accounts", new Dictionary<string, object?> { ["action"] = "delete", ["id"] = row.Id });
         var res = JsonSerializer.Deserialize<LoginAccountsResponse>(txt, JsonOpts);
         if (res is { Ok: true })
         {
+            Interlocked.Increment(ref _loginDataGen);
             _loginMgrData = res;
             RenderLoginAccountsTab();
             ShowToast($"🗑 已移除帳號 {row.Account}");
@@ -13381,6 +13682,58 @@ public partial class MainWindow : Window
         return "#38BDF8";
     }
 
+    private sealed class RadarDrawingHost : FrameworkElement
+    {
+        private readonly DrawingVisual _visual = new();
+        public RadarDrawingHost() { IsHitTestVisible = false; AddVisualChild(_visual); }
+        protected override int VisualChildrenCount => 1;
+        protected override Visual GetVisualChild(int index) => _visual;
+        public DrawingContext RenderOpen() => _visual.RenderOpen();
+    }
+
+    private RadarDrawingHost? _radarHost;
+    private readonly Dictionary<(string Hex, int Thick10), Pen> _radarPenCache = new();
+    private readonly Dictionary<(string Text, bool Bold, string Hex), FormattedText> _radarTextCache = new();
+    private static readonly Typeface RadarTfBold = new(new FontFamily("Microsoft JhengHei UI, Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+    private static readonly Typeface RadarTfSemi = new(new FontFamily("Microsoft JhengHei UI, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+    private static readonly Pen RadarGridPen = CreateFrozenRadarPen("#1A38BDF8", 1.0);
+    private static readonly Pen RadarSweepPen = CreateFrozenRadarPen("#553EE0CF", 2.0);
+    private static readonly Pen RadarDangerHexPen = CreateFrozenRadarPen("#99FF5D6C", 1.4);
+    private static readonly Pen RadarSafeHexPen = CreateFrozenRadarPen("#773EE0CF", 1.4);
+    private static readonly Pen RadarLassoPen = CreateFrozenRadarPen("#3EE0CF", 1.5, new DashStyle(new[] { 5.0, 3.0 }, 0));
+
+    private static Pen CreateFrozenRadarPen(string hex, double thickness, DashStyle? dash = null)
+    {
+        var p = new Pen(Fmt.BrushOf(hex), thickness);
+        if (dash != null) p.DashStyle = dash;
+        p.Freeze();
+        return p;
+    }
+
+    private Pen GetRadarPen(string hex, double thickness)
+    {
+        var key = (hex, (int)Math.Round(thickness * 10));
+        if (!_radarPenCache.TryGetValue(key, out var p))
+        {
+            p = CreateFrozenRadarPen(hex, key.Item2 / 10.0);
+            if (_radarPenCache.Count > 128) _radarPenCache.Clear();
+            _radarPenCache[key] = p;
+        }
+        return p;
+    }
+
+    private FormattedText GetRadarText(string text, bool bold, double size, string hex, double ppd)
+    {
+        var key = ($"{size:0.#}:{text}", bold, hex);
+        if (!_radarTextCache.TryGetValue(key, out var ft))
+        {
+            ft = new FormattedText(text, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, bold ? RadarTfBold : RadarTfSemi, size, Fmt.BrushOf(hex), ppd);
+            if (_radarTextCache.Count > 256) _radarTextCache.Clear();
+            _radarTextCache[key] = ft;
+        }
+        return ft;
+    }
+
     private void RenderTacticalRadar()
     {
         if (TacticalRadarCanvas == null) return;
@@ -13388,7 +13741,12 @@ public partial class MainWindow : Window
         var h = TacticalRadarCanvas.ActualHeight;
         if (w < 60 || h < 60) return;
 
-        TacticalRadarCanvas.Children.Clear();
+        if (_radarHost == null)
+        {
+            _radarHost = new RadarDrawingHost();
+            TacticalRadarCanvas.Children.Clear();
+            TacticalRadarCanvas.Children.Add(_radarHost);
+        }
         _radarProjectedNodes.Clear();
 
         var vis = _latestChars.Where(c =>
@@ -13412,29 +13770,29 @@ public partial class MainWindow : Window
         RadarHudStats.Text = $"掛機 {nAuto} · PK {nPk} · 警示 {nAlert} · 待命 {nIdle}";
         RadarHudGold.Text = $"預估總時薪：{Fmt.Compact(totalGph)} / 時";
 
+        var ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        using var dc = _radarHost.RenderOpen();
+
         // 3D base holographic grid
-        var gridBrush = Fmt.BrushOf("#1A38BDF8");
         for (double g = -240; g <= 240; g += 48)
         {
             var a = RadarProject(g, -240, 0, w, h);
             var b = RadarProject(g, 240, 0, w, h);
-            TacticalRadarCanvas.Children.Add(new Shapes.Line { X1 = a.Sx, Y1 = a.Sy, X2 = b.Sx, Y2 = b.Sy, Stroke = gridBrush, StrokeThickness = 1 });
+            dc.DrawLine(RadarGridPen, new Point(a.Sx, a.Sy), new Point(b.Sx, b.Sy));
             var c1 = RadarProject(-240, g, 0, w, h);
             var d1 = RadarProject(240, g, 0, w, h);
-            TacticalRadarCanvas.Children.Add(new Shapes.Line { X1 = c1.Sx, Y1 = c1.Sy, X2 = d1.Sx, Y2 = d1.Sy, Stroke = gridBrush, StrokeThickness = 1 });
+            dc.DrawLine(RadarGridPen, new Point(c1.Sx, c1.Sy), new Point(d1.Sx, d1.Sy));
         }
 
         // Animated radar sweep line
         var swC = RadarProject(0, 0, 1, w, h);
         var swE = RadarProject(Math.Cos(_radarPhase) * 230, Math.Sin(_radarPhase) * 230, 1, w, h);
-        TacticalRadarCanvas.Children.Add(new Shapes.Line { X1 = swC.Sx, Y1 = swC.Sy, X2 = swE.Sx, Y2 = swE.Sy, Stroke = Fmt.BrushOf("#553EE0CF"), StrokeThickness = 2 });
+        dc.DrawLine(RadarSweepPen, new Point(swC.Sx, swC.Sy), new Point(swE.Sx, swE.Sy));
 
         if (vis.Count == 0)
         {
-            var emptyTb = new TextBlock { Text = "📡 等待角色遙測連線中…（連線後將呈現 3D 艦隊星圖）", Foreground = Fmt.BrushOf("#7D95B8"), FontSize = 14, FontWeight = FontWeights.Bold };
-            Canvas.SetLeft(emptyTb, Math.Max(20, w / 2 - 190));
-            Canvas.SetTop(emptyTb, h / 2 - 10);
-            TacticalRadarCanvas.Children.Add(emptyTb);
+            var emptyFt = GetRadarText("📡 等待角色遙測連線中…（連線後將呈現 3D 艦隊星圖）", true, 14, "#7D95B8", ppd);
+            dc.DrawText(emptyFt, new Point(Math.Max(20, w / 2 - emptyFt.Width / 2), h / 2 - 10));
             return;
         }
 
@@ -13453,7 +13811,7 @@ public partial class MainWindow : Window
         }
         var clList = clusters.Values.OrderByDescending(x => x.List.Count).ToList();
 
-        var nodes = new List<(CharacterTelemetry C, (double Sx, double Sy, double Depth, double Scale) BaseP, (double Sx, double Sy, double Depth, double Scale) TopP)>();
+        var nodes = new List<(CharacterTelemetry C, (double Sx, double Sy, double Depth, double Scale) BaseP, (double Sx, double Sy, double Depth, double Scale) TopP)>(vis.Count);
         var nCl = clList.Count;
         for (int ci = 0; ci < nCl; ci++)
         {
@@ -13468,24 +13826,24 @@ public partial class MainWindow : Window
             }
 
             // Hexagonal holographic platform
-            var poly = new Shapes.Polygon();
             var hasDanger = cl.List.Any(x => x.Dead || x.PkEnabled);
-            poly.Fill = Fmt.BrushOf(hasDanger ? "#385C1626" : "#38123854");
-            poly.Stroke = Fmt.BrushOf(hasDanger ? "#99FF5D6C" : "#773EE0CF");
-            poly.StrokeThickness = 1.4;
-            for (int s = 0; s < 6; s++)
+            var geo = new StreamGeometry();
+            using (var gctx = geo.Open())
             {
-                var a = (s / 6.0) * Math.PI * 2 + Math.PI / 6.0;
-                var p = RadarProject(cx0 + Math.Cos(a) * rad, cy0 + Math.Sin(a) * rad, 3, w, h);
-                poly.Points.Add(new Point(p.Sx, p.Sy));
+                for (int s = 0; s < 6; s++)
+                {
+                    var a = (s / 6.0) * Math.PI * 2 + Math.PI / 6.0;
+                    var p = RadarProject(cx0 + Math.Cos(a) * rad, cy0 + Math.Sin(a) * rad, 3, w, h);
+                    if (s == 0) gctx.BeginFigure(new Point(p.Sx, p.Sy), true, true);
+                    else gctx.LineTo(new Point(p.Sx, p.Sy), true, false);
+                }
             }
-            TacticalRadarCanvas.Children.Add(poly);
+            geo.Freeze();
+            dc.DrawGeometry(Fmt.BrushOf(hasDanger ? "#385C1626" : "#38123854"), hasDanger ? RadarDangerHexPen : RadarSafeHexPen, geo);
 
             var lblP = RadarProject(cx0, cy0 + rad + 14, 4, w, h);
-            var clTb = new TextBlock { Text = $"{cl.Label} ({cl.List.Count})", Foreground = Fmt.BrushOf("#93C5FD"), FontSize = 11.5, FontWeight = FontWeights.Bold };
-            Canvas.SetLeft(clTb, lblP.Sx - 48);
-            Canvas.SetTop(clTb, lblP.Sy - 8);
-            TacticalRadarCanvas.Children.Add(clTb);
+            var clFt = GetRadarText($"{cl.Label} ({cl.List.Count})", true, 11.5, "#93C5FD", ppd);
+            dc.DrawText(clFt, new Point(lblP.Sx - clFt.Width / 2, lblP.Sy - 8));
 
             var validXY = cl.List.Where(x => x.X.HasValue && x.Y.HasValue && _radarMode != "hosts").ToList();
             double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue;
@@ -13521,39 +13879,39 @@ public partial class MainWindow : Window
             }
         }
 
-        // Leader / Follower energy tether beams
+        // Leader / Follower energy tether beams (O(N) lookup maps)
         var leaderByCh = new Dictionary<string, (double Sx, double Sy)>(StringComparer.Ordinal);
+        var byCleanName = new Dictionary<string, (double Sx, double Sy)>(StringComparer.OrdinalIgnoreCase);
         foreach (var n in nodes)
+        {
             if (n.C.SquadRole == "leader") leaderByCh[$"{n.C.Server}:{n.C.SquadChannel}"] = (n.TopP.Sx, n.TopP.Sy);
+            var cn = StripCloudPrefix(n.C.CharName);
+            if (!string.IsNullOrEmpty(cn) && !byCleanName.ContainsKey(cn)) byCleanName[cn] = (n.TopP.Sx, n.TopP.Sy);
+        }
 
-        var dash = new DoubleCollection { 4, 4 };
+        var dashStyle = new DashStyle(new[] { 4.0, 4.0 }, -_radarPhase * 10);
+        dashStyle.Freeze();
+        var followPen = CreateFrozenRadarPen("#99C084FC", 1.4, dashStyle);
+        var squadPen = CreateFrozenRadarPen("#663EE0CF", 1.4, dashStyle);
         foreach (var n in nodes)
         {
             (double Sx, double Sy)? tgt = null;
+            bool isFollow = false;
             if (!string.IsNullOrWhiteSpace(n.C.FollowCharStage) && !string.IsNullOrWhiteSpace(n.C.FollowCharTarget))
             {
-                var fMatch = nodes.FirstOrDefault(x => string.Equals(StripCloudPrefix(x.C.CharName), StripCloudPrefix(n.C.FollowCharTarget), StringComparison.OrdinalIgnoreCase));
-                if (fMatch.C != null) tgt = (fMatch.TopP.Sx, fMatch.TopP.Sy);
+                if (byCleanName.TryGetValue(StripCloudPrefix(n.C.FollowCharTarget), out var fp)) { tgt = fp; isFollow = true; }
             }
             else if (n.C.SquadRole == "member" && n.C.SquadActive && leaderByCh.TryGetValue($"{n.C.Server}:{n.C.SquadChannel}", out var lp))
             {
                 tgt = lp;
             }
             if (tgt.HasValue)
-            {
-                TacticalRadarCanvas.Children.Add(new Shapes.Line
-                {
-                    X1 = n.TopP.Sx, Y1 = n.TopP.Sy, X2 = tgt.Value.Sx, Y2 = tgt.Value.Sy,
-                    Stroke = Fmt.BrushOf(!string.IsNullOrWhiteSpace(n.C.FollowCharStage) ? "#99C084FC" : "#663EE0CF"),
-                    StrokeThickness = 1.4,
-                    StrokeDashArray = dash,
-                    StrokeDashOffset = -_radarPhase * 10
-                });
-            }
+                dc.DrawLine(isFollow ? followPen : squadPen, new Point(n.TopP.Sx, n.TopP.Sy), new Point(tgt.Value.Sx, tgt.Value.Sy));
         }
 
         // Depth-sorted character pillars & orbs
         nodes.Sort((a, b) => b.BaseP.Depth.CompareTo(a.BaseP.Depth));
+        var tagBg = Fmt.BrushOf("#CC060C18");
         foreach (var n in nodes)
         {
             var c = n.C;
@@ -13567,56 +13925,32 @@ public partial class MainWindow : Window
             {
                 var pulse = 1.65 + 0.45 * Math.Sin(_radarPhase * (c.PkEnabled || c.Dead ? 5.5 : 2.5));
                 var hr = r * pulse;
-                var ring = new Shapes.Ellipse
-                {
-                    Width = hr * 2, Height = hr * 2,
-                    Stroke = Fmt.BrushOf(isSel ? "#5EF2E3" : (c.SquadRole == "leader" ? "#F7C948" : hex)),
-                    StrokeThickness = (isSel || isHov) ? 2.2 : 1.3,
-                    Opacity = (isSel || isHov) ? 0.95 : 0.6
-                };
-                Canvas.SetLeft(ring, n.BaseP.Sx - hr);
-                Canvas.SetTop(ring, n.BaseP.Sy - hr);
-                TacticalRadarCanvas.Children.Add(ring);
+                var ringHex = isSel ? "#5EF2E3" : (c.SquadRole == "leader" ? "#F7C948" : hex);
+                dc.PushOpacity((isSel || isHov) ? 0.95 : 0.6);
+                dc.DrawEllipse(null, GetRadarPen(ringHex, (isSel || isHov) ? 2.2 : 1.3), new Point(n.BaseP.Sx, n.BaseP.Sy), hr, hr);
+                dc.Pop();
             }
 
             if (_radarMode != "2d")
             {
-                TacticalRadarCanvas.Children.Add(new Shapes.Line
-                {
-                    X1 = n.BaseP.Sx, Y1 = n.BaseP.Sy, X2 = n.TopP.Sx, Y2 = n.TopP.Sy,
-                    Stroke = brush, StrokeThickness = Math.Max(2.5, r * 0.48), Opacity = 0.78
-                });
+                dc.PushOpacity(0.78);
+                dc.DrawLine(GetRadarPen(hex, Math.Max(2.5, r * 0.48)), new Point(n.BaseP.Sx, n.BaseP.Sy), new Point(n.TopP.Sx, n.TopP.Sy));
+                dc.Pop();
             }
 
-            var orb = new Shapes.Ellipse
-            {
-                Width = r * 2, Height = r * 2, Fill = brush,
-                Stroke = Fmt.BrushOf(isSel ? "#FFFFFF" : "#081222"),
-                StrokeThickness = isSel ? 2.4 : 1.3
-            };
-            Canvas.SetLeft(orb, n.TopP.Sx - r);
-            Canvas.SetTop(orb, n.TopP.Sy - r);
-            TacticalRadarCanvas.Children.Add(orb);
+            dc.DrawEllipse(brush, GetRadarPen(isSel ? "#FFFFFF" : "#081222", isSel ? 2.4 : 1.3), new Point(n.TopP.Sx, n.TopP.Sy), r, r);
 
             var cleanNm = StripCloudPrefix(c.CharName);
             if (cleanNm.Length > 9) cleanNm = cleanNm[..9];
             var pfx = c.Dead ? "💀" : (c.SquadRole == "leader" ? "👑" : (c.PkEnabled ? "⚔" : ""));
-            var tagBorder = new Border
-            {
-                Background = Fmt.BrushOf("#CC060C18"),
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(4, 1, 4, 1),
-                Child = new TextBlock
-                {
-                    Text = pfx + cleanNm,
-                    Foreground = Fmt.BrushOf(isSel ? "#7FF7EA" : "#EAF4FF"),
-                    FontSize = (isSel || isHov) ? 11.5 : 10.5,
-                    FontWeight = (isSel || isHov) ? FontWeights.Bold : FontWeights.SemiBold
-                }
-            };
-            Canvas.SetLeft(tagBorder, n.TopP.Sx - 34);
-            Canvas.SetTop(tagBorder, n.TopP.Sy - r - 20);
-            TacticalRadarCanvas.Children.Add(tagBorder);
+            var emphatic = isSel || isHov;
+            var ft = GetRadarText(pfx + cleanNm, emphatic, emphatic ? 11.5 : 10.5, isSel ? "#7FF7EA" : "#EAF4FF", ppd);
+            var tagW = ft.Width + 8;
+            var tagH = ft.Height + 2;
+            var tagX = n.TopP.Sx - tagW / 2;
+            var tagY = n.TopP.Sy - r - tagH - 4;
+            dc.DrawRoundedRectangle(tagBg, null, new Rect(tagX, tagY, tagW, tagH), 4, 4);
+            dc.DrawText(ft, new Point(tagX + 4, tagY + 1));
 
             _radarProjectedNodes.Add((c, n.TopP.Sx, n.TopP.Sy, Math.Max(13, r + 6)));
         }
@@ -13628,17 +13962,7 @@ public partial class MainWindow : Window
             var ly = Math.Min(_radarDrag0.Y, _radarDrag1.Y);
             var lw = Math.Abs(_radarDrag1.X - _radarDrag0.X);
             var lh = Math.Abs(_radarDrag1.Y - _radarDrag0.Y);
-            var rect = new Shapes.Rectangle
-            {
-                Width = lw, Height = lh,
-                Fill = Fmt.BrushOf("#243EE0CF"),
-                Stroke = Fmt.BrushOf("#3EE0CF"),
-                StrokeThickness = 1.5,
-                StrokeDashArray = new DoubleCollection { 5, 3 }
-            };
-            Canvas.SetLeft(rect, lx);
-            Canvas.SetTop(rect, ly);
-            TacticalRadarCanvas.Children.Add(rect);
+            dc.DrawRectangle(Fmt.BrushOf("#243EE0CF"), RadarLassoPen, new Rect(lx, ly, lw, lh));
         }
     }
 

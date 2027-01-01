@@ -17,7 +17,7 @@ public partial class MainWindow
     private sealed record LogEntry(long Id, long Ts, string Level, string Category, string Code,
         string CharKey, string CharName, string Message, JsonElement? Details)
     {
-        [JsonIgnore] public string LocalTime => DateTimeOffset.FromUnixTimeMilliseconds(Ts).ToLocalTime().ToString("MM-dd HH:mm:ss.fff");
+        [JsonIgnore] public string LocalTime => Fmt.UnixMsLocal(Ts, "MM-dd HH:mm:ss.fff", "—");
         [JsonIgnore] public string CharacterLabel => !string.IsNullOrEmpty(CharName) ? CharName : !string.IsNullOrEmpty(CharKey) ? CharKey : "系統";
         [JsonIgnore] public string LevelName => Level switch { "error" => "錯誤", "warn" => "警告", "debug" => "除錯", _ => "資訊" };
         [JsonIgnore] public string Color => Level switch { "error" => "#FDA4AF", "warn" => "#FCD34D", "debug" => "#A6BADA", _ => "#7EF7D4" };
@@ -248,10 +248,13 @@ public partial class MainWindow
         if (command.Length == 0) return first;
         var page = first;
         var cursor = long.MaxValue;
+        const int MaxTracePages = 20;
+        int fetchedPages = 1;
         // A narrow command search normally returns a single page. When the
         // index also matches unrelated rows, a match can lie on a later page.
-        while (page.HasMore)
+        while (page.HasMore && fetchedPages < MaxTracePages)
         {
+            fetchedPages++;
             token.ThrowIfCancellationRequested();
             if (page.Events.Count == 0 || page.Events[^1].Id >= cursor)
                 throw new InvalidDataException("日誌分頁游標未前進");

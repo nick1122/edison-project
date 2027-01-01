@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -74,60 +75,83 @@ public partial class SpotAnalyticsWindow : Window
     }
 
     private readonly HttpClient _http;
-    private readonly int _port;
-    private readonly string _token;
+    private readonly Func<int> _getPort;
+    private readonly Func<string> _getToken;
     private readonly List<CharSpotPlanSummary> _plans;
     private readonly Func<Task> _onTriggerMigrateAsync;
+    private readonly CancellationTokenSource _cts = new();
+    private long _refreshGen;
     private LeaderboardRow? _selectedSpot;
 
-    public SpotAnalyticsWindow(HttpClient http, int port, string token, List<CharSpotPlanSummary> plans, Func<Task> onTriggerMigrateAsync)
+    public SpotAnalyticsWindow(HttpClient http, Func<int> getPort, Func<string> getToken, List<CharSpotPlanSummary> plans, Func<Task> onTriggerMigrateAsync)
     {
         InitializeComponent();
         _http = http;
-        _port = port;
-        _token = token;
+        _getPort = getPort;
+        _getToken = getToken;
         _plans = plans ?? new List<CharSpotPlanSummary>();
         _onTriggerMigrateAsync = onTriggerMigrateAsync;
 
         SchedPlanCombo.ItemsSource = _plans.Select(p => p.Name).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
         if (SchedPlanCombo.Items.Count > 0) SchedPlanCombo.SelectedIndex = 0;
 
-        Loaded += async (_, _) => await RefreshAllAsync();
+        Closed += (_, _) =>
+        {
+            try { _cts.Cancel(); } catch { }
+            try { _cts.Dispose(); } catch { }
+        };
+        Loaded += async (_, _) => await UiGuard.RunAsync(RefreshAllAsync, "載入練功點分析", m => { if (IsLoaded) FooterText.Text = m; });
     }
 
     private async Task<JsonDocument?> ApiGetAsync(string path)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{_port}{path}");
-        req.Headers.Add("X-Edison-Token", _token);
-        using var res = await _http.SendAsync(req);
-        var txt = await res.Content.ReadAsStringAsync();
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{_getPort()}{path}");
+        var tk = _getToken();
+        if (!string.IsNullOrEmpty(tk)) req.Headers.TryAddWithoutValidation("X-Edison-Token", tk);
+        using var res = await _http.SendAsync(req, _cts.Token);
+        var txt = await res.Content.ReadAsStringAsync(_cts.Token);
         if (!res.IsSuccessStatusCode) return null;
         return JsonDocument.Parse(txt);
     }
 
-    private async Task<JsonDocument?> ApiPostAsync(string path, object body)
+    private async Task<(bool Ok, string Error, JsonDocument? Doc)> ApiPostAsync(string path, object body)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{_port}{path}")
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{_getPort()}{path}")
         {
             Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
         };
-        req.Headers.Add("X-Edison-Token", _token);
-        using var res = await _http.SendAsync(req);
-        var txt = await res.Content.ReadAsStringAsync();
-        if (!res.IsSuccessStatusCode) return null;
-        return JsonDocument.Parse(txt);
+        var tk = _getToken();
+        if (!string.IsNullOrEmpty(tk)) req.Headers.TryAddWithoutValidation("X-Edison-Token", tk);
+        using var res = await _http.SendAsync(req, _cts.Token);
+        var txt = await res.Content.ReadAsStringAsync(_cts.Token);
+        JsonDocument? doc = null;
+        try { if (!string.IsNullOrWhiteSpace(txt)) doc = JsonDocument.Parse(txt); } catch { }
+        if (!res.IsSuccessStatusCode)
+        {
+            var err = $"HTTP {(int)res.StatusCode}";
+            if (doc != null && doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                if (doc.RootElement.TryGetProperty("msg", out var mEl) && !string.IsNullOrWhiteSpace(mEl.GetString())) err = mEl.GetString()!;
+                else if (doc.RootElement.TryGetProperty("error", out var eEl) && !string.IsNullOrWhiteSpace(eEl.GetString())) err = eEl.GetString()!;
+            }
+            return (false, err, doc);
+        }
+        return (true, "", doc);
     }
 
     private async Task RefreshAllAsync()
     {
+        var myGen = Interlocked.Increment(ref _refreshGen);
+        Task<JsonDocument?>? tDiag = null, tAna = null, tDz = null, tSc = null, tTl = null;
         try
         {
-            var tDiag = ApiGetAsync("/api/monitor/char-spots/diagnostics");
-            var tAna = ApiGetAsync("/api/monitor/char-spots/analytics");
-            var tDz = ApiGetAsync("/api/monitor/char-spots/danger-zones");
-            var tSc = ApiGetAsync("/api/monitor/char-spots/plan-schedules");
-            var tTl = ApiGetAsync($"/api/monitor/char-spots/timeline?limit=100&spotName={Uri.EscapeDataString((TlFilterBox?.Text ?? "").Trim())}");
+            tDiag = ApiGetAsync("/api/monitor/char-spots/diagnostics");
+            tAna = ApiGetAsync("/api/monitor/char-spots/analytics");
+            tDz = ApiGetAsync("/api/monitor/char-spots/danger-zones");
+            tSc = ApiGetAsync("/api/monitor/char-spots/plan-schedules");
+            tTl = ApiGetAsync($"/api/monitor/char-spots/timeline?limit=100&spotName={Uri.EscapeDataString((TlFilterBox?.Text ?? "").Trim())}");
             await Task.WhenAll(tDiag, tAna, tDz, tSc, tTl);
+            if (_cts.IsCancellationRequested || !IsLoaded || Volatile.Read(ref _refreshGen) != myGen) return;
 
             using var dDoc = tDiag.Result;
             if (dDoc != null)
@@ -229,7 +253,7 @@ public partial class SpotAnalyticsWindow : Window
                 var tlRows = tlEl.EnumerateArray().Select(ev =>
                 {
                     var at = ev.TryGetProperty("at", out var a) ? a.GetInt64() : 0;
-                    var tStr = at > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(at).ToLocalTime().ToString("HH:mm:ss") : "";
+                    var tStr = Fmt.UnixMsLocal(at, "HH:mm:ss", "");
                     return new TimelineRow
                     {
                         TimeText = tStr,
@@ -243,9 +267,23 @@ public partial class SpotAnalyticsWindow : Window
             }
             FooterText.Text = $"已更新：{DateTime.Now:HH:mm:ss} · 點位排行榜、聯防避險區、自動排程與事件時間軸皆已同步。";
         }
+        catch (OperationCanceledException)
+        {
+        }
         catch (Exception ex)
         {
-            FooterText.Text = $"⚠ 載入失敗：{ex.Message}";
+            if (IsLoaded && !_cts.IsCancellationRequested)
+                FooterText.Text = $"⚠ 載入失敗：{ex.Message}";
+        }
+        finally
+        {
+            foreach (var t in new[] { tDiag, tAna, tDz, tSc, tTl })
+            {
+                if (t is { IsCompletedSuccessfully: true })
+                {
+                    try { t.Result?.Dispose(); } catch { }
+                }
+            }
         }
     }
 
@@ -291,88 +329,98 @@ public partial class SpotAnalyticsWindow : Window
 
     private void SparkCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RenderSparkline();
 
-    private async void SampleRefreshBtn_Click(object sender, RoutedEventArgs e)
+    private async void SampleRefreshBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
-        using var _ = await ApiPostAsync("/api/monitor/char-spots/analytics", new { op = "sample-now" });
+        var r = await ApiPostAsync("/api/monitor/char-spots/analytics", new { op = "sample-now" });
+        using (r.Doc) { if (!r.Ok) { FooterText.Text = $"⚠ 即時取樣失敗：{r.Error}"; return; } }
         await RefreshAllAsync();
-    }
+    }, "即時取樣刷新", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void MigrateLowYieldBtn_Click(object sender, RoutedEventArgs e)
+    private async void MigrateLowYieldBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         await _onTriggerMigrateAsync();
         await RefreshAllAsync();
-    }
+    }, "遷移低產角色", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void MarkSelectedDangerBtn_Click(object sender, RoutedEventArgs e)
+    private async void MarkSelectedDangerBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         if (_selectedSpot == null) return;
-        using var _ = await ApiPostAsync("/api/monitor/char-spots/danger-zones", new { op = "mark", key = _selectedSpot.Key, spotName = _selectedSpot.SpotName, mapId = _selectedSpot.MapId, durationMin = 20 });
+        var r = await ApiPostAsync("/api/monitor/char-spots/danger-zones", new { op = "mark", key = _selectedSpot.Key, spotName = _selectedSpot.SpotName, mapId = _selectedSpot.MapId, durationMin = 20 });
+        using (r.Doc) { if (!r.Ok) { FooterText.Text = $"⚠ 標記高危失敗：{r.Error}"; return; } }
         await RefreshAllAsync();
-    }
+    }, "標記高危練功點", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void ResetSelectedHistBtn_Click(object sender, RoutedEventArgs e)
+    private async void ResetSelectedHistBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         if (_selectedSpot == null) return;
-        using var _ = await ApiPostAsync("/api/monitor/char-spots/analytics", new { op = "reset-spot", key = _selectedSpot.Key });
+        var r = await ApiPostAsync("/api/monitor/char-spots/analytics", new { op = "reset-spot", key = _selectedSpot.Key });
+        using (r.Doc) { if (!r.Ok) { FooterText.Text = $"⚠ 重置單點失敗：{r.Error}"; return; } }
         await RefreshAllAsync();
-    }
+    }, "重置單點歷史", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void ResetAllHistBtn_Click(object sender, RoutedEventArgs e)
+    private async void ResetAllHistBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         if (MessageBox.Show("確定清空所有練功點歷史效率紀錄嗎？", "確認重置", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-        using var _ = await ApiPostAsync("/api/monitor/char-spots/analytics", new { op = "reset-all" });
+        var r = await ApiPostAsync("/api/monitor/char-spots/analytics", new { op = "reset-all" });
+        using (r.Doc) { if (!r.Ok) { FooterText.Text = $"⚠ 重置全點失敗：{r.Error}"; return; } }
         await RefreshAllAsync();
-    }
+    }, "重置全點歷史", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void AddDangerZoneBtn_Click(object sender, RoutedEventArgs e)
+    private async void AddDangerZoneBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         var nm = (DzNameBox.Text ?? "").Trim();
         int? mp = int.TryParse((DzMapBox.Text ?? "").Trim(), out var m) ? m : null;
         int min = int.TryParse((DzMinBox.Text ?? "").Trim(), out var mn) ? Math.Clamp(mn, 1, 240) : 20;
         if (string.IsNullOrEmpty(nm) && !mp.HasValue) { MessageBox.Show("請輸入點位名稱或地圖ID。", "提示"); return; }
-        using var _ = await ApiPostAsync("/api/monitor/char-spots/danger-zones", new { op = "mark", spotName = nm, mapId = mp, durationMin = min });
+        var r = await ApiPostAsync("/api/monitor/char-spots/danger-zones", new { op = "mark", spotName = nm, mapId = mp, durationMin = min });
+        using (r.Doc) { if (!r.Ok) { FooterText.Text = $"⚠ 新增避險區失敗：{r.Error}"; return; } }
         DzNameBox.Text = "";
         await RefreshAllAsync();
-    }
+    }, "新增高危避險區", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void ClearOneDangerBtn_Click(object sender, RoutedEventArgs e)
+    private async void ClearOneDangerBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
-        if ((sender as FrameworkElement)?.DataContext is not DangerZoneRow r) return;
-        using var _ = await ApiPostAsync("/api/monitor/char-spots/danger-zones", new { op = "clear", key = r.Key });
+        if ((sender as FrameworkElement)?.DataContext is not DangerZoneRow row) return;
+        var r = await ApiPostAsync("/api/monitor/char-spots/danger-zones", new { op = "clear", key = row.Key });
+        using (r.Doc) { if (!r.Ok) { FooterText.Text = $"⚠ 解除避險區失敗：{r.Error}"; return; } }
         await RefreshAllAsync();
-    }
+    }, "解除單一避險區", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void ClearAllDangerBtn_Click(object sender, RoutedEventArgs e)
+    private async void ClearAllDangerBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
-        using var _ = await ApiPostAsync("/api/monitor/char-spots/danger-zones", new { op = "clear-all" });
+        var r = await ApiPostAsync("/api/monitor/char-spots/danger-zones", new { op = "clear-all" });
+        using (r.Doc) { if (!r.Ok) { FooterText.Text = $"⚠ 解除全部避險區失敗：{r.Error}"; return; } }
         await RefreshAllAsync();
-    }
+    }, "解除全部避險區", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void AddPlanSchedBtn_Click(object sender, RoutedEventArgs e)
+    private async void AddPlanSchedBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         var tm = (SchedTimeBox.Text ?? "").Trim();
         var planName = SchedPlanCombo.SelectedItem?.ToString() ?? "";
         var plan = _plans.FirstOrDefault(p => p.Name == planName);
         if (string.IsNullOrEmpty(planName)) { MessageBox.Show("請先在「艦隊練功點總管」建立至少一個艦隊方案。", "提示"); return; }
-        using var _ = await ApiPostAsync("/api/monitor/char-spots/plan-schedules", new { op = "save", timeHHMM = tm, planId = plan?.Id ?? "", planName, dispatchAfter = SchedDispatchChk.IsChecked == true });
+        var r = await ApiPostAsync("/api/monitor/char-spots/plan-schedules", new { op = "save", timeHHMM = tm, planId = plan?.Id ?? "", planName, dispatchAfter = SchedDispatchChk.IsChecked == true });
+        using (r.Doc) { if (!r.Ok) { FooterText.Text = $"⚠ 新增方案排程失敗：{r.Error}"; return; } }
         await RefreshAllAsync();
-    }
+    }, "新增方案排程", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void TogglePlanSchedBtn_Click(object sender, RoutedEventArgs e)
+    private async void TogglePlanSchedBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
-        if ((sender as FrameworkElement)?.DataContext is not PlanScheduleRow r) return;
-        using var _ = await ApiPostAsync("/api/monitor/char-spots/plan-schedules", new { op = "toggle", id = r.Id });
+        if ((sender as FrameworkElement)?.DataContext is not PlanScheduleRow row) return;
+        var r = await ApiPostAsync("/api/monitor/char-spots/plan-schedules", new { op = "toggle", id = row.Id });
+        using (r.Doc) { if (!r.Ok) { FooterText.Text = $"⚠ 切換排程失敗：{r.Error}"; return; } }
         await RefreshAllAsync();
-    }
+    }, "切換方案排程", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void DeletePlanSchedBtn_Click(object sender, RoutedEventArgs e)
+    private async void DeletePlanSchedBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
-        if ((sender as FrameworkElement)?.DataContext is not PlanScheduleRow r) return;
-        using var _ = await ApiPostAsync("/api/monitor/char-spots/plan-schedules", new { op = "delete", id = r.Id });
+        if ((sender as FrameworkElement)?.DataContext is not PlanScheduleRow row) return;
+        var r = await ApiPostAsync("/api/monitor/char-spots/plan-schedules", new { op = "delete", id = row.Id });
+        using (r.Doc) { if (!r.Ok) { FooterText.Text = $"⚠ 刪除排程失敗：{r.Error}"; return; } }
         await RefreshAllAsync();
-    }
+    }, "刪除方案排程", m => { if (IsLoaded) FooterText.Text = m; });
 
-    private async void RefreshTimelineBtn_Click(object sender, RoutedEventArgs e) => await RefreshAllAsync();
+    private async void RefreshTimelineBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(RefreshAllAsync, "刷新時間軸", m => { if (IsLoaded) FooterText.Text = m; });
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Escape) { e.Handled = true; Close(); } }
     private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
 }

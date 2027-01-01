@@ -127,11 +127,13 @@ async function ensureLocalSyncRunning(port, quiet) {
     if (fs.existsSync(vbs)) {
       try {
         const p = spawn('wscript.exe', [vbs], { detached: true, stdio: 'ignore', windowsHide: true });
+        p.on('error', () => {});
         p.unref();
       } catch (_) {}
     } else {
       try {
         const p = spawn(process.execPath, [path.join(BASE_DIR, 'server.js')], { cwd: BASE_DIR, detached: true, stdio: 'ignore', windowsHide: true });
+        p.on('error', () => {});
         p.unref();
       } catch (_) {}
     }
@@ -160,9 +162,13 @@ function getDefaultChromeUserDataDir(manifest) {
 }
 
 function verifyChromeProfileDisk(manifest, chromeProfile) {
+  const cleanProf = String(chromeProfile || '').trim();
+  if (!cleanProf || /[\\/]|\.\./.test(cleanProf) || !/^(?:Default|Profile \d+|[a-zA-Z0-9 _.-]{1,48})$/.test(cleanProf)) {
+    return { ok: false, invalidFormat: true, checked: true, reason: `不合法的 Chrome 設定檔名稱：${cleanProf}` };
+  }
   const ud = getDefaultChromeUserDataDir(manifest);
   if (!ud || !fs.existsSync(ud)) return { ok: true, checked: false, reason: 'userDataDir unavailable' };
-  const profDir = path.join(ud, chromeProfile);
+  const profDir = path.join(ud, cleanProf);
   if (!fs.existsSync(profDir)) return { ok: false, checked: true, reason: `找不到 Chrome 設定檔資料夾：${chromeProfile}` };
   const tmDir = path.join(profDir, 'Local Extension Settings', TM_EXT_ID);
   const tmExt = path.join(profDir, 'Extensions', TM_EXT_ID);
@@ -174,7 +180,7 @@ function verifyChromeProfileDisk(manifest, chromeProfile) {
 
 async function getLocalLiveTabs(port, token) {
   if (!token) return [];
-  const res = await httpGetJson(port, '/api/monitor/snapshot?tk=' + encodeURIComponent(token), token, 2500);
+  const res = await httpGetJson(port, '/api/monitor/snapshot', token, 2500);
   if (!res.ok || !Array.isArray(res.data?.characters)) return [];
   return res.data.characters.filter(c => c && !c.basicOnly && !String(c.tabId || '').startsWith('remote:') && !c.stale);
 }
@@ -194,7 +200,8 @@ function findMatchingLiveTab(item, liveTabs) {
 }
 
 function buildUrl(item) {
-  const srv = item.server || 's3';
+  const rawSrv = String(item.server || 's3').trim().toLowerCase();
+  const srv = /^[a-z0-9-]{1,16}$/.test(rawSrv) ? rawSrv : 's3';
   const params = new URLSearchParams();
   params.set('ed_acct', item.account);
   if (item.charName) params.set('ed_char', item.charName);
@@ -213,7 +220,7 @@ $ws.Popup($msg, 8, $title, 48) | Out-Null
 `;
     spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { stdio: 'ignore', timeout: 12000 });
   } else {
-    try { spawnSync('notify-send', ['-u', 'normal', title, msg], { stdio: 'ignore', timeout: 3000 }); } catch (_) {}
+    try { spawnSync('notify-send', ['-u', 'normal', '--', title, msg], { stdio: 'ignore', timeout: 3000 }); } catch (_) {}
   }
 }
 
@@ -278,6 +285,9 @@ function spawnChromeRaw(manifest, chromeProfile, targetUrl, dryRun, quiet = fals
       stdio: 'ignore',
       windowsHide: false,
       env: resolveLinuxDisplayEnv(manifest)
+    });
+    child.on('error', (err) => {
+      if (!quiet) console.error(`  ✗ Chrome 啟動異常 (${chromeProfile}):`, err?.message || err);
     });
     child.unref();
     return true;
@@ -417,7 +427,7 @@ async function main() {
       process.exit(1);
     }
     const diskChk = verifyChromeProfileDisk(manifest, item.chromeProfile);
-    if (!diskChk.ok && !opts.force) {
+    if (!diskChk.ok && (diskChk.invalidFormat || !opts.force)) {
       if (opts.json) { emitJson({ ok: false, error: diskChk.reason, hostId: manifest.hostId, hostLabel: manifest.hostLabel, launched: 0, blocked: 1, items: [{ account: item.account, charName: item.charName, status: 'blocked', reason: diskChk.reason }] }); return; }
       if (opts.gui) showGuiAlert('Edison 設定檔檢查攔截', `${item.code} ${item.charName} (${item.account})\n${diskChk.reason}\n\n為保護原本設定檔配置，已取消啟動。`);
       else console.error('  ✗ 設定檔檢查失敗：' + diskChk.reason);
@@ -476,7 +486,7 @@ async function main() {
       reportItems.push({ account: it.account, charName: it.charName, chromeProfile: it.chromeProfile, status: 'skipped', reason: st });
     } else {
       const diskChk = verifyChromeProfileDisk(manifest, it.chromeProfile);
-      if (!diskChk.ok && !opts.force) {
+      if (!diskChk.ok && (diskChk.invalidFormat || !opts.force)) {
         blocked++;
         if (!opts.json) console.error(`  [攔截] ${it.code} ${it.charName}: ${diskChk.reason}`);
         reportItems.push({ account: it.account, charName: it.charName, chromeProfile: it.chromeProfile, status: 'blocked', reason: diskChk.reason });

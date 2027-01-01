@@ -234,6 +234,15 @@ public partial class AccountVisibilityWindow : Window
 
     private void AccountsGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
+        if (e.OriginalSource is DependencyObject dep)
+        {
+            var cur = dep;
+            while (cur != null)
+            {
+                if (cur is CheckBox) return;
+                cur = System.Windows.Media.VisualTreeHelper.GetParent(cur);
+            }
+        }
         if (AccountsGrid.SelectedItem is AccountVisibilityRow row)
             row.IsChecked = !row.IsChecked;
     }
@@ -296,10 +305,15 @@ public partial class AccountVisibilityWindow : Window
     private async void SaveApplyBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_isBusy || _isClosing) return;
+        var keys = _allRows.Where(r => r.IsChecked).Select(r => r.CharKey).ToList();
+        if (keys.Count == 0 && _allRows.Count > 0)
+        {
+            StatusMsgText.Text = "⚠ 請至少勾選 1 個帳號（若要顯示全部請按「全部顯示」）";
+            return;
+        }
         SetBusy(true);
         try
         {
-            var keys = _allRows.Where(r => r.IsChecked).Select(r => r.CharKey).ToList();
             var updated = await _onSaveAsync(true, keys, null);
             if (_isClosing) return;
             if (updated != null)

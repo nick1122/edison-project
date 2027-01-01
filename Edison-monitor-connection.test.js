@@ -62,7 +62,7 @@ function fixture(ws = true, boot = {gen: 1}) {
     queueMicrotask: fn => jobs.push(fn), WebSocket: ws ? Socket : undefined,
     __bootState: boot, __edGen: boot.gen, __edScope: scope, __r0: root, __ED_CORE_ARGS_SYM: Symbol(),
     __serverHostKey: 's2', EDISON_VERSION: 'test', EDISON_CORE_ABI: 'test', MONITOR_CLASS_NAMES: {},
-    __edOn: (_, name, fn) => { events[name] = fn; }, squadTabId: 'tab', squadBrowserId: 'browser', squadBc: null,
+    __edOn: (_, name, fn) => { events[name] = fn; }, __edRegisterBeforeDispose: no, squadTabId: 'tab', squadBrowserId: 'browser', squadBc: null,
     squadRefreshUI: no, squadBroadcastNow: no, squadPostMessage: no, squadSyncClockOffset: no,
     squadArmDelay(ms, fn) { const id = set(fn, ms); return {cancel: () => timers.delete(id)}; },
     cfg: {url: 'http://localhost:1', token: 'one'}, localSyncReadCfg: () => ctx.cfg, localSyncHasXhr: () => true,

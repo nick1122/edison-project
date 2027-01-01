@@ -59,6 +59,9 @@ public partial class SpotLibraryWindow : Window
     private readonly HashSet<string> _distCheckedIds = new(StringComparer.Ordinal);
     private CharSpotStatItem? _currentLiveStat;
     private bool _hydrating;
+    private bool _loadedCountLeashAsDrift;
+    private int _loadedMinMpToReturnPct;
+    private string _loadedRoutePolicy = "";
 
     public SpotLibraryWindow(
         List<CustomLocationItem> initialItems,
@@ -196,7 +199,9 @@ public partial class SpotLibraryWindow : Window
             var assignedNow = liveChars.Count(c =>
                 c.CharSpot != null && c.CharSpot.Assigned &&
                 (string.Equals(c.CharSpot.SpotName, it.Name, StringComparison.OrdinalIgnoreCase) ||
-                 (c.CharSpot.MapId == it.MapId && (!it.X.HasValue || (c.CharSpot.X.HasValue && Math.Abs(c.CharSpot.X.Value - it.X.Value) <= 6)))));
+                 (c.CharSpot.MapId == it.MapId &&
+                  (!it.X.HasValue || (c.CharSpot.X.HasValue && Math.Abs(c.CharSpot.X.Value - it.X.Value) <= 6)) &&
+                  (!it.Y.HasValue || (c.CharSpot.Y.HasValue && Math.Abs(c.CharSpot.Y.Value - it.Y.Value) <= 6)))));
             var xy = it.X.HasValue && it.Y.HasValue ? $" ({it.X},{it.Y})" : "";
             var fbName = !string.IsNullOrEmpty(it.FallbackSpotId) && byId.TryGetValue(it.FallbackSpotId, out var fn) ? $" · 🔗備用→{fn}" : "";
             var capVal = it.Behavior?.MaxCharsPerSpot ?? 0;
@@ -252,10 +257,9 @@ public partial class SpotLibraryWindow : Window
         _currentLiveStat = null;
         if (LiveSpotStatsBanner == null) return;
         var stats = _getCharSpotsState?.Invoke()?.SpotStats;
-        var hit = stats?.FirstOrDefault(s =>
-            (!string.IsNullOrEmpty(it.Id) && string.Equals(s.LocationId, it.Id, StringComparison.Ordinal)) ||
-            string.Equals(s.SpotName, it.Name, StringComparison.OrdinalIgnoreCase) ||
-            (it.MapId > 0 && s.MapId == it.MapId));
+        var hit = (!string.IsNullOrEmpty(it.Id) ? stats?.FirstOrDefault(s => string.Equals(s.LocationId, it.Id, StringComparison.Ordinal)) : null)
+            ?? stats?.FirstOrDefault(s => string.Equals(s.SpotName, it.Name, StringComparison.OrdinalIgnoreCase))
+            ?? (it.MapId >= 0 ? stats?.FirstOrDefault(s => s.MapId == it.MapId && (!it.X.HasValue || string.IsNullOrWhiteSpace(s.SpotName))) : null);
         if (hit == null || hit.AssignedCount <= 0)
         {
             LiveSpotStatsBanner.Visibility = Visibility.Collapsed;
@@ -320,7 +324,7 @@ public partial class SpotLibraryWindow : Window
             CategoryCombo.Text = string.IsNullOrWhiteSpace(it.Category) ? "練功" : it.Category;
             NoteBox.Text = it.Note ?? "";
             ChkPinned.IsChecked = it.Pinned;
-            MapIdBox.Text = it.MapId > 0 ? it.MapId.ToString() : "";
+            MapIdBox.Text = it.MapId >= 0 ? it.MapId.ToString() : "";
             MapNameBox.Text = it.MapName ?? "";
             XBox.Text = it.X?.ToString() ?? "";
             YBox.Text = it.Y?.ToString() ?? "";
@@ -329,7 +333,7 @@ public partial class SpotLibraryWindow : Window
 
             var beh = it.Behavior ?? new SpotMapBehavior();
             SetFormationVisual(beh.Formation);
-            SelectComboTag(AutoModeCombo, string.IsNullOrWhiteSpace(it.DefaultAutoMode) || it.DefaultAutoMode == "none" ? "game" : it.DefaultAutoMode);
+            SelectComboTag(AutoModeCombo, string.IsNullOrWhiteSpace(it.DefaultAutoMode) ? "game" : it.DefaultAutoMode);
             SpreadRadBox.Text = beh.SpreadRadius.ToString();
             PatrolRadBox.Text = beh.PatrolRadius.ToString();
             ArriveRadBox.Text = beh.ArriveRadius.ToString();
@@ -340,6 +344,9 @@ public partial class SpotLibraryWindow : Window
             PopulateFallbackDropdown(_editingId, it.FallbackSpotId);
 
             var gp = it.GuardPolicy ?? new SpotGuardPolicy();
+            _loadedCountLeashAsDrift = gp.CountLeashAsDrift;
+            _loadedMinMpToReturnPct = gp.MinMpToReturnPct;
+            _loadedRoutePolicy = gp.RoutePolicy ?? "";
             SelectComboTag(OnLimitCombo, gp.OnLimitAction ?? "fallback");
             SelectComboTag(DriftModeCombo, gp.DriftMode ?? "");
             DriftBox.Text = gp.DriftRadius?.ToString() ?? "";
@@ -418,7 +425,7 @@ public partial class SpotLibraryWindow : Window
             Name = fromChar != null
                 ? (string.IsNullOrWhiteSpace(fromChar.MapName) ? $"地圖 {fromChar.MapId}" : fromChar.MapName)
                 : "",
-            MapId = fromChar?.MapId ?? 0,
+            MapId = fromChar?.MapId ?? -1,
             MapName = fromChar?.MapName ?? "",
             X = fromChar?.X,
             Y = fromChar?.Y,
@@ -483,12 +490,15 @@ public partial class SpotLibraryWindow : Window
             ["guardPolicy"] = new Dictionary<string, object?>
             {
                 ["driftMode"] = GetComboTag(DriftModeCombo, ""),
-                ["driftRadius"] = int.TryParse((DriftBox.Text ?? "").Trim(), out var dr) ? (object)Math.Clamp(dr, 6, 150) : null,
+                ["driftRadius"] = int.TryParse((DriftBox.Text ?? "").Trim(), out var dr) ? (object)(dr <= 0 ? 0 : Math.Clamp(dr, 6, 300)) : null,
                 ["freeHuntReturnMin"] = int.TryParse((FreeHuntMinBox.Text ?? "").Trim(), out var fhm) ? Math.Clamp(fhm, 1, 720) : 10,
+                ["countLeashAsDrift"] = _loadedCountLeashAsDrift,
+                ["routePolicy"] = _loadedRoutePolicy,
                 ["maxReturns"] = int.TryParse((MaxRetBox.Text ?? "").Trim(), out var mr) ? (object)Math.Clamp(mr, 0, 50) : null,
                 ["retryDelaySec"] = int.TryParse((DelayBox.Text ?? "").Trim(), out var dl) ? (object)Math.Clamp(dl, 2, 120) : null,
                 ["onLimitAction"] = GetComboTag(OnLimitCombo, "fallback"),
                 ["minHpToReturnPct"] = int.TryParse((MinHpBox.Text ?? "").Trim(), out var mh) ? Math.Clamp(mh, 0, 95) : 60,
+                ["minMpToReturnPct"] = Math.Clamp(_loadedMinMpToReturnPct, 0, 95),
                 ["maxWeightToDepartPct"] = int.TryParse((MaxWeightBox.Text ?? "").Trim(), out var mw) ? Math.Clamp(mw, 0, 98) : 0,
                 ["minGoldToDepart"] = long.TryParse((MinGoldBox.Text ?? "").Trim(), out var mg) ? Math.Max(0, mg) : 0,
                 ["switchBackupOnPvpTown"] = ChkPvpSwitchBackup.IsChecked == true,
@@ -680,10 +690,10 @@ public partial class SpotLibraryWindow : Window
         }
     }
 
-    private async void DistributeLocations_Click(object sender, RoutedEventArgs e) => await RunDistributeLocationsAsync(false);
-    private async void DistributeLocationsGo_Click(object sender, RoutedEventArgs e) => await RunDistributeLocationsAsync(true);
+    private async void DistributeLocations_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(() => RunDistributeLocationsAsync(false), "智慧分流套用", m => StatusText.Text = m);
+    private async void DistributeLocationsGo_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(() => RunDistributeLocationsAsync(true), "智慧分流並出發", m => StatusText.Text = m);
 
-    private async void SpotScopedAction_Click(object sender, RoutedEventArgs e)
+    private async void SpotScopedAction_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         if (_currentLiveStat?.CharKeys == null || _currentLiveStat.CharKeys.Count == 0) return;
         if (sender is not Button { Tag: string act }) return;
@@ -715,7 +725,7 @@ public partial class SpotLibraryWindow : Window
             StatusText.Text = msg;
             RefreshList(_editingId);
         }
-    }
+    }, "練功點角色批量操作", m => StatusText.Text = m);
 
     private void EditSpotAutoBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -762,7 +772,7 @@ public partial class SpotLibraryWindow : Window
         NameBox.Focus();
     }
 
-    private async void DeleteSpotBtn_Click(object sender, RoutedEventArgs e)
+    private async void DeleteSpotBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         if (string.IsNullOrEmpty(_editingId)) return;
         var nm = NameBox.Text.Trim();
@@ -776,12 +786,12 @@ public partial class SpotLibraryWindow : Window
             if (_items.Count == 0) BeginNewSpot(null);
             StatusText.Text = $"🗑 已刪除練功點「{nm}」";
         }
-    }
+    }, "刪除練功點", m => StatusText.Text = m);
 
-    private async void SaveSpotBtn_Click(object sender, RoutedEventArgs e) => await SaveCurrentSpotAsync();
-    private async void DeployPrimaryBtn_Click(object sender, RoutedEventArgs e) => await DeployCurrentSpotAsync("primary", false);
-    private async void DeployGoBtn_Click(object sender, RoutedEventArgs e) => await DeployCurrentSpotAsync("primary", true);
-    private async void DeployBackupBtn_Click(object sender, RoutedEventArgs e) => await DeployCurrentSpotAsync("backup", false);
+    private async void SaveSpotBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(SaveCurrentSpotAsync, "儲存練功點", m => StatusText.Text = m);
+    private async void DeployPrimaryBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(() => DeployCurrentSpotAsync("primary", false), "指派主練功點", m => StatusText.Text = m);
+    private async void DeployGoBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(() => DeployCurrentSpotAsync("primary", true), "指派主點並出發", m => StatusText.Text = m);
+    private async void DeployBackupBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(() => DeployCurrentSpotAsync("backup", false), "指派備用練功點", m => StatusText.Text = m);
 
     private void ExportBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -916,7 +926,7 @@ public partial class SpotLibraryWindow : Window
         RefreshList(_editingId);
     }
 
-    private async void SyncRemotesBtn_Click(object sender, RoutedEventArgs e)
+    private async void SyncRemotesBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         var updated = await _onLocationApiAsync(new Dictionary<string, object?> { ["action"] = "sync-remotes" });
         if (updated != null)
@@ -924,7 +934,7 @@ public partial class SpotLibraryWindow : Window
             _items = updated;
             StatusText.Text = $"☁ 已推送 {_items.Count} 個練功點清單至遠端節點！";
         }
-    }
+    }, "推送練功點至遠端", m => StatusText.Text = m);
 
     private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
 }

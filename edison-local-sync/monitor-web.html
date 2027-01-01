@@ -3439,7 +3439,7 @@
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:10px">
         <div style="background:#0b111e;border:1px solid var(--border);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:7px;font-size:12px">
           <div style="font-weight:700;color:#6ee7b7">🧠 主控中樞加強引擎</div>
-          <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-autosync" checked><span><b>🔄 自動校正新上線／不同步分頁</b>（每 12 秒巡檢，自動補寫主控擬人節奏與子開關，跳過 PK／死亡）</span></label>
+          <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-autosync"><span><b>🔄 自動校正新上線／不同步分頁</b>（每 12 秒巡檢，自動補寫主控擬人節奏與子開關，跳過 PK／死亡）</span></label>
           <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-sameip" checked><span><b>🌐 跨主機同出口 IP 嚴格防撞</b>（本機＋四主機共用同一公網 IP 時強制錯開防同時發包）</span></label>
           <div class="na-row" style="gap:8px;flex-wrap:wrap">
             <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-antistack" checked><span><b>📍 群體前往防疊點散開</b></span></label>
@@ -3456,8 +3456,8 @@
           <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-autobreak" checked><span><b>☕ 安全微歇（Auto-Break）</b>：非 PK／非任務時偶爾短暫停頓 1.5~4 秒，打破長時間零間斷曲線</span></label>
           <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-drift" checked><span><b>📊 條件閾值自然漂移</b>：補血／補魔／保護閾值小幅 ±2% 隨機浮動，避免精準固定值觸發</span></label>
           <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-postkill" checked><span><b>⏱ 擊殺後人類反應停頓</b>：怪物死亡後加入微幅反應間隔再切換下一個目標</span></label>
-          <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-combat" checked><span><b>⚔ 戰鬥技能與攻擊擬人</b>：施法與攻擊節奏導入帳號獨立人格係數</span></label>
-          <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-formation" checked><span><b>🛡 隊伍陣型防疊位擬人</b>：組隊移動與集結維持自然站位散開</span></label>
+          <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-combat"><span><b>⚔ 戰鬥技能與攻擊擬人</b>：施法與攻擊節奏導入帳號獨立人格係數</span></label>
+          <label class="na-row" style="gap:8px;cursor:pointer"><input type="checkbox" id="hm-opt-formation"><span><b>🛡 隊伍陣型防疊位擬人</b>：組隊移動與集結維持自然站位散開</span></label>
         </div>
       </div>
 
@@ -3661,7 +3661,7 @@
               <option value="once">🚀 送到放手</option>
             </select>
           </label>
-          <label>偏離半徑 <input class="inp" id="cse-drift" type="number" min="6" max="150" placeholder="全域" style="width:62px">格</label>
+          <label>偏離半徑 <input class="inp" id="cse-drift" type="number" min="0" max="300" placeholder="全域" style="width:62px">格</label>
           <label style="color:#7ef7d4" title="守點+自由打：被打飛後先自由打幾分鐘再回守點（預設10分）">自由打回點 <input class="inp" id="cse-freehunt-min" type="number" min="1" max="720" value="10" style="width:48px">分</label>
           <label>上限次數 <input class="inp" id="cse-maxret" type="number" min="0" max="50" placeholder="全域" style="width:58px">次(0=∞)</label>
           <label>回點延遲 <input class="inp" id="cse-delay" type="number" min="2" max="120" placeholder="全域" style="width:58px">秒</label>
@@ -3727,7 +3727,7 @@
         <label class="na-row" style="gap:4px;cursor:pointer;color:#7ef7d4"><input type="checkbox" id="csm-cfg-autoboot" checked> 🚀 進圖自動前往</label>
         <label>進圖緩 <input class="inp" id="csm-cfg-bootdelay" type="number" min="2" max="60" value="4" style="width:44px">秒</label>
         <label>返場緩 <input class="inp" id="csm-cfg-towndelay" type="number" min="3" max="120" value="6" style="width:44px">秒</label>
-        <label>偏離 <input class="inp" id="csm-cfg-drift" type="number" min="6" max="150" value="28" style="width:48px">格</label>
+        <label>偏離 <input class="inp" id="csm-cfg-drift" type="number" min="0" max="300" value="28" style="width:48px">格</label>
         <label>上限 <input class="inp" id="csm-cfg-maxret" type="number" min="0" max="50" value="3" style="width:44px">次</label>
         <label>視窗 <input class="inp" id="csm-cfg-win" type="number" min="0" max="720" value="60" style="width:48px">分</label>
         <label>回點等 <input class="inp" id="csm-cfg-delay" type="number" min="2" max="120" value="8" style="width:44px">秒</label>
@@ -3784,7 +3784,7 @@
             <option value="on">⚔ 被攻回村換備用</option>
             <option value="off">⏸ 關閉被攻換備用</option>
           </select>
-          <input class="inp" id="csm-fld-drift" type="number" min="6" max="150" placeholder="偏離格" style="width:52px;padding:3px 5px" title="偏離半徑(格)，留空不改">
+          <input class="inp" id="csm-fld-drift" type="number" min="0" max="300" placeholder="偏離格" style="width:52px;padding:3px 5px" title="偏離半徑(格，0=不限)，留空不改">
           <input class="inp" id="csm-fld-maxret" type="number" min="0" max="50" placeholder="上限次" style="width:52px;padding:3px 5px" title="返場上限次數，留空不改">
           <select class="sel" id="csm-fld-sched" style="max-width:96px">
             <option value="">排程:不變</option>
@@ -4072,7 +4072,7 @@
                 <option value="once">🚀 送到放手</option>
               </select>
             </label>
-            <label>偏離 <input class="inp" id="slib-drift" type="number" min="6" max="150" placeholder="全域" style="width:50px">格</label>
+            <label>偏離 <input class="inp" id="slib-drift" type="number" min="0" max="300" placeholder="全域" style="width:50px">格</label>
             <label style="color:#7ef7d4" title="守點+自由打：被打飛後先自由打幾分鐘再回守點">自由打 <input class="inp" id="slib-freehunt-min" type="number" min="1" max="720" value="10" style="width:42px">分</label>
             <label>上限 <input class="inp" id="slib-maxret" type="number" min="0" max="50" placeholder="全域" style="width:46px">次</label>
             <label>等 <input class="inp" id="slib-delay" type="number" min="2" max="120" placeholder="全域" style="width:46px">秒</label>
@@ -5715,6 +5715,9 @@
     };
   }
 
+  function setDisp(el, v) { if (el && el.style.display !== v) el.style.display = v; }
+  function setTitle(el, v) { if (el && el.title !== v) el.title = v; }
+
   function patchCharCard(rec, c) {
     const hpP = Math.max(0, Math.min(100, num(c.hpPct, 0)));
     const mpP = Math.max(0, Math.min(100, num(c.mpPct, 0)));
@@ -5725,6 +5728,37 @@
 
     const selKey = charSelKey(c);
     const isChecked = selectedKeys.has(selKey);
+    const mtDur = (c.manualTakeover && num(c.manualTakeoverAt) > 0) ? (() => {
+      const s = Math.max(0, Math.floor((Date.now() - num(c.manualTakeoverAt)) / 1000));
+      if (s >= 3600) return Math.floor(s / 3600) + 'h' + Math.floor((s % 3600) / 60) + 'm';
+      if (s >= 60) return Math.floor(s / 60) + 'm' + String(s % 60).padStart(2, '0') + 's';
+      return s > 0 ? (s + 's') : '';
+    })() : '';
+    const cs0 = c.charSpot || null;
+    const aLootArr0 = Array.isArray(c.autoLootItems) ? c.autoLootItems : [];
+    const topLootSig = aLootArr0[0] ? (String(aLootArr0[0].name || '') + ':' + num(aLootArr0[0].count)) : '';
+    const cardSig = [
+      selKey, isChecked ? 1 : 0, srv, role, ch, alert ? 1 : 0, c.pkEnabled ? 1 : 0, c.stale ? 1 : 0,
+      c.charName, c.className, num(c.level), hpP, c.hp, mpP, c.mp,
+      c.manualTakeover ? 1 : 0, mtDur, c.manualTakeoverReason, c.stateSummary,
+      c.groupHuntStage, c.groupHuntOutcome, c.groupHuntReason, c.groupHuntTarget, c.groupHuntStatus,
+      c.followCharStage, c.followCharTarget, c.groupFindStage, c.groupFindTarget, c.autoPartyStage,
+      c.aiExecStage, c.aiExecStepIdx, c.aiExecStepTotal, c.aiExecStatus,
+      c.inParty ? 1 : 0, c.inWorld ? 1 : 0, c.partyCount, c.partyIsLeader ? 1 : 0, c.partyRecruitOpen ? 1 : 0,
+      c.pathHuntStage, sustainedModeState.active ? 1 : 0, c.sustainedStage, c.sustainedReturnCount, c.sustainedMaxReturns, c.sustainedAnchorLabel, c.sustainedReason,
+      hitReturnState.enabled ? 1 : 0, c.hitReturnStage, c.hitReturnCount, c.hitReturnMax, c.hitReturnSpotLabel, c.hitReturnReason,
+      c.remoteNodeLabel, c.mapId, c.mapName, c.x, c.y, Math.floor(num(c.updatedAt) / 1000),
+      Math.round(num(c.weightPct, -1)), c.weightWarn, c.devSpec, c.devDupCount, c.devDupWarn ? 1 : 0, c.devFp,
+      c.publicIp, c.ipDupCount, c.ipDupWarn ? 1 : 0, c.publicIpSource,
+      c.gold, c.gold10m, c.goldNet10m, c.goldNetPerHour, c.goldNetSession, c.goldSinceAuto,
+      num(c.autoLootCount), topLootSig, c.expPct, c.exp10m,
+      c.ver, c.squadRelayTransport, c.squadCmdLagMs, c.squadRelayConnected ? 1 : 0, c.hotUpdateCap ? 1 : 0, c.hotUpdateCount, c.controlCapable ? 1 : 0,
+      c.squadBlocker, c.gameAutoOn ? 1 : 0, c.edisonAutoOn ? 1 : 0, c.squadActive ? 1 : 0,
+      cs0 ? (cs0.assigned + ':' + cs0.enabled + ':' + cs0.stage + ':' + cs0.activeSlot + ':' + cs0.spotLabel + ':' + cs0.spotName + ':' + cs0.autoMode + ':' + cs0.returnCount + ':' + cs0.maxReturns + ':' + cs0.driftRadius + ':' + cs0.dist + ':' + cs0.backupEnabled + ':' + cs0.backupLabel + ':' + cs0.nativeAutoPreset + ':' + cs0.groupTag + ':' + cs0.routePolicy + ':' + cs0.lastDriftReason + ':' + cs0.note + ':' + cs0.progressText + ':' + cs0.stageLabel) : ''
+    ].join('\x1f');
+    if (rec._cardSig === cardSig) return;
+    rec._cardSig = cardSig;
+
     rec.chkEl.dataset.selKey = selKey;
     if (rec.chkEl.checked !== isChecked) rec.chkEl.checked = isChecked;
 
@@ -5740,8 +5774,9 @@
     setText(rec.srvTag, srv);
     const displayName = cleanCharName(c.charName) || '(未命名)';
     setText(rec.nmEl, displayName);
-    rec.nmEl.title = displayName;
-    rec.chkEl.setAttribute('aria-label', '勾選 ' + displayName);
+    setTitle(rec.nmEl, displayName);
+    const ariaLbl = '勾選 ' + displayName;
+    if (rec.chkEl._ariaLbl !== ariaLbl) { rec.chkEl._ariaLbl = ariaLbl; rec.chkEl.setAttribute('aria-label', ariaLbl); }
     const lvTxt = (c.className ? (c.className + ' ') : '') + (num(c.level) > 0 ? ('Lv.' + num(c.level)) : '');
     setText(rec.clsEl, lvTxt);
 
@@ -5760,14 +5795,9 @@
     const mpW = mpP + '%';
     if (rec.mpFill.style.width !== mpW) rec.mpFill.style.width = mpW;
 
-    const mtDur = (c.manualTakeover && num(c.manualTakeoverAt) > 0) ? (() => {
-      const s = Math.max(0, Math.floor((Date.now() - num(c.manualTakeoverAt)) / 1000));
-      if (s >= 3600) return Math.floor(s / 3600) + 'h' + Math.floor((s % 3600) / 60) + 'm';
-      if (s >= 60) return Math.floor(s / 60) + 'm' + String(s % 60).padStart(2, '0') + 's';
-      return s > 0 ? (s + 's') : '';
-    })() : '';
     setText(rec.stEl, c.manualTakeover ? ('🖐 手動接管' + (mtDur ? (' ' + mtDur) : '') + (c.manualTakeoverReason ? (' · ' + c.manualTakeoverReason) : '')) : String(c.stateSummary || '待命'));
-    rec.stEl.style.color = c.manualTakeover ? '#fbbf24' : '';
+    const stCol = c.manualTakeover ? '#fbbf24' : '';
+    if (rec.stEl.style.color !== stCol) rec.stEl.style.color = stCol;
 
     const ghSt = String(c.groupHuntStage || '');
     const ghOut = String(c.groupHuntOutcome || '');
@@ -6399,9 +6429,9 @@
     const tmStr = num(top.at) > 0 ? new Date(num(top.at)).toTimeString().slice(0, 8) : new Date().toTimeString().slice(0, 8);
     const itemLbl = formatTreasureItemLabel(top);
     mainTxt.innerHTML =
-      '<span class="tr-who">' + escHtml((srv ? '[' + srv + '] ' : '') + hostTag + who) + '</span>' +
-      ' 打到 <span class="tr-item">【' + escHtml(itemLbl) + '】</span>' +
-      '<span class="tr-meta">' + escHtml(mapSeg + ' · ' + tmStr) + '</span>';
+      '<span class="tr-who">' + esc((srv ? '[' + srv + '] ' : '') + hostTag + who) + '</span>' +
+      ' 打到 <span class="tr-item">【' + esc(itemLbl) + '】</span>' +
+      '<span class="tr-meta">' + esc(mapSeg + ' · ' + tmStr) + '</span>';
     mainTxt.title = mainTxt.textContent || '';
 
     if (expBtn) {
@@ -6948,7 +6978,7 @@
           showToast('💎 寶物警報！[' + who + '] 打到【' + formatTreasureItemLabel(top) + '】' + mapSeg, 'ok', 9000);
         }
       }
-      renderTreasureBar();
+      safeRun('TreasureBar', renderTreasureBar);
     }
     if (snap.attackerBlacklist && typeof snap.attackerBlacklist === 'object') {
       attackerBlState = snap.attackerBlacklist;
@@ -7005,7 +7035,7 @@
         const tipLines = [
           '目前模式：' + (hp.label || HUMAN_PROFILE_LABELS[humanProfile] || humanProfile) + '（評分 ' + sc + '/100）',
           '分頁節奏同步：' + syncCnt + ' / ' + onCnt + (misCnt > 0 ? ('（⚠ ' + misCnt + ' 隻不同步：' + (hp.mismatchedNames || []).join('、') + '）') : '（全部一致）'),
-          '主控加強引擎：自動校正=' + (pol.autoSyncClients !== false ? '開' : '關') + ' · 同IP嚴格防撞=' + (pol.strictSameIp !== false ? '開' : '關') + ' · 防疊點=' + (pol.antiStackCoords !== false ? ('開(' + num(pol.antiStackRadius, 2) + '格)') : '關') + ' · 背景擬人=' + (pol.humanizeAutoLoops !== false ? '開' : '關'),
+          '主控加強引擎：自動校正=' + (pol.autoSyncClients === true ? '開' : '關') + ' · 同IP嚴格防撞=' + (pol.strictSameIp !== false ? '開' : '關') + ' · 防疊點=' + (pol.antiStackCoords !== false ? ('開(' + num(pol.antiStackRadius, 2) + '格)') : '關') + ' · 背景擬人=' + (pol.humanizeAutoLoops !== false ? '開' : '關'),
           '帳號人格速率分布：' + pMin + '× ~ ' + pMax + '× · 時段漂移 ' + Number(hp.circadianMult || 1).toFixed(2) + '×',
           '即時稽核：派發 ' + num(aud.totalDispatches) + ' 次 · IP防撞 ' + num(aud.ipCollisionsAvoided) + ' · 防疊點 ' + num(aud.antiStackApplied) + ' · 自動校正 ' + num(aud.autoSyncedTabs) + ' · 微歇 ' + brkTot + ' 次',
           '👉 點擊開啟「🛡 主控深度擬人強化中心」進行細項設定與即時稽核'
@@ -7238,14 +7268,25 @@
       if (d.type === 'snapshot') {
         if ((d.delta && (!wsOk || missedWsFrame)) || !scheduleSnapshotApply(d)) {
           // A newer HTTP response may have won the race against our first WS
-          // frame. Ask once for a fresh baseline without resetting the deadline.
-          if (!missedWsFrame) resyncWs();
+          // frame or refresh reply. Retry refresh once cleanly instead of deafening WS for 8s.
+          if (!missedWsFrame) {
+            resyncWs();
+          } else if (!d.delta && wsResyncInFlight && !wsResyncRetried) {
+            wsResyncRetried = true;
+            setTimeout(() => {
+              if (ws === sock && sock.readyState === 1 && wsResyncInFlight) {
+                try { sock.send('{"type":"refresh"}'); } catch (_) { failWs(sock); }
+              }
+            }, 120);
+          }
           return;
         }
-        if (!wsOk) {
+        if (!wsOk || wsResyncInFlight) {
           clearTimeout(wsConnectTimer);
           wsConnectTimer = null;
           wsOk = true;
+          wsResyncInFlight = false;
+          wsResyncRetried = false;
           wsReconnectAttempt = httpFailStreak = nextHttpPollAt = 0;
           cancelHttpPoll();
           setConn('ok', '⚡ WS 即時連線');
@@ -7289,14 +7330,19 @@
     sock.onclose = sock.onerror = () => failWs(sock);
   }
 
+  let wsResyncInFlight = false;
+  let wsResyncRetried = false;
   function resyncWs() {
     const sock = ws;
-    if (!sock) return;
+    if (!sock || sock.readyState !== 1) return;
     wsOk = false;
     missedWsFrame = true;
+    wsResyncInFlight = true;
+    wsResyncRetried = false;
+    cancelHttpPoll();
     setConn('warn', '🟠 正在重新取得完整快照');
-    if (!wsConnectTimer) wsConnectTimer = setTimeout(() => failWs(sock), 8000);
-    try { sock.send('{"type":"refresh"}'); } catch (_) { failWs(sock); }
+    if (!wsConnectTimer) wsConnectTimer = setTimeout(() => { wsResyncInFlight = false; failWs(sock); }, 8000);
+    try { sock.send('{"type":"refresh"}'); } catch (_) { wsResyncInFlight = false; failWs(sock); }
   }
 
   function requestSnapshotRefresh() {
@@ -7564,10 +7610,11 @@
     const now = num(snap.now);
     const bootId = String(snap.bootId || '');
     const restart = bootId && bootId !== snapshotBootId;
-    if (now <= 0 || (restart ? (snap.delta || bootId === previousSnapshotBootId) : now < newestSnapshotNow)) return false;
+    const clockSteppedBack = !snap.delta && now > 0 && newestSnapshotNow > 0 && (newestSnapshotNow - now) > 2000;
+    if (now <= 0 || (restart ? (snap.delta || bootId === previousSnapshotBootId) : (!clockSteppedBack && now < newestSnapshotNow))) return false;
     // Equal timestamps can occur on a manual refresh, but a replayed frame
     // cannot keep a stalled source healthy.
-    const advances = restart || now > newestSnapshotNow;
+    const advances = restart || clockSteppedBack || now > newestSnapshotNow;
     if (!advances && Date.now() - lastSnapshotAt > 10000) return false;
     if (!rehydrateDeltaSnapshot(snap)) return false;
     if (restart) previousSnapshotBootId = snapshotBootId;
@@ -7606,14 +7653,17 @@
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || monitorSuspended) return;
+    if (ws && ws.readyState === 1) {
+      if (pendingSnap && !missedWsFrame) applySnapshot(pendingSnap);
+      pendingSnap = null;
+      if (missedWsFrame || !wsOk || Date.now() - lastSnapshotAt > 10000) resyncWs();
+      return;
+    }
     expireSilentSnapshot();
     if (pendingSnap && !missedWsFrame) applySnapshot(pendingSnap);
     pendingSnap = null;
-    if (wsOk && (missedWsFrame || Date.now() - lastSnapshotAt > 10000)) resyncWs();
-    if (!wsOk) {
-      if (!reconnectTimer) connectWs();
-      if (!ws || ws.readyState !== 1 || Date.now() - lastSnapshotAt > 10000) pullHttpSnapshot(true);
-    }
+    if (!reconnectTimer) connectWs();
+    pullHttpSnapshot(true);
   });
 
   // Top Actions
@@ -7921,7 +7971,8 @@
     const prevScroll = listEl.scrollTop;
     const denom = Math.max(1, reported);
     const frag = document.createDocumentFragment();
-    let bagLastAnchorTid = 0;
+    if (typeof window.__bagLastAnchorTid !== 'number') window.__bagLastAnchorTid = 0;
+    let bagLastAnchorTid = window.__bagLastAnchorTid;
     for (let bIdx = 0; bIdx < filtered.length; bIdx++) {
       const it = filtered[bIdx];
       const row = document.createElement('div');
@@ -7942,7 +7993,7 @@
         } else {
           if (want) bagCheckedTids.add(it.tid); else bagCheckedTids.delete(it.tid);
         }
-        bagLastAnchorTid = it.tid;
+        bagLastAnchorTid = window.__bagLastAnchorTid = it.tid;
         renderBagModal();
       };
 
@@ -8487,8 +8538,8 @@
         humanAutoBreakOn: on && pol.humanAutoBreakOn !== false,
         humanThresholdDriftOn: on && pol.humanThresholdDriftOn !== false,
         humanPostKillJitterOn: on && pol.humanPostKillJitterOn !== false,
-        squadHumanCombatOn: on && pol.humanCombatOn !== false,
-        squadHumanFormationOn: on && pol.humanFormationOn !== false,
+        squadHumanCombatOn: on && pol.humanCombatOn === true,
+        squadHumanFormationOn: on && pol.humanFormationOn === true,
         squadHumanInertiaOn: on,
         squadHumanRealismOn: on
       }));
@@ -8581,7 +8632,7 @@
       hmDraftProfile = String(hp.profile || humanProfile || 'natural');
       paintHmPresetBtns(hmDraftProfile);
       const pol = hp.policy || {};
-      if ($('hm-opt-autosync')) $('hm-opt-autosync').checked = pol.autoSyncClients !== false;
+      if ($('hm-opt-autosync')) $('hm-opt-autosync').checked = pol.autoSyncClients === true;
       if ($('hm-opt-sameip')) $('hm-opt-sameip').checked = pol.strictSameIp !== false;
       if ($('hm-opt-antistack')) $('hm-opt-antistack').checked = pol.antiStackCoords !== false;
       if ($('hm-opt-stackrad')) $('hm-opt-stackrad').value = String(num(pol.antiStackRadius, 2));
@@ -8592,8 +8643,8 @@
       if ($('hm-opt-autobreak')) $('hm-opt-autobreak').checked = pol.humanAutoBreakOn !== false;
       if ($('hm-opt-drift')) $('hm-opt-drift').checked = pol.humanThresholdDriftOn !== false;
       if ($('hm-opt-postkill')) $('hm-opt-postkill').checked = pol.humanPostKillJitterOn !== false;
-      if ($('hm-opt-combat')) $('hm-opt-combat').checked = pol.humanCombatOn !== false;
-      if ($('hm-opt-formation')) $('hm-opt-formation').checked = pol.humanFormationOn !== false;
+      if ($('hm-opt-combat')) $('hm-opt-combat').checked = pol.humanCombatOn === true;
+      if ($('hm-opt-formation')) $('hm-opt-formation').checked = pol.humanFormationOn === true;
     }
   }
   function openHumanModal() {
@@ -10734,9 +10785,17 @@
     else showToast('⚠ 選定範圍內沒有可遙控的隊員分頁', 'warn');
   };
   $('btn-bulk-ping').onclick = async () => { const t = resolveActionTargets(); if (!t.ok) return; reportCtrlToast('Ping 壓測 [' + t.label + ']', await sendControl('squad-ping', t.targets, { sentAt: Date.now() })); };
+  function parseDriftRadius(raw, fallback = 28) {
+    if (raw == null || (typeof raw === 'string' && raw.trim() === '')) return fallback;
+    const n = Math.round(Number(raw));
+    if (!Number.isFinite(n)) return fallback;
+    return n <= 0 ? 0 : Math.max(6, Math.min(300, n));
+  }
   function parseEdisonBuildNum(ver) {
-    const m = /\b7\.0\.(\d+)\b/.exec(String(ver || ''));
-    return m ? Number(m[1]) : 0;
+    const m = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(String(ver || ''));
+    if (!m) return 0;
+    const maj = Number(m[1]), min = Number(m[2]), pat = Number(m[3]);
+    return (maj > 7 || (maj === 7 && min > 0)) ? (10000 + min * 1000 + pat) : pat;
   }
   function buildEdisonSwitchAiExecPayload() {
     return {
@@ -10960,7 +11019,8 @@
     $('fd-town').onclick = async () => {
       const t = resolveActionTargets();
       if (!t.ok) return;
-      if (t.targets.length > 1 && !confirm('確定要對【' + t.label + '】共 ' + t.targets.length + ' 隻角色下達「🏠 緊急回城」嗎？')) return;
+      const cnt = Array.isArray(t.chars) ? t.chars.length : (Array.isArray(t.targets) ? t.targets.length : allChars.length);
+      if (cnt > 1 && !confirm('確定要對【' + t.label + '】共 ' + cnt + ' 隻角色下達「🏠 緊急回城」嗎？')) return;
       reportCtrlToast('緊急回城 [' + t.label + ']', await sendControl('town-recall', t.targets, {}, true, 180));
     };
   }
@@ -11642,8 +11702,9 @@
     }
     const bms = Array.isArray(latestSnap?.huntBookmarks) ? latestSnap.huntBookmarks : [];
     for (const b of bms) {
-      add('bm:' + (b.id || b.name), '🔖 [記憶] ' + fmtSpotXy(b.name, b.x, b.y) + ' [圖' + b.mapId + ']', {
-        spotName: b.name, mapId: b.mapId, mapName: b.mapName || b.name, x: b.x || null, y: b.y || null,
+      const mId = b.mapId ?? b.map ?? null;
+      add('bm:' + (b.id || (b.name + ':' + mId + ':' + (b.x || 0) + ':' + (b.y || 0))), '🔖 [記憶] ' + fmtSpotXy(b.name, b.x, b.y) + ' [圖' + (mId ?? '?') + ']', {
+        spotName: b.name, mapId: mId, mapName: b.mapName || b.name, x: b.x || null, y: b.y || null,
         teleportId: b.teleportId || 0, toiFloor: b.toiFloor || 0, autoMode: 'game'
       });
     }
@@ -11968,7 +12029,7 @@
       backup,
       favorites: cseDraftFavs,
       driftMode: $('cse-drift-mode')?.value || '',
-      driftRadius: $('cse-drift')?.value?.trim() !== '' ? parseClampedInt($('cse-drift').value, 6, 150, 28) : null,
+      driftRadius: $('cse-drift')?.value?.trim() !== '' ? parseDriftRadius($('cse-drift').value, 28) : null,
       freeHuntReturnMin: parseClampedInt($('cse-freehunt-min')?.value, 1, 720, 10),
       maxReturns: $('cse-maxret')?.value?.trim() !== '' ? parseClampedInt($('cse-maxret').value, 0, 50, 3) : null,
       retryDelaySec: $('cse-delay')?.value?.trim() !== '' ? parseClampedInt($('cse-delay').value, 2, 120, 8) : null,
@@ -12490,6 +12551,7 @@
     refreshSpotTacLiveStatsUi();
   }
   let spotTacLiveSig = '';
+  let spotTacStructSig = '';
   function refreshSpotTacLiveStatsUi() {
     const bar = $('spot-tac-live-stats-bar');
     const pills = $('spot-tac-live-pills');
@@ -12497,49 +12559,76 @@
     if (!bar || !pills) return;
     const stats = Array.isArray(charSpotsState?.spotStats) ? charSpotsState.spotStats : [];
     if (!stats.length) {
-      if (spotTacLiveSig !== '__empty__') { spotTacLiveSig = '__empty__'; bar.style.display = 'none'; pills.innerHTML = ''; }
+      if (spotTacLiveSig !== '__empty__') {
+        spotTacLiveSig = '__empty__';
+        spotTacStructSig = '';
+        bar.style.display = 'none';
+        pills.replaceChildren();
+        pills._btns = [];
+      }
       return;
     }
     const sum = charSpotsState?.summary || {};
     const dzCnt = Array.isArray(charSpotsState?.dangerZones) ? charSpotsState.dangerZones.length : 0;
     const fmtG = (v) => v >= 1000 ? ((v / 1000).toFixed(1).replace(/\.0$/, '') + 'k/h') : (v + '/h');
+    const topStats = stats.slice(0, 12);
     const kpiTxt = '📊 即時戰況：總時薪 ' + fmtG(num(sum.totalGoldPerHour)) + ' · 掛機 ' + num(sum.huntingCount) + ' · 移動 ' + num(sum.movingCount) + ' · 備用 ' + num(sum.fallbackCount) + (dzCnt > 0 ? (' · 🚨避險區 ' + dzCnt) : '') + '（左鍵勾選 · 右鍵組隊）：';
-    const sig = kpiTxt + '|' + stats.map(s => s.key + ':' + s.assignedCount + '/' + num(s.maxCharsPerSpot) + ':' + s.huntingCount + ':' + s.totalGoldPerHour + ':' + (s.grade || '') + ':' + s.riskLevel + ':' + s.pvpHits1h + ':' + num(s.avgCrowd)).join('|');
+    const sig = kpiTxt + '|' + topStats.map(s => s.key + ':' + s.assignedCount + '/' + num(s.maxCharsPerSpot) + ':' + s.huntingCount + ':' + fmtG(num(s.totalGoldPerHour)) + ':' + (s.grade || '') + ':' + s.riskLevel + ':' + s.pvpHits1h + ':' + Number(num(s.avgCrowd)).toFixed(1)).join('|');
     if (sig === spotTacLiveSig) return;
     spotTacLiveSig = sig;
-    bar.style.display = 'flex';
-    if (kpi) kpi.textContent = kpiTxt;
-    pills.innerHTML = stats.slice(0, 12).map((s, idx) => {
+    setDisp(bar, 'flex');
+    if (kpi) setText(kpi, kpiTxt);
+
+    const structSig = topStats.map(s => s.key + ':' + s.riskLevel + ':' + (s.overCapacity ? 1 : 0)).join('|');
+    if (structSig !== spotTacStructSig || !Array.isArray(pills._btns) || pills._btns.length !== topStats.length) {
+      spotTacStructSig = structSig;
+      pills.replaceChildren();
+      pills._btns = [];
+      for (let idx = 0; idx < topStats.length; idx++) {
+        const s = topStats[idx];
+        const cls = s.riskLevel === 'danger' ? 'danger' : ((s.riskLevel === 'warn' || s.overCapacity) ? 'gold' : '');
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn xs' + (cls ? (' ' + cls) : '');
+        b._stat = s;
+        b.onclick = (ev) => {
+          const cur = b._stat;
+          const keys = Array.isArray(cur?.charKeys) ? cur.charKeys : [];
+          if (!keys.length) return;
+          if (ev && ev.shiftKey) {
+            batchCharSpotsApi({ op: 'switch-slot', slot: 'backup', targets: keys, dispatchAfter: true }, '本點全員切備用 [' + cur.spotName + ']');
+            return;
+          }
+          selectedKeys = new Set(keys);
+          if (typeof renderChars === 'function') renderChars();
+          if (typeof persistSelection === 'function') persistSelection();
+          if (typeof updateSelectionUi === 'function') updateSelectionUi();
+          showToast('🎯 已勾選「' + cur.spotName + '」的 ' + keys.length + ' 隻角色', 'ok', 2400);
+        };
+        b.oncontextmenu = (ev) => {
+          ev.preventDefault();
+          const cur = b._stat;
+          const keys = Array.isArray(cur?.charKeys) ? cur.charKeys : [];
+          if (!keys.length) return;
+          batchCharSpotsApi({ op: 'party-spot', targets: keys }, '本點全員自動組隊 [' + cur.spotName + ']');
+        };
+        pills.appendChild(b);
+        pills._btns.push(b);
+      }
+    }
+    for (let idx = 0; idx < topStats.length; idx++) {
+      const s = topStats[idx];
+      const b = pills._btns[idx];
+      b._stat = s;
       const icon = s.riskLevel === 'danger' ? '🔴' : (s.riskLevel === 'warn' ? '🟡' : '🟢');
-      const cls = s.riskLevel === 'danger' ? 'danger' : ((s.riskLevel === 'warn' || s.overCapacity) ? 'gold' : '');
       const gradeTag = s.grade ? ('[' + s.grade + '] ') : '';
       const capTag = s.maxCharsPerSpot > 0 ? ('/' + s.maxCharsPerSpot + (s.overCapacity ? '⚠' : '')) : '';
       const crowdTag = num(s.avgCrowd) >= 1 ? (' · 👀' + Number(s.avgCrowd).toFixed(1).replace(/\.0$/, '')) : '';
+      const lbl = icon + ' ' + gradeTag + s.spotName + ' · 👥' + num(s.assignedCount) + capTag + ' · 💰' + fmtG(num(s.totalGoldPerHour)) + crowdTag;
       const tip = `【${s.spotName}】評級 ${s.grade ? (s.grade + ' (' + num(s.efficiencyScore) + '分)') : '—'} · ${s.riskLabel}\n派駐 ${s.assignedCount}${s.maxCharsPerSpot > 0 ? ('/' + s.maxCharsPerSpot + '上限') : ''} 隻（掛機 ${s.huntingCount} · 移動 ${s.movingCount} · 備用 ${s.backupCount} · 異常 ${s.issueCount}）\n即時總時薪 ${fmtG(s.totalGoldPerHour)} · 史均 ${fmtG(num(s.histAvgGoldPerHour))}（累計 ${num(s.histHuntMinutes)}分）\n擊殺 ${s.totalKillsPerHour}/h · 附近玩家 ${num(s.avgCrowd)} · 1h被攻 ${s.pvpHits1h} · 陣亡 ${s.deathsSession}\n左鍵：勾選本點角色 · Shift+點：切往備用點 · 右鍵：本點全員自動組隊`;
-      return '<button type="button" class="btn xs ' + cls + '" data-stac-live="' + idx + '" title="' + esc(tip) + '">' + icon + ' ' + gradeTag + esc(s.spotName) + ' · 👥' + num(s.assignedCount) + capTag + ' · 💰' + fmtG(num(s.totalGoldPerHour)) + crowdTag + '</button>';
-    }).join('');
-    pills.querySelectorAll('[data-stac-live]').forEach(b => {
-      const s = stats[Number(b.dataset.stacLive)];
-      if (!s) return;
-      b.onclick = (ev) => {
-        const keys = Array.isArray(s.charKeys) ? s.charKeys : [];
-        if (!keys.length) return;
-        if (ev && ev.shiftKey) {
-          batchCharSpotsApi({ op: 'switch-slot', slot: 'backup', targets: keys, dispatchAfter: true }, '本點全員切備用 [' + s.spotName + ']');
-          return;
-        }
-        selectedKeys = new Set(keys);
-        if (typeof renderChars === 'function') renderChars();
-        if (typeof updateSelectionScopeUi === 'function') updateSelectionScopeUi();
-        showToast('🎯 已勾選「' + s.spotName + '」的 ' + keys.length + ' 隻角色', 'ok', 2400);
-      };
-      b.oncontextmenu = (ev) => {
-        ev.preventDefault();
-        const keys = Array.isArray(s.charKeys) ? s.charKeys : [];
-        if (!keys.length) return;
-        batchCharSpotsApi({ op: 'party-spot', targets: keys }, '本點全員自動組隊 [' + s.spotName + ']');
-      };
-    });
+      setText(b, lbl);
+      setTitle(b, tip);
+    }
   }
   if ($('spot-tac-search')) $('spot-tac-search').oninput = () => { spotTacSig = ''; refreshSpotTacPaneUi(); };
   if ($('spot-tac-dest')) $('spot-tac-dest').onchange = (e) => {
@@ -12980,7 +13069,7 @@
     autoStartOnBoot: !!$('csm-cfg-autoboot')?.checked,
     bootDelaySec: parseClampedInt($('csm-cfg-bootdelay')?.value, 2, 60, 4),
     townReturnDelaySec: parseClampedInt($('csm-cfg-towndelay')?.value, 3, 120, 6),
-    defaultDriftRadius: parseClampedInt($('csm-cfg-drift')?.value, 6, 150, 28),
+    defaultDriftRadius: parseDriftRadius($('csm-cfg-drift')?.value, 28),
     defaultMaxReturns: parseClampedInt($('csm-cfg-maxret')?.value, 0, 50, 3),
     returnWindowMin: parseClampedInt($('csm-cfg-win')?.value, 0, 720, 60),
     defaultRetryDelaySec: parseClampedInt($('csm-cfg-delay')?.value, 2, 120, 8),
@@ -13058,7 +13147,7 @@
     if (pvpSw === 'on') fields.switchBackupOnPvpTown = true;
     else if (pvpSw === 'off') fields.switchBackupOnPvpTown = false;
     const driftRaw = ($('csm-fld-drift')?.value || '').trim();
-    if (driftRaw !== '' && Number.isFinite(Number(driftRaw))) fields.driftRadius = parseClampedInt(driftRaw, 6, 150, 28);
+    if (driftRaw !== '' && Number.isFinite(Number(driftRaw))) fields.driftRadius = parseDriftRadius(driftRaw, 28);
     const maxRetRaw = ($('csm-fld-maxret')?.value || '').trim();
     if (maxRetRaw !== '' && Number.isFinite(Number(maxRetRaw))) fields.maxReturns = parseClampedInt(maxRetRaw, 0, 50, 3);
     const sch = $('csm-fld-sched')?.value || '';
@@ -13416,7 +13505,7 @@
       },
       guardPolicy: {
         driftMode: $('slib-drift-mode')?.value || '',
-        driftRadius: driftRaw !== '' && Number.isFinite(Number(driftRaw)) ? parseClampedInt(driftRaw, 6, 150, 28) : null,
+        driftRadius: driftRaw !== '' && Number.isFinite(Number(driftRaw)) ? parseDriftRadius(driftRaw, 28) : null,
         freeHuntReturnMin: parseClampedInt($('slib-freehunt-min')?.value, 1, 720, 10),
         maxReturns: maxRetRaw !== '' && Number.isFinite(Number(maxRetRaw)) ? parseClampedInt(maxRetRaw, 0, 50, 3) : null,
         retryDelaySec: delayRaw !== '' && Number.isFinite(Number(delayRaw)) ? parseClampedInt(delayRaw, 2, 120, 8) : null,
@@ -15235,6 +15324,12 @@
   let aiStatusInFlight = false;
   let aiStatusLastAt = 0;
   let aiStatusPendingTimer = 0;
+  let aiStateGen = 0;
+  let aiStatusAbort = null;
+  function bumpAiStateGen() {
+    aiStateGen++;
+    if (aiStatusAbort) { try { aiStatusAbort.abort(); } catch (_) {} aiStatusAbort = null; }
+  }
   async function loadAiStatus(forceHydrate = false) {
     const now = Date.now();
     if (!forceHydrate && (aiStatusInFlight || (now - aiStatusLastAt) < 800)) {
@@ -15243,14 +15338,21 @@
       }
       return;
     }
+    if (forceHydrate && aiStatusAbort) { try { aiStatusAbort.abort(); } catch (_) {} aiStatusAbort = null; }
+    const ac = new AbortController();
+    aiStatusAbort = ac;
+    const myGen = ++aiStateGen;
     aiStatusInFlight = true;
     aiStatusLastAt = now;
     try {
-      const r = await fetch('/api/monitor/ai/status', { headers: { 'X-Edison-Token': TOKEN } });
+      const r = await fetch('/api/monitor/ai/status', { headers: { 'X-Edison-Token': TOKEN }, signal: ac.signal });
       const j = await r.json();
-      if (j?.ok) hydrateAiConfigUi(j, forceHydrate);
+      if (j?.ok && myGen === aiStateGen) hydrateAiConfigUi(j, forceHydrate);
     } catch (_) {} finally {
-      aiStatusInFlight = false;
+      if (aiStatusAbort === ac) {
+        aiStatusAbort = null;
+        aiStatusInFlight = false;
+      }
     }
   }
 
@@ -15267,6 +15369,7 @@
 
   async function saveAiConfigFromUi(silent = false) {
     const cfg = readAiConfigFromUi();
+    bumpAiStateGen();
     try {
       const r = await fetch('/api/monitor/ai/config', {
         method: 'POST',
@@ -15275,6 +15378,7 @@
       });
       const j = await r.json();
       if (j?.ok) {
+        bumpAiStateGen();
         hydrateAiConfigUi(j, true);
         if (!silent) showToast('💾 已儲存 AI Shim 與消費安全護欄設定（桌面／網頁共享）');
         return true;
@@ -15441,11 +15545,16 @@
           })
         });
         const j = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+        if (Array.isArray(j?.runs)) {
+          aiRuns = j.runs;
+          if (typeof renderAiRunsUi === 'function') renderAiRunsUi();
+        }
         if (j?.ok) {
           showToast(j.msg || '🚀 已確認下發 AI 計畫', 'ok', 4800);
-          await loadAiStatus(false);
+          await loadAiStatus(true);
         } else {
           showToast(j?.msg || ('⚠ 執行計畫失敗：' + (j?.error || r.status)), 'err', 5000);
+          if (r.status === 409) await loadAiStatus(true);
         }
       } catch (e) {
         showToast('⚠ 執行異常：' + e.message, 'err', 5000);
@@ -15606,15 +15715,17 @@
   if ($('btn-ai-clear')) {
     $('btn-ai-clear').onclick = async () => {
       if (!confirm('確定清除所有 AI 歷史任務紀錄嗎？')) return;
+      bumpAiStateGen();
       try {
         const r = await fetch('/api/monitor/ai/clear', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN }, body: '{}' });
         const j = await r.json().catch(() => ({ ok: false }));
-        if (j?.ok) { hydrateAiConfigUi(j, false); showToast(j.msg || '🧹 已清除 AI 紀錄', 'ok'); }
+        if (j?.ok) { bumpAiStateGen(); hydrateAiConfigUi(j, false); showToast(j.msg || '🧹 已清除 AI 紀錄', 'ok'); }
       } catch (e) { showToast('⚠ 清除失敗：' + e.message, 'err'); }
     };
   }
   if ($('btn-ai-stop')) {
     $('btn-ai-stop').onclick = async () => {
+      bumpAiStateGen();
       if (aiAbortCtrl) { try { aiAbortCtrl.abort(); } catch (_) {} aiAbortCtrl = null; }
       try {
         const r = await fetch('/api/monitor/ai/stop', {
@@ -15624,7 +15735,7 @@
           body: '{}'
         });
         const j = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
-        if (j?.runs) hydrateAiConfigUi(j, false);
+        if (j?.runs) { bumpAiStateGen(); hydrateAiConfigUi(j, false); }
         showToast(j?.msg || '⏹ 已送出停止 AI 指令', j?.ok ? 'ok' : 'warn', 4000);
       } catch (e) {
         showToast('⚠ 停止 AI 異常：' + e.message, 'err');
@@ -16518,11 +16629,12 @@
     if (mode === 'off') {
       payload = { action: 'stop' };
     } else {
-      const checked = getCheckedTabs();
-      const targets = checked.length > 0 ? checked : null;
+      const tgt = resolveActionTargets();
+      if (!tgt.ok) return;
+      const targets = tgt.targets === 'all' ? null : tgt.targets;
       const skipPk = $('ma-skip-pk') ? !!$('ma-skip-pk').checked : true;
       if (mode === 'move-all') {
-        const opt = (typeof getSelectedMaDest === 'function') ? getSelectedMaDest() : null;
+        const opt = maDestItems.get($('ma-dest')?.value || 'manual') || null;
         const mapVal = $('ma-map')?.value?.trim();
         const xVal = $('ma-x')?.value?.trim();
         const yVal = $('ma-y')?.value?.trim();
@@ -16578,7 +16690,7 @@
     } catch (e) { showToast('⚠ 更新上限失敗：' + e.message, 'err'); }
   };
   if ($('btn-sus-wake')) $('btn-sus-wake').onclick = async () => {
-    const checked = getCheckedTabs();
+    const checked = getCheckedLiveChars().map(c => c.tabId);
     try {
       const r = await fetch('/api/monitor/sustained-mode', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
@@ -16795,7 +16907,7 @@
         .filter(c => isCharDead(c) && c.tabId && (!scopeSet || scopeSet.has(c.tabId) || scopeSet.has(c.charKey)))
         .map(c => c.tabId);
       let usedLabel = tgt.label;
-      if (!deadTabs.length && scopeSet && !$('chk-only-checked')?.checked) {
+      if (!deadTabs.length && scopeSet && !onlySelectedMode) {
         deadTabs = allChars.filter(c => isCharDead(c) && c.tabId).map(c => c.tabId);
         if (deadTabs.length) usedLabel = '全部顯示角色';
       }
@@ -17273,11 +17385,22 @@
     }
   }
 
+  let loginMgrGen = 0;
+  let loginMgrAbort = null;
+  function bumpLoginMgrGen() {
+    loginMgrGen++;
+    if (loginMgrAbort) { try { loginMgrAbort.abort(); } catch (_) {} loginMgrAbort = null; }
+  }
   async function fetchLoginMgrData(silent = false) {
     loginMgrLastFetchAt = Date.now();
+    if (loginMgrAbort) { try { loginMgrAbort.abort(); } catch (_) {} loginMgrAbort = null; }
+    const ac = new AbortController();
+    loginMgrAbort = ac;
+    const myGen = ++loginMgrGen;
     try {
-      const r = await fetch('/api/monitor/accounts', { cache: 'no-store', headers: { 'X-Edison-Token': TOKEN } });
+      const r = await fetch('/api/monitor/accounts', { cache: 'no-store', headers: { 'X-Edison-Token': TOKEN }, signal: ac.signal });
       const j = await r.json();
+      if (myGen !== loginMgrGen) return;
       if (j && j.ok) {
         loginMgrData = j;
         updateLoginMgrBtn(j.summary);
@@ -17286,7 +17409,10 @@
         showToast('⚠ 讀取帳號清單失敗：' + String(j?.error || 'unknown'), 'warn');
       }
     } catch (e) {
+      if (e?.name === 'AbortError') return;
       if (!silent) showToast('⚠ 無法連線至帳號管理服務', 'warn');
+    } finally {
+      if (loginMgrAbort === ac) loginMgrAbort = null;
     }
   }
 
@@ -17431,6 +17557,7 @@
       }
     };
     try {
+      bumpLoginMgrGen();
       const r = await fetch('/api/monitor/accounts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
@@ -17438,6 +17565,7 @@
       });
       const j = await r.json();
       if (!j || !j.ok) return showToast('⚠ 儲存失敗：' + String(j?.msg || j?.error || 'unknown'), 'warn');
+      bumpLoginMgrGen();
       loginMgrData = j;
       closeLoginEditor();
       renderLoginModal();
@@ -17452,6 +17580,7 @@
 
   async function postAccountsAction(payload, okToast = '') {
     try {
+      bumpLoginMgrGen();
       const r = await fetch('/api/monitor/accounts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
@@ -17462,6 +17591,7 @@
         showToast('⚠ 操作失敗：' + String(j?.msg || j?.error || 'unknown'), 'warn');
         return null;
       }
+      bumpLoginMgrGen();
       loginMgrData = j;
       updateLoginMgrBtn(j.summary);
       renderLoginModal();
@@ -17498,7 +17628,7 @@
   async function launchChromeLogin(payload) {
     showToast('🚀 正在呼叫本機／遠端智慧啟動器開啟專屬 Chrome 並極速登入…', 'ok', 4000);
     try {
-      const r = await fetch('/api/monitor/login/launch?tk=' + encodeURIComponent(TOKEN), {
+      const r = await fetch('/api/monitor/login/launch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN },
         body: JSON.stringify(payload || {})
@@ -17595,7 +17725,8 @@
         frag.appendChild(emp);
       } else {
         const postLbl = { none: '', game: '🎮遊戲AUTO', edison: '⚡修改器AUTO', path: '🗺路徑掛機' };
-        let loginLastAnchorId = '';
+        if (typeof window.__loginLastAnchorId !== 'string') window.__loginLastAnchorId = '';
+        let loginLastAnchorId = window.__loginLastAnchorId;
         for (let rIdx = 0; rIdx < rows.length; rIdx++) {
           const r = rows[rIdx];
           const sm = loginStageMeta(r);
@@ -17614,14 +17745,14 @@
                 for (let k = Math.min(i1, rIdx); k <= Math.max(i1, rIdx); k++) {
                   if (want) loginMgrSelected.add(rows[k].id); else loginMgrSelected.delete(rows[k].id);
                 }
-                loginLastAnchorId = r.id;
+                loginLastAnchorId = window.__loginLastAnchorId = r.id;
                 loginMgrListSig = '';
                 renderLoginModal();
                 return;
               }
             }
             if (want) loginMgrSelected.add(r.id); else loginMgrSelected.delete(r.id);
-            loginLastAnchorId = r.id;
+            loginLastAnchorId = window.__loginLastAnchorId = r.id;
             setText($('lg-sel-cnt'), String(loginMgrSelected.size));
           };
 
@@ -17798,23 +17929,25 @@
       const ms = Math.max(0, Math.min(15000, Number(btn.dataset.lgSpeed) || 1000));
       if ($('lg-stagger-ms')) $('lg-stagger-ms').value = String(ms);
       try {
-        await fetch('/api/monitor/login/config?tk=' + encodeURIComponent(TOKEN), {
+        const r = await fetch('/api/monitor/login/config', {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN }, body: JSON.stringify({ staggerMs: ms })
         });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
         if (loginMgrData?.config) loginMgrData.config.staggerMs = ms;
         showToast('⚡ 已切換登入錯峰速度：' + ms + ' ms');
-      } catch (_) {}
+      } catch (e) { showToast('⚠ 儲存錯峰設定失敗：' + (e?.message || e), 'err'); }
     };
   });
   if ($('lg-parallel-ip')) $('lg-parallel-ip').onchange = async (e) => {
     const par = !!e.target.checked;
     try {
-      await fetch('/api/monitor/login/config?tk=' + encodeURIComponent(TOKEN), {
+      const r = await fetch('/api/monitor/login/config', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN }, body: JSON.stringify({ parallelByIp: par })
       });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       if (loginMgrData?.config) loginMgrData.config.parallelByIp = par;
       showToast(par ? '🌐 已啟用跨主機／跨出口 IP 並行極速登入' : '🔒 已切換為全體單線錯峰登入');
-    } catch (_) {}
+    } catch (e) { showToast('⚠ 儲存並行設定失敗：' + (e?.message || e), 'err'); }
   };
   if ($('btn-lg-turbo-launch')) $('btn-lg-turbo-launch').onclick = () => {
     const ids = [...loginMgrSelected];
@@ -17832,12 +17965,13 @@
     const ms = Math.max(0, Math.min(15000, Math.round(Number(e.target.value) || 0)));
     e.target.value = String(ms);
     try {
-      await fetch('/api/monitor/login/config?tk=' + encodeURIComponent(TOKEN), {
+      const r = await fetch('/api/monitor/login/config', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN }, body: JSON.stringify({ staggerMs: ms })
       });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       if (loginMgrData?.config) loginMgrData.config.staggerMs = ms;
       showToast('⏱ 已儲存批次登入錯峰間隔：' + ms + ' ms');
-    } catch (_) {}
+    } catch (e) { showToast('⚠ 儲存間隔失敗：' + (e?.message || e), 'err'); }
   };
   if ($('btn-lg-add')) $('btn-lg-add').onclick = () => openLoginEditor(null);
   if ($('btn-lg-ed-cancel')) $('btn-lg-ed-cancel').onclick = closeLoginEditor;
@@ -17869,11 +18003,11 @@
   };
   if ($('btn-lg-auto-on')) $('btn-lg-auto-on').onclick = () => {
     const ids = [...loginMgrSelected];
-    dispatchLoginCmd(ids.length ? { sub: 'toggle-auto', accountIds: ids, on: true, staggerMs: 250 } : { sub: 'toggle-auto', groupTag: loginMgrGroup, on: true, staggerMs: 250 });
+    dispatchLoginCmd(ids.length ? { sub: 'toggle-auto', accountIds: ids, on: true, staggerMs: 250 } : { sub: 'toggle-auto', hostTag: loginMgrHost, groupTag: loginMgrGroup, on: true, staggerMs: 250 });
   };
   if ($('btn-lg-auto-off')) $('btn-lg-auto-off').onclick = () => {
     const ids = [...loginMgrSelected];
-    dispatchLoginCmd(ids.length ? { sub: 'toggle-auto', accountIds: ids, on: false, staggerMs: 250 } : { sub: 'toggle-auto', groupTag: loginMgrGroup, on: false, staggerMs: 250 });
+    dispatchLoginCmd(ids.length ? { sub: 'toggle-auto', accountIds: ids, on: false, staggerMs: 250 } : { sub: 'toggle-auto', hostTag: loginMgrHost, groupTag: loginMgrGroup, on: false, staggerMs: 250 });
   };
   if ($('btn-lg-batch-apply')) $('btn-lg-batch-apply').onclick = async () => {
     const ids = [...loginMgrSelected];
@@ -18449,6 +18583,7 @@
   };
 
   function holoMarkDirty() {
+    holo.dirty = true;
     if (!holo.open) return;
     renderHoloMapPills();
     renderHoloDonut();
@@ -18583,18 +18718,29 @@
     return '#38bdf8';
   }
 
+  const ZH_COLLATOR_HOLO = new Intl.Collator('zh-Hant');
+  const holoMeasureCache = new Map();
+
   function drawHoloFrame(ts) {
     holo.rafId = 0;
     if (!holo.open || document.hidden) return;
+    if (!holo.dragging && !holo.autoSpin && !holo.dirty && holo.lastDrawTs && (ts - holo.lastDrawTs) < 66) {
+      holo.rafId = requestAnimationFrame(drawHoloFrame);
+      return;
+    }
+    holo.dirty = false;
+    holo.lastDrawTs = ts;
     holo.t = ts * 0.001;
     if (holo.autoSpin && !holo.dragging) holo.yaw += 0.0045;
-    holoResizeCanvas();
     const cv = $('holo-canvas');
     if (!cv) return;
+    if (!cv.width || !cv.height) holoResizeCanvas();
     const ctx = cv.getContext('2d');
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = cv.width / dpr;
     const h = cv.height / dpr;
+    holo.stageW = w;
+    holo.stageH = h;
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
@@ -18653,7 +18799,7 @@
     if (holo.mode === 'matrix') {
       const sortedM = visibleChars.slice().sort((a, b) => {
         const sRank = (x) => x.dead ? 9 : (x.pkEnabled ? 8 : (isCharAlert(x) ? 7 : ((x.groupHuntStage || x.followCharStage || x.tripStage) ? 5 : ((x.gameAutoOn || x.edisonAutoOn) ? 4 : 2))));
-        return sRank(b) - sRank(a) || cleanCharName(a.charName).localeCompare(cleanCharName(b.charName), 'zh-Hant');
+        return sRank(b) - sRank(a) || ZH_COLLATOR_HOLO.compare(cleanCharName(a.charName), cleanCharName(b.charName));
       });
       const nM = sortedM.length;
       const cols = Math.max(1, Math.ceil(Math.sqrt(nM * 1.35)));
@@ -18778,10 +18924,12 @@
     }
 
     // Draw animated energy tether beams between Squad Leaders & Members / Followers!
-    const byTabNode = new Map(nodes3d.map(n => [n.c.tabId, n]));
     const leadersByCh = new Map();
+    const byCleanName = new Map();
     for (const n of nodes3d) {
       if (n.c.squadRole === 'leader') leadersByCh.set((n.c.server || 's2') + ':' + (n.c.squadChannel || 1), n);
+      const cn = cleanCharName(n.c.charName);
+      if (cn && !byCleanName.has(cn)) byCleanName.set(cn, n);
     }
     ctx.save();
     ctx.setLineDash([4, 4]);
@@ -18789,7 +18937,7 @@
     for (const n of nodes3d) {
       let targetN = null;
       if (n.c.followCharStage && n.c.followCharTarget) {
-        targetN = nodes3d.find(x => cleanCharName(x.c.charName) === cleanCharName(n.c.followCharTarget));
+        targetN = byCleanName.get(cleanCharName(n.c.followCharTarget)) || null;
       } else if (n.c.squadRole === 'member' && n.c.squadActive) {
         targetN = leadersByCh.get((n.c.server || 's2') + ':' + (n.c.squadChannel || 1));
       }
@@ -18851,13 +18999,21 @@
       // Label
       const nm = cleanCharName(c.charName).slice(0, 9);
       const prefix = c.dead ? '💀' : (c.squadRole === 'leader' ? '👑' : (c.pkEnabled ? '⚔' : ''));
-      ctx.font = (isSel || isHov ? 'bold 11.5px' : '600 10.5px') + ' "Microsoft JhengHei",system-ui';
+      const fullLbl = prefix + nm;
+      const emph = (isSel || isHov) ? 1 : 0;
+      ctx.font = (emph ? 'bold 11.5px' : '600 10.5px') + ' "Microsoft JhengHei",system-ui';
       ctx.textAlign = 'center';
       ctx.fillStyle = 'rgba(6, 12, 24, 0.78)';
-      const txtW = ctx.measureText(prefix + nm).width + 8;
+      const mKey = emph + '|' + fullLbl;
+      let txtW = holoMeasureCache.get(mKey);
+      if (txtW === undefined) {
+        txtW = ctx.measureText(fullLbl).width + 8;
+        if (holoMeasureCache.size > 256) holoMeasureCache.clear();
+        holoMeasureCache.set(mKey, txtW);
+      }
       ctx.fillRect(topP.sx - txtW / 2, topP.sy - rDot - 17, txtW, 14);
       ctx.fillStyle = isSel ? '#7ff7ea' : '#eaf4ff';
-      ctx.fillText(prefix + nm, topP.sx, topP.sy - rDot - 6);
+      ctx.fillText(fullLbl, topP.sx, topP.sy - rDot - 6);
 
       holo.projectedNodes.push({ c, sx: topP.sx, sy: topP.sy, r: Math.max(12, rDot + 6) });
     }
@@ -18909,20 +19065,23 @@
   function updateHoloTooltip(node, mx, my) {
     const tip = $('holo-tip');
     if (!tip) return;
-    if (!node) { tip.classList.remove('show'); return; }
+    if (!node) { tip.classList.remove('show'); holo.lastTipSig = ''; return; }
     const c = node.c;
     const nm = cleanCharName(c.charName);
     const st = c.dead ? '💀 已死亡' : (c.pkEnabled ? ('⚔ PK: ' + (c.pkTargetName || '戰鬥中')) : (c.gameAutoOn ? '🎮 遊戲AUTO' : (c.edisonAutoOn ? '⚡ 修改器AUTO' : '待命中')));
-    tip.innerHTML =
-      '<div class="holo-tip-hd"><span>' + esc(nm) + '</span><span>' + esc(String(c.server || 's2').toUpperCase()) + '</span></div>' +
-      '<div class="holo-tip-row"><span>狀態</span><b>' + esc(st) + '</b></div>' +
-      '<div class="holo-tip-row"><span>HP / MP</span><b>' + num(c.hpPct) + '% / ' + num(c.mpPct) + '%</b></div>' +
-      '<div class="holo-tip-row"><span>位置</span><span>' + esc((c.mapName || '—') + (c.x != null ? (' (' + c.x + ',' + c.y + ')') : '')) + '</span></div>' +
-      '<div class="holo-tip-row"><span>主機 / 時薪</span><span>' + esc((c.remoteNodeLabel || '本機') + ' · ' + fmtN(c.goldPerHour || 0) + '/時') + '</span></div>' +
-      '<div class="holo-tip-hint">左鍵勾選 · 右鍵 360° 轉盤 · Alt+點全體飛來</div>';
-    const stEl = $('holo-stage');
-    const maxL = Math.max(10, (stEl?.clientWidth || 600) - 245);
-    const maxT = Math.max(10, (stEl?.clientHeight || 345) - 138);
+    const tipSig = [c.tabId, nm, c.server, st, num(c.hpPct), num(c.mpPct), c.mapName, c.x, c.y, c.remoteNodeLabel, c.goldPerHour].join('|');
+    if (tipSig !== holo.lastTipSig) {
+      holo.lastTipSig = tipSig;
+      tip.innerHTML =
+        '<div class="holo-tip-hd"><span>' + esc(nm) + '</span><span>' + esc(String(c.server || 's2').toUpperCase()) + '</span></div>' +
+        '<div class="holo-tip-row"><span>狀態</span><b>' + esc(st) + '</b></div>' +
+        '<div class="holo-tip-row"><span>HP / MP</span><b>' + num(c.hpPct) + '% / ' + num(c.mpPct) + '%</b></div>' +
+        '<div class="holo-tip-row"><span>位置</span><span>' + esc((c.mapName || '—') + (c.x != null ? (' (' + c.x + ',' + c.y + ')') : '')) + '</span></div>' +
+        '<div class="holo-tip-row"><span>主機 / 時薪</span><span>' + esc((c.remoteNodeLabel || '本機') + ' · ' + fmtN(c.goldPerHour || 0) + '/時') + '</span></div>' +
+        '<div class="holo-tip-hint">左鍵勾選 · 右鍵 360° 轉盤 · Alt+點全體飛來</div>';
+    }
+    const maxL = Math.max(10, (holo.stageW || 600) - 245);
+    const maxT = Math.max(10, (holo.stageH || 345) - 138);
     tip.style.left = Math.min(maxL, mx + 16) + 'px';
     tip.style.top = Math.min(maxT, Math.max(8, my - 20)) + 'px';
     tip.classList.add('show');
@@ -19789,7 +19948,7 @@
     const remOn = remNodes.filter(n => n.connected).length;
     const bkTime = st.latestBackupAt > 0 ? new Date(st.latestBackupAt).toLocaleString('zh-Hant', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '無';
 
-    // 5 System KPI Cards
+    // 5 System KPI Cards (reuse DOM nodes in place to avoid 1Hz teardown)
     const kpiBox = $('sys-kpis');
     if (kpiBox) {
       const kpis = [
@@ -19799,75 +19958,51 @@
         { lbl: '⚡ WS 與叢集節點', val: num(st.wsSquadTotal) + ' 遊戲 / ' + num(st.wsMonitorTotal) + ' 監控', col: '#34d399', sub: '頻道 ' + num(st.channelCount) + ' · 叢集 1+' + remOn + '/' + remNodes.length + ' 在線' },
         { lbl: '🔐 設定庫與備份', val: num(st.profileCount) + ' 組 · rev #' + num(st.rev), col: '#f7c948', sub: '密鑰 ' + num(st.secretCount) + ' · 金庫 ' + num(st.accountVaultCount) + ' · 備份 ' + num(st.backupCount) + '份 (' + bkTime + ')' }
       ];
-      kpiBox.replaceChildren();
-      for (const k of kpis) {
-        const d = document.createElement('div'); d.className = 'sys-kpi';
-        const l = document.createElement('div'); l.className = 'sys-kpi-lbl'; l.textContent = k.lbl;
-        const v = document.createElement('div'); v.className = 'sys-kpi-val'; v.textContent = k.val; v.style.color = k.col;
-        const sb = document.createElement('div'); sb.className = 'sys-kpi-sub'; sb.textContent = k.sub; sb.title = k.sub;
-        d.append(l, v, sb);
-        kpiBox.appendChild(d);
+      if (!Array.isArray(kpiBox._cards) || kpiBox._cards.length !== kpis.length) {
+        kpiBox.replaceChildren();
+        kpiBox._cards = [];
+        for (let i = 0; i < kpis.length; i++) {
+          const d = document.createElement('div'); d.className = 'sys-kpi';
+          const l = document.createElement('div'); l.className = 'sys-kpi-lbl';
+          const v = document.createElement('div'); v.className = 'sys-kpi-val';
+          const sb = document.createElement('div'); sb.className = 'sys-kpi-sub';
+          d.append(l, v, sb);
+          kpiBox.appendChild(d);
+          kpiBox._cards.push({ l, v, sb });
+        }
+      }
+      for (let i = 0; i < kpis.length; i++) {
+        const k = kpis[i], recK = kpiBox._cards[i];
+        setText(recK.l, k.lbl);
+        setText(recK.v, k.val);
+        if (recK.v.style.color !== k.col) recK.v.style.color = k.col;
+        setText(recK.sb, k.sub);
+        setTitle(recK.sb, k.sub);
       }
     }
 
-    // 4-Host Cluster Matrix
+    // 4-Host Cluster Matrix (reuse node cards when node topology is unchanged so live buttons aren't destroyed)
     const cList = $('sys-cluster-list');
     setText($('sys-cluster-sub'), '本機 ＋ ' + remOn + '/' + remNodes.length + ' 遠端在線');
     if (cList) {
-      cList.replaceChildren();
-      const addNodeCard = (info) => {
-        const card = document.createElement('div');
-        card.className = 'sys-node' + (info.ok ? '' : (info.reconn ? ' warn' : ' bad'));
-        const top = document.createElement('div'); top.className = 'sys-node-top';
-        const nm = document.createElement('span'); nm.textContent = info.title;
-        const stSp = document.createElement('span'); stSp.style.marginLeft = 'auto';
-        stSp.style.color = info.ok ? '#34d399' : (info.reconn ? '#f7c948' : '#ff6b63');
-        stSp.textContent = (info.ok ? '🟢 在線' : (info.reconn ? '🟠 重連中' : '🔴 離線')) + ' · ' + info.chars + '角';
-        const vSp = document.createElement('span');
-        vSp.style.color = info.verOk ? '#6ee7b7' : '#fdba74';
-        vSp.textContent = (info.verOk ? '✅ ' : '⚠ ') + String(info.ver || '—').replace('-gemini', '');
-        top.append(nm, stSp, vSp);
-        if (info.nodeId) {
-          const rBtn = document.createElement('button');
-          rBtn.type = 'button'; rBtn.className = 'btn sm'; rBtn.textContent = '🔌 重連';
-          rBtn.title = '重建 SSH 隧道與 WebSocket 橋接';
-          rBtn.onclick = () => runWebSystemAction('reconnect-node', info.nodeId);
-          const btn = document.createElement('button');
-          btn.type = 'button'; btn.className = 'btn sm'; btn.textContent = '🔄 同步';
-          btn.onclick = () => runWebSystemAction('force-peer-sync', info.nodeId);
-          top.append(rBtn, btn);
-        }
-        if (info.connTxt) {
-          const cSub = document.createElement('div'); cSub.className = 'sys-node-sub'; cSub.style.color = '#7dd3fc';
-          cSub.textContent = info.connTxt;
-          card.append(top, cSub);
-        } else {
-          card.append(top);
-        }
-        const sub = document.createElement('div'); sub.className = 'sys-node-sub';
-        sub.textContent = '🌐 IP：' + info.ip + ' ｜ ' + info.syncTxt;
-        card.append(sub);
-        if (info.err) {
-          const er = document.createElement('div'); er.className = 'sys-node-sub'; er.style.color = '#fca5a5';
-          er.textContent = '⚠ ' + info.err;
-          card.appendChild(er);
-        }
-        cList.appendChild(card);
-      };
       const localChars = allChars.filter(c => !c.remoteNodeId).length;
-      addNodeCard({
+      const nodeInfos = [{
+        key: '__local__',
         title: '💻 本機主控中樞',
         ok: !latestSnap?.monitorExpired, reconn: !!latestSnap?.monitorExpired, chars: localChars, ver, verOk: true,
         ip: st.nodePublicIp || '127.0.0.1',
         connTxt: wsOk ? ('⚡ 本機 WS ' + (rttMs > 0 ? (rttMs + 'ms') : '已連線')) : latestSnap?.monitorExpired ? '🔴 中樞快照過期' : '🟠 HTTP 備援輪詢中',
-        syncTxt: '主同步庫 rev #' + num(st.rev) + ' · 備份 ' + num(st.backupCount) + ' 份'
-      });
+        syncTxt: '主同步庫 rev #' + num(st.rev) + ' · 備份 ' + num(st.backupCount) + ' 份',
+        err: '',
+        nodeId: ''
+      }];
       for (const n of remNodes) {
         const ps = n.profileSync;
         const ago = ps?.lastSyncAt > 0 ? (Math.max(0, Math.round((Date.now() - ps.lastSyncAt) / 1000)) + 's前') : '待同步';
         const rttStr = num(n.rttAvgMs) > 0 ? (num(n.rttMs) + 'ms(均' + num(n.rttAvgMs) + 'ms)') : (num(n.rttMs) > 0 ? (num(n.rttMs) + 'ms') : '測速中');
         const trLbl = n.transport === 'ws' ? '⚡ WS Delta' : (n.transport === 'http' ? '🟠 HTTP 備援' : (n.transport === 'reconnecting' ? '🔄 重連中' : '🔴 離線'));
-        addNodeCard({
+        nodeInfos.push({
+          key: String(n.id),
           title: '☁ ' + (n.label || n.id),
           ok: !!n.connected, reconn: !!n.reconnecting, chars: num(n.charCount),
           ver: n.serverVersion || '—', verOk: !!n.serverVersion && n.serverVersion === ver,
@@ -19877,6 +20012,53 @@
           err: n.lastError || '',
           nodeId: n.id
         });
+      }
+      const topoSig = nodeInfos.map(x => x.key).join('|');
+      if (cList._topoSig !== topoSig || !Array.isArray(cList._cards) || cList._cards.length !== nodeInfos.length) {
+        cList._topoSig = topoSig;
+        cList.replaceChildren();
+        cList._cards = [];
+        for (const info of nodeInfos) {
+          const card = document.createElement('div');
+          const top = document.createElement('div'); top.className = 'sys-node-top';
+          const nm = document.createElement('span');
+          const stSp = document.createElement('span'); stSp.style.marginLeft = 'auto';
+          const vSp = document.createElement('span');
+          top.append(nm, stSp, vSp);
+          if (info.nodeId) {
+            const nid = info.nodeId;
+            const rBtn = document.createElement('button');
+            rBtn.type = 'button'; rBtn.className = 'btn sm'; rBtn.textContent = '🔌 重連';
+            rBtn.title = '重建 SSH 隧道與 WebSocket 橋接';
+            rBtn.onclick = () => runWebSystemAction('reconnect-node', nid);
+            const btn = document.createElement('button');
+            btn.type = 'button'; btn.className = 'btn sm'; btn.textContent = '🔄 同步';
+            btn.onclick = () => runWebSystemAction('force-peer-sync', nid);
+            top.append(rBtn, btn);
+          }
+          const cSub = document.createElement('div'); cSub.className = 'sys-node-sub'; cSub.style.color = '#7dd3fc';
+          const sub = document.createElement('div'); sub.className = 'sys-node-sub';
+          const er = document.createElement('div'); er.className = 'sys-node-sub'; er.style.color = '#fca5a5';
+          card.append(top, cSub, sub, er);
+          cList.appendChild(card);
+          cList._cards.push({ card, nm, stSp, vSp, cSub, sub, er });
+        }
+      }
+      for (let i = 0; i < nodeInfos.length; i++) {
+        const info = nodeInfos[i], rc = cList._cards[i];
+        setClass(rc.card, 'sys-node' + (info.ok ? '' : (info.reconn ? ' warn' : ' bad')));
+        setText(rc.nm, info.title);
+        const stCol = info.ok ? '#34d399' : (info.reconn ? '#f7c948' : '#ff6b63');
+        if (rc.stSp.style.color !== stCol) rc.stSp.style.color = stCol;
+        setText(rc.stSp, (info.ok ? '🟢 在線' : (info.reconn ? '🟠 重連中' : '🔴 離線')) + ' · ' + info.chars + '角');
+        const vCol = info.verOk ? '#6ee7b7' : '#fdba74';
+        if (rc.vSp.style.color !== vCol) rc.vSp.style.color = vCol;
+        setText(rc.vSp, (info.verOk ? '✅ ' : '⚠ ') + String(info.ver || '—').replace('-gemini', ''));
+        setDisp(rc.cSub, info.connTxt ? '' : 'none');
+        if (info.connTxt) setText(rc.cSub, info.connTxt);
+        setText(rc.sub, '🌐 IP：' + info.ip + ' ｜ ' + info.syncTxt);
+        setDisp(rc.er, info.err ? '' : 'none');
+        if (info.err) setText(rc.er, '⚠ ' + info.err);
       }
     }
 
@@ -19901,14 +20083,18 @@
       ];
       const fails = checks.filter(x => !x.ok).length;
       const bEl = $('sys-sec-badge');
-      if (bEl) { bEl.textContent = fails === 0 ? '✅ 7/7 全數達標' : ('⚠ ' + fails + ' 項待處理'); bEl.style.color = fails === 0 ? '#34d399' : '#fb923c'; }
-      sList.replaceChildren();
-      for (const ch of checks) {
-        const r = document.createElement('div'); r.className = 'sys-sec-row' + (ch.ok ? '' : ' bad');
-        const t = document.createElement('div'); t.style.fontWeight = '750'; t.style.color = ch.ok ? '#dcfce7' : '#fecdd3'; t.textContent = (ch.ok ? '✅ ' : '🚨 ') + ch.t;
-        const d = document.createElement('div'); d.style.fontSize = '10.5px'; d.style.color = ch.ok ? '#8faac9' : '#fda4af'; d.style.marginTop = '1px'; d.textContent = ch.d;
-        r.append(t, d);
-        sList.appendChild(r);
+      if (bEl) { setText(bEl, fails === 0 ? '✅ 7/7 全數達標' : ('⚠ ' + fails + ' 項待處理')); const bc = fails === 0 ? '#34d399' : '#fb923c'; if (bEl.style.color !== bc) bEl.style.color = bc; }
+      const secSig = checks.map(c => (c.ok ? '1' : '0') + ':' + c.d).join('|');
+      if (sList._secSig !== secSig) {
+        sList._secSig = secSig;
+        sList.replaceChildren();
+        for (const ch of checks) {
+          const r = document.createElement('div'); r.className = 'sys-sec-row' + (ch.ok ? '' : ' bad');
+          const t = document.createElement('div'); t.style.fontWeight = '750'; t.style.color = ch.ok ? '#dcfce7' : '#fecdd3'; t.textContent = (ch.ok ? '✅ ' : '🚨 ') + ch.t;
+          const d = document.createElement('div'); d.style.fontSize = '10.5px'; d.style.color = ch.ok ? '#8faac9' : '#fda4af'; d.style.marginTop = '1px'; d.textContent = ch.d;
+          r.append(t, d);
+          sList.appendChild(r);
+        }
       }
     }
 
@@ -19947,6 +20133,9 @@
     const tb = $('atk-bl-tbody');
     if (!tb || !$('atk-bl-modal')?.classList.contains('open')) return;
     const q = String($('atk-bl-search')?.value || '').trim().toLowerCase();
+    const blSig = q + '|' + cnt + '|' + hits + '|' + num(attackerBlState?.updatedAt) + '|' + items.map(x => (x?.name || '') + ':' + num(x?.hitCount) + ':' + num(x?.lastAt) + ':' + (x?.note || '')).join('|');
+    if (tb._blSig === blSig) return;
+    tb._blSig = blSig;
     tb.replaceChildren();
     const filtered = items.filter(it => {
       if (!it || !it.name) return false;
@@ -20022,7 +20211,7 @@
   }
   async function postAttackerBl(body) {
     try {
-      const r = await fetch('/api/monitor/attacker-blacklist?tk=' + encodeURIComponent(TOKEN), {
+      const r = await fetch('/api/monitor/attacker-blacklist', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN }, body: JSON.stringify(body)
       });
       const d = await r.json();
@@ -20145,8 +20334,10 @@
   function checkMonitorConnection() {
     if (document.hidden || monitorSuspended) return;
     if (wsOk && Date.now() - lastSnapshotAt > 10000) failWs(ws);
-    expireSilentSnapshot();
-    if (!wsOk) pullHttpSnapshot();
+    if (!(wsResyncInFlight && ws && ws.readyState === 1)) {
+      expireSilentSnapshot();
+      if (!wsOk) pullHttpSnapshot();
+    }
   }
   let monitorWatchdog = setInterval(checkMonitorConnection, 2500);
   window.addEventListener('online', () => {
@@ -20164,6 +20355,9 @@
     clearInterval(monitorWatchdog);
     if (snapRafId) cancelAnimationFrame(snapRafId);
     snapRafId = 0;
+    if (typeof holo === 'object' && holo && holo.rafId) { cancelAnimationFrame(holo.rafId); holo.rafId = 0; }
+    if (typeof logTimer !== 'undefined' && logTimer) { clearInterval(logTimer); logTimer = null; }
+    if (typeof aiLivePollTimer !== 'undefined' && aiLivePollTimer) { clearInterval(aiLivePollTimer); aiLivePollTimer = null; }
     pendingSnap = null;
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     cancelHttpPoll();

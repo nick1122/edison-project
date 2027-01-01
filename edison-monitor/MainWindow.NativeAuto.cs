@@ -171,7 +171,11 @@ public partial class MainWindow
         if (patch.TryGetValue("sections", out var secsObj) && secsObj is List<string> sList && sList.Count == 0)
             return "⚠ 請至少勾選 1 個要套用的設定分區！";
 
-        var sendPayload = new Dictionary<string, object?>(patch) { ["startGameAuto"] = alsoStartGameAuto };
+        var sendPayload = new Dictionary<string, object?>(patch)
+        {
+            ["startGameAuto"] = alsoStartGameAuto,
+            ["persistActive"] = persistAsActive
+        };
         // Capture pre-dispatch snapshots per target character for 1-click rollback
         var snapTargets = scopedOverride
             ?? (ReferenceEquals(MainTabs?.SelectedItem, NativeAutoTabItem)
@@ -632,7 +636,7 @@ public partial class MainWindow
         int okCnt = 0, failCnt = 0;
         foreach (var (tabId, _, snap) in snaps)
         {
-            var payload = new Dictionary<string, object?>(snap) { ["startGameAuto"] = false };
+            var payload = new Dictionary<string, object?>(snap) { ["startGameAuto"] = false, ["persistActive"] = false };
             var res = await SendServerControlAsync("native-auto-settings", new[] { tabId }, skipPk: false, staggerMs: 0, payload: payload);
             if (res?.Ok == true && res.DispatchedCount > 0) okCnt++;
             else failCnt++;

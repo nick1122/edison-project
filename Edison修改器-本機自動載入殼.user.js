@@ -83,6 +83,7 @@
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const tabOwnerId = makeNonce();
+  const HOT_UPDATE_CAP = makeNonce();
 
   const gmGet = (k, d) => {
     try { return typeof GM_getValue === 'function' ? GM_getValue(k, d) : d; } catch (_) { return d; }
@@ -123,15 +124,34 @@
     return m ? m[1] : String(fallback || '');
   };
   const parseSemver = (v) => {
-    const m = /(\d+)\.(\d+)\.(\d+)(?:[^\d]*(\d+))?/.exec(String(v || ''));
-    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4] || 0)] : null;
+    const m = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(v || ''));
+    if (!m) return null;
+    const pre = m[4] ? m[4].split(/[.-]/).filter(Boolean) : [];
+    return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre };
   };
   const compareSemver = (a, b) => {
     const pa = parseSemver(a);
     const pb = parseSemver(b);
     if (!pa || !pb) return 0;
-    for (let i = 0; i < 4; i++) {
-      if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+    if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+    if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+    if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+    if (!pa.pre.length && !pb.pre.length) return 0;
+    if (!pa.pre.length) return 1;
+    if (!pb.pre.length) return -1;
+    const len = Math.max(pa.pre.length, pb.pre.length);
+    for (let i = 0; i < len; i++) {
+      const sa = pa.pre[i], sb = pb.pre[i];
+      if (sa === undefined) return -1;
+      if (sb === undefined) return 1;
+      const ma = /^([A-Za-z]*)(\d+)$/.exec(sa);
+      const mb = /^([A-Za-z]*)(\d+)$/.exec(sb);
+      if (ma && mb && ma[1].toLowerCase() === mb[1].toLowerCase()) {
+        const na = Number(ma[2]), nb = Number(mb[2]);
+        if (na !== nb) return na > nb ? 1 : -1;
+      } else if (sa !== sb) {
+        return sa > sb ? 1 : -1;
+      }
     }
     return 0;
   };
@@ -287,13 +307,31 @@
     throw new Error('inline script 編譯握手未完成（可能頁面停用 inline script 或腳本語法異常）');
   }
 
-  const isAllowedLocalXhrUrl = (u) => {
+  const resolveAllowedLocalXhrUrl = (u) => {
+    if (typeof u !== 'string' || !u) return '';
     try {
-      const parsed = new URL(String(u || ''), activeBaseUrl);
-      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]');
-    } catch (_) { return false; }
+      const parsed = new URL(u, activeBaseUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      if (parsed.pathname.startsWith('/install/')) return '';
+      const allowedOrigins = new Set();
+      const addPair = (raw) => {
+        if (!raw) return;
+        try {
+          const o = new URL(String(raw));
+          if (o.hostname !== '127.0.0.1' && o.hostname !== 'localhost' && o.hostname !== '[::1]') return;
+          allowedOrigins.add(o.origin);
+          if (o.hostname === '127.0.0.1') { o.hostname = 'localhost'; allowedOrigins.add(o.origin); }
+          else if (o.hostname === 'localhost') { o.hostname = '127.0.0.1'; allowedOrigins.add(o.origin); }
+        } catch (_) {}
+      };
+      addPair(activeBaseUrl);
+      addPair(BASE_URL);
+      addPair(altLoopbackUrl);
+      if (cachedCfg && cachedCfg.url) addPair(cachedCfg.url);
+      return allowedOrigins.has(parsed.origin) ? parsed.href : '';
+    } catch (_) { return ''; }
   };
+  const isAllowedLocalXhrUrl = (u) => !!resolveAllowedLocalXhrUrl(u);
 
   async function computeSha1Hex(text) {
     try {
@@ -307,24 +345,47 @@
   }
 
   const scopedGet = typeof GM_getValue === 'function'
-    ? (k, d) => (isLoaderPrivateKey(k) ? d : GM_getValue(k, d))
+    ? (k, d) => ((typeof k !== 'string' || isLoaderPrivateKey(k)) ? d : GM_getValue(k, d))
     : undefined;
   const scopedSet = typeof GM_setValue === 'function'
-    ? (k, v) => { if (!isLoaderPrivateKey(k)) return GM_setValue(k, v); }
+    ? (k, v) => { if (typeof k === 'string' && !isLoaderPrivateKey(k)) return GM_setValue(k, v); }
     : undefined;
   const scopedDel = typeof GM_deleteValue === 'function'
-    ? (k) => { if (!isLoaderPrivateKey(k)) return GM_deleteValue(k); }
+    ? (k) => { if (typeof k === 'string' && !isLoaderPrivateKey(k)) return GM_deleteValue(k); }
     : undefined;
   const scopedWatch = typeof GM_addValueChangeListener === 'function'
-    ? (k, cb) => (isLoaderPrivateKey(k) ? 0 : GM_addValueChangeListener(k, cb))
+    ? (k, cb) => ((typeof k !== 'string' || isLoaderPrivateKey(k)) ? 0 : GM_addValueChangeListener(k, cb))
     : undefined;
   const scopedXhr = typeof GM_xmlhttpRequest === 'function'
     ? (details) => {
-        if (!details || typeof details !== 'object' || !isAllowedLocalXhrUrl(details.url)) {
+        const safeUrl = (details && typeof details === 'object') ? resolveAllowedLocalXhrUrl(details.url) : '';
+        if (!safeUrl) {
           try { details?.onerror?.(new Error('BLOCKED_NON_LOCAL_XHR')); } catch (_) {}
           return { abort() {} };
         }
-        return GM_xmlhttpRequest(details);
+        const safeHeaders = {};
+        if (details.headers && typeof details.headers === 'object') {
+          for (const [hk, hv] of Object.entries(details.headers)) {
+            if (typeof hk !== 'string' || typeof hv !== 'string') continue;
+            if (hk.toLowerCase() === 'x-edison-loader') continue;
+            safeHeaders[hk] = hv;
+          }
+        }
+        const cloned = {
+          method: typeof details.method === 'string' ? details.method : 'GET',
+          url: safeUrl,
+          headers: safeHeaders,
+          ...(details.data !== undefined ? { data: details.data } : {}),
+          ...(typeof details.timeout === 'number' ? { timeout: details.timeout } : {}),
+          ...(typeof details.responseType === 'string' ? { responseType: details.responseType } : {}),
+          ...(typeof details.nocache === 'boolean' ? { nocache: details.nocache } : {}),
+          ...(typeof details.onload === 'function' ? { onload: details.onload } : {}),
+          ...(typeof details.onerror === 'function' ? { onerror: details.onerror } : {}),
+          ...(typeof details.ontimeout === 'function' ? { ontimeout: details.ontimeout } : {}),
+          ...(typeof details.onabort === 'function' ? { onabort: details.onabort } : {}),
+          ...(typeof details.onprogress === 'function' ? { onprogress: details.onprogress } : {})
+        };
+        return GM_xmlhttpRequest(cloned);
       }
     : undefined;
 
@@ -516,10 +577,11 @@
       gmSet(CODE_KEY, code);
     }
     if (meta && typeof meta === 'object') {
+      const parsedVer = extractVersion(code, '');
       const normalized = {
-        version: String(meta.version || extractVersion(code, 'latest')),
+        version: String(parsedVer || meta.version || 'latest'),
         sha1: nextSha,
-        coreAbi: String(meta.coreAbi || extractCoreAbi(code, '')),
+        coreAbi: String(extractCoreAbi(code, '') || meta.coreAbi || ''),
         size: code.length,
         updatedAt: Number(meta.updatedAt) || Date.now()
       };
@@ -574,10 +636,19 @@
         throw new Error('下載的腳本內容不完整（長度 ' + (code ? code.length : 0) + '）');
       }
       const actualSha = await computeSha1Hex(code);
-      if (actualSha && wantSha && actualSha !== wantSha) {
-        throw new Error('腳本 SHA-1 校驗不符（預期 ' + wantSha.slice(0, 8) + '，實得 ' + actualSha.slice(0, 8) + '）');
+      if (wantSha && ((!actualSha && typeof crypto !== 'undefined' && crypto.subtle) || (actualSha && actualSha !== wantSha))) {
+        throw new Error('腳本 SHA-1 校驗不符（預期 ' + wantSha.slice(0, 8) + '，實得 ' + (actualSha || 'empty').slice(0, 8) + '）');
       }
-      return { code, fromSharedCache: false };
+      const resolvedSha = actualSha || wantSha;
+      const nextMeta = {
+        version: String(meta.version || extractVersion(code, 'latest')),
+        sha1: resolvedSha,
+        coreAbi: String(meta.coreAbi || extractCoreAbi(code, '')),
+        size: code.length,
+        updatedAt: Date.now()
+      };
+      persistCache(code, nextMeta);
+      return { code, actualSha: resolvedSha, meta: nextMeta, fromSharedCache: false };
     } finally {
       try {
         const curLock = readJson(DL_LOCK_KEY);
@@ -622,10 +693,14 @@
       acts.push({
         label: '⚡ 免重整熱更新',
         onClick: async () => {
+          if (applyingSha) return;
+          if (deferredHotTimer) { clearTimeout(deferredHotTimer); deferredHotTimer = 0; }
           removeBanner();
+          const tgtSha = String(nextMeta.sha1 || '').toLowerCase();
+          applyingSha = tgtSha || 'manual';
           try {
             const rt = pageWin[ACTIVE_RT_SYM];
-            const r = await rt.hotUpdate({ codeOverride: code, metaOverride: nextMeta, force: true, via: 'local-loader-banner' });
+            const r = await rt.hotUpdate({ codeOverride: code, metaOverride: nextMeta, _loaderCap: HOT_UPDATE_CAP, force: true, via: 'local-loader-banner' });
             if (r && (r.swapped || r.ok)) {
               markRunning(code, nextMeta);
             } else if (r && !r.swapped && !r.ok) {
@@ -633,6 +708,8 @@
             }
           } catch (e) {
             showBanner({ tone: 'err', title: '✗ 熱更新異常', message: String(e?.message || e), autoHideMs: 8000 });
+          } finally {
+            if (applyingSha === (tgtSha || 'manual')) applyingSha = '';
           }
         }
       });
@@ -653,7 +730,11 @@
   async function applyUpdateToRunningTab(code, nextMeta, opts) {
     const targetSha = String(nextMeta.sha1 || '').toLowerCase();
     if (!targetSha || runningState.sha1 === targetSha) return { ok: true, skipped: true };
-    if (applyingSha === targetSha) return { ok: false, busy: true };
+    if (applyingSha) {
+      pendingUpdate = { code, meta: nextMeta };
+      return { ok: false, busy: true };
+    }
+    if (deferredHotTimer) { clearTimeout(deferredHotTimer); deferredHotTimer = 0; }
     applyingSha = targetSha;
     pendingUpdate = { code, meta: nextMeta };
     try {
@@ -689,8 +770,10 @@
         // Small anti-herd jitter when propagated across 10-30 tabs simultaneously
         if (opts?.staggerMs > 0) await sleep(opts.staggerMs);
         if (runningState.sha1 === targetSha) return { ok: true, skipped: true };
+        if (pendingUpdate && String(pendingUpdate.meta?.sha1 || '').toLowerCase() !== targetSha) return { ok: true, skipped: true };
+        if (runningState.version && nextMeta.version && compareSemver(nextMeta.version, runningState.version) < 0) return { ok: true, skipped: true };
         try {
-          const r = await rt.hotUpdate({ codeOverride: code, metaOverride: nextMeta, force: true, via: opts?.via || 'local-loader-auto' });
+          const r = await rt.hotUpdate({ codeOverride: code, metaOverride: nextMeta, _loaderCap: HOT_UPDATE_CAP, force: true, via: opts?.via || 'local-loader-auto' });
           if (r && (r.swapped || r.ok)) {
             markRunning(code, nextMeta);
             showBanner({
@@ -710,10 +793,19 @@
       return { ok: true, prompted: true };
     } finally {
       if (applyingSha === targetSha) applyingSha = '';
+      const queued = pendingUpdate;
+      const queuedSha = String(queued?.meta?.sha1 || '').toLowerCase();
+      if (!applyingSha && queued && queuedSha && queuedSha !== targetSha && queuedSha !== runningState.sha1) {
+        setTimeout(() => {
+          if (!applyingSha && pendingUpdate && String(pendingUpdate.meta?.sha1 || '').toLowerCase() === queuedSha && queuedSha !== runningState.sha1) {
+            applyUpdateToRunningTab(pendingUpdate.code, pendingUpdate.meta, {}).catch(() => {});
+          }
+        }, 50);
+      }
     }
   }
 
-  async function fetchFromGithubBackup() {
+  async function fetchFromGithubBackup(opts) {
     const code = await gmFetchAbsolute(GITHUB_FALLBACK_URL + '?t=' + Date.now(), {}, 20000);
     if (!code || code.length < 50000 || !SCRIPT_INTEGRITY_RE.test(code)) {
       throw new Error('GitHub 備援腳本內容不完整（長度 ' + (code ? code.length : 0) + '）');
@@ -727,6 +819,9 @@
       updatedAt: Date.now()
     };
     persistCache(code, meta);
+    if (opts && opts.returnCodeOnly) {
+      return { ok: true, code, version: meta.version, sha1: meta.sha1, coreAbi: meta.coreAbi };
+    }
     if (!booted) {
       removeBanner();
       const mainAlreadyInDom = !!(document.querySelector && document.querySelector('script[src*="/js/main"]'));
@@ -780,9 +875,10 @@
 
   try {
     Object.defineProperty(pageWin, LOADER_API_SYM, {
-      value: {
+      value: Object.freeze({
         loader: 'local',
         version: LOADER_VERSION,
+        verifyHotCap: (cap) => typeof cap === 'string' && cap === HOT_UPDATE_CAP,
         compile: compileViaInlineScript,
         invokeCompiled: (fn, syncCfg) => invokeCompiledEdison(fn, syncCfg || cachedCfg),
         notifyRunning: (info) => {
@@ -821,8 +917,8 @@
           const meta = JSON.parse(metaRaw);
           if (!meta || meta.ok !== true || !meta.sha1) return { ok: false, error: '伺服器回傳格式無效' };
           applySyncCfg(meta.syncCfg);
-          const { code } = await fetchCodeCoalesced(meta, { forceRedownload: !!(opts && opts.forceRedownload) });
-          const actualSha = (await computeSha1Hex(code)) || String(meta.sha1).toLowerCase();
+          const { code, actualSha: coalescedSha, fromSharedCache } = await fetchCodeCoalesced(meta, { forceRedownload: !!(opts && opts.forceRedownload) });
+          const actualSha = coalescedSha || (await computeSha1Hex(code)) || String(meta.sha1).toLowerCase();
           const resultMeta = {
             version: String(meta.version || extractVersion(code, 'latest')),
             sha1: actualSha,
@@ -830,7 +926,7 @@
             size: code.length,
             syncCfg: meta.syncCfg || cachedCfg || null
           };
-          persistCache(code, resultMeta);
+          if (fromSharedCache) cachedMeta = resultMeta;
           return { ok: true, code, meta: resultMeta };
         },
         hotUpdate: (opts) => {
@@ -840,10 +936,10 @@
           }
           return rt.hotUpdate(opts || {});
         }
-      },
-      configurable: true,
+      }),
+      configurable: false,
       enumerable: false,
-      writable: true
+      writable: false
     });
   } catch (_) {}
 
@@ -941,20 +1037,16 @@
         return { ok: true, updated: false, skippedDowngrade: true, version: runningState.version, sha1: runningState.sha1 };
       }
 
-      const { code, fromSharedCache } = await fetchCodeCoalesced(meta, { forceRedownload: !!opts.forceRedownload });
-      const actualSha = (await computeSha1Hex(code)) || targetSha;
-      const nextMeta = {
+      const { code, actualSha: coalescedSha, meta: coalescedMeta, fromSharedCache } = await fetchCodeCoalesced(meta, { forceRedownload: !!opts.forceRedownload });
+      const actualSha = coalescedSha || (await computeSha1Hex(code)) || targetSha;
+      const nextMeta = coalescedMeta || {
         version: String(meta.version || extractVersion(code, 'latest')),
         sha1: actualSha,
         coreAbi: String(meta.coreAbi || extractCoreAbi(code, '')),
         size: code.length,
         updatedAt: Date.now()
       };
-      if (!fromSharedCache || opts.forceRedownload) {
-        persistCache(code, nextMeta);
-      } else {
-        cachedMeta = nextMeta;
-      }
+      if (fromSharedCache) cachedMeta = nextMeta;
 
       if (!booted) {
         removeBanner();

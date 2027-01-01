@@ -398,23 +398,29 @@ public partial class CharSpotEditorWindow : Window
     private void UseCurPrimary_Click(object sender, RoutedEventArgs e)
     {
         if (!_char.MapId.HasValue) { MessageBox.Show("此角色目前沒有有效座標。", "提示"); return; }
+        var cur = ReadPrimary();
         FillPrimary(new CharSpotDest
         {
             SpotName = string.IsNullOrWhiteSpace(_char.MapName) ? $"地圖 {_char.MapId}" : _char.MapName,
             MapId = _char.MapId, X = _char.X, Y = _char.Y,
             ToiFloor = _char.MapId is >= 101 and <= 200 ? _char.MapId.Value - 100 : 0,
-            AutoMode = _char.EdisonAutoOn ? "edison" : "game", PatrolRadius = 16, ArriveRadius = 2
+            AutoMode = _char.EdisonAutoOn ? "edison" : "game", PatrolRadius = cur?.PatrolRadius ?? 16, ArriveRadius = cur?.ArriveRadius ?? 2,
+            NativeAutoPreset = cur?.NativeAutoPreset ?? "",
+            NativeAutoConfig = cur?.NativeAutoConfig
         });
     }
 
     private void UseCurBackup_Click(object sender, RoutedEventArgs e)
     {
         if (!_char.MapId.HasValue) { MessageBox.Show("此角色目前沒有有效座標。", "提示"); return; }
+        var cur = ReadBackup();
         FillBackup(new CharSpotDest
         {
             Enabled = true, SpotName = string.IsNullOrWhiteSpace(_char.MapName) ? $"地圖 {_char.MapId}" : _char.MapName,
             MapId = _char.MapId, X = _char.X, Y = _char.Y,
-            AutoMode = _char.EdisonAutoOn ? "edison" : "game", PatrolRadius = 16
+            AutoMode = _char.EdisonAutoOn ? "edison" : "game", PatrolRadius = cur?.PatrolRadius ?? 16,
+            NativeAutoPreset = cur?.NativeAutoPreset ?? "",
+            NativeAutoConfig = cur?.NativeAutoConfig
         });
         ChkBackupEn.IsChecked = true;
         BackupFieldsPanel.Opacity = 1.0;
@@ -438,7 +444,7 @@ public partial class CharSpotEditorWindow : Window
         RenderFavs();
     }
 
-    private async void SaveGlobalFavBtn_Click(object sender, RoutedEventArgs e)
+    private async void SaveGlobalFavBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         if (_onSaveGlobalCustomAsync == null) return;
         var p = ReadPrimary();
@@ -454,7 +460,7 @@ public partial class CharSpotEditorWindow : Window
             }
         }
         finally { SaveGlobalFavBtn.IsEnabled = true; }
-    }
+    }, "儲存全域常用練功點");
 
     private void CopyFromCharCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -471,6 +477,11 @@ public partial class CharSpotEditorWindow : Window
                 ChkBackupEn.IsChecked = true;
                 BackupFieldsPanel.Opacity = 1.0;
             }
+            else
+            {
+                ChkBackupEn.IsChecked = false;
+                BackupFieldsPanel.Opacity = 0.52;
+            }
             SelectComboTag(OnLimitCombo, src.OnLimitAction ?? "rest");
             SelectComboTag(RoutePolicyCombo, string.IsNullOrWhiteSpace(src.RoutePolicy) ? "retry-2-switch" : src.RoutePolicy);
             ChkPvpSwitchBackup.IsChecked = src.SwitchBackupOnPvpTown;
@@ -483,6 +494,16 @@ public partial class CharSpotEditorWindow : Window
             DelayBox.Text = src.RetryDelaySec?.ToString() ?? "";
             MinHpBox.Text = src.MinHpToReturnPct.ToString();
             MinGoldBox.Text = src.MinGoldToDepart.ToString();
+            if (ChkCountLeashAsDrift != null) ChkCountLeashAsDrift.IsChecked = src.CountLeashAsDrift;
+            if (MinMpBox != null) MinMpBox.Text = src.MinMpToReturnPct.ToString();
+            if (MaxWeightBox != null) MaxWeightBox.Text = src.MaxWeightToDepartPct.ToString();
+            if (LowYieldMinBox != null) LowYieldMinBox.Text = src.LowYieldFailoverMin.ToString();
+            if (MaxCrowdBox != null) MaxCrowdBox.Text = src.MaxCrowdPlayers.ToString();
+            if (CrowdMinBox != null) CrowdMinBox.Text = Math.Max(1, src.CrowdFailoverMin).ToString();
+            if (EvadeHostilesBox != null) EvadeHostilesBox.Text = src.EvadeHostilesCount.ToString();
+            if (RotateMinBox != null) RotateMinBox.Text = src.RotateIntervalMin.ToString();
+            if (MinHpPotsBox != null) MinHpPotsBox.Text = src.MinHpPotsToDepart.ToString();
+            if (MinTpScrollsBox != null) MinTpScrollsBox.Text = src.MinTpScrollsToDepart.ToString();
             ChkSched.IsChecked = src.ScheduleEnabled;
             HoursBox.Text = string.IsNullOrWhiteSpace(src.ActiveHours) ? "00:00-24:00" : src.ActiveHours;
             if (!string.IsNullOrWhiteSpace(src.GroupTag)) GroupBox.Text = src.GroupTag;
@@ -520,7 +541,7 @@ public partial class CharSpotEditorWindow : Window
         else if (preset == "guardfree")
         {
             SelectComboTag(DriftModeCombo, "guard-free");
-            DriftBox.Text = "28";
+            DriftBox.Text = "0";
             FreeHuntMinBox.Text = "10";
             ChkCountLeashAsDrift.IsChecked = false;
             ChkPvpSwitchBackup.IsChecked = false;
@@ -714,9 +735,9 @@ public partial class CharSpotEditorWindow : Window
         }
     }
 
-    private async void SaveOnlyBtn_Click(object sender, RoutedEventArgs e) => await SubmitAsync(false);
-    private async void SaveGoBtn_Click(object sender, RoutedEventArgs e) => await SubmitAsync(true);
-    private async void SaveApplyCheckedBtn_Click(object sender, RoutedEventArgs e) => await SubmitAsync(false, alsoCopyToChecked: true);
+    private async void SaveOnlyBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(() => SubmitAsync(false), "儲存練功點設定");
+    private async void SaveGoBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(() => SubmitAsync(true), "儲存並出發練功點");
+    private async void SaveApplyCheckedBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(() => SubmitAsync(false, alsoCopyToChecked: true), "儲存並套用至勾選角色");
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
@@ -739,18 +760,18 @@ public partial class CharSpotEditorWindow : Window
         }
     }
 
-    private async void ClearBtn_Click(object sender, RoutedEventArgs e)
+    private async void ClearBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         if (MessageBox.Show($"確定要清除「{Fmt.CleanCharName(_char.CharName)}」的專屬練功點嗎？", "確認清除", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         var ck = string.IsNullOrWhiteSpace(_char.CharKey) ? _char.TabId : _char.CharKey;
         if (await _onSaveAsync(new Dictionary<string, object?> { ["charKey"] = ck, ["remove"] = true })) Close();
-    }
+    }, "清除專屬練功點");
 
-    private async void ResetTrackBtn_Click(object sender, RoutedEventArgs e)
+    private async void ResetTrackBtn_Click(object sender, RoutedEventArgs e) => await UiGuard.RunAsync(async () =>
     {
         var ck = string.IsNullOrWhiteSpace(_char.CharKey) ? _char.TabId : _char.CharKey;
         await _onResetTrackAsync(ck);
-    }
+    }, "重置守衛追蹤");
 
     private void NudgeBackupCoord_Click(object sender, RoutedEventArgs e)
     {

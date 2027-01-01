@@ -194,13 +194,7 @@ public partial class MainWindow
             polyPts.Add(new Point(pts[^1].X, h));
         }
 
-        var fillGrad = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0, 1)
-        };
-        fillGrad.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(fillHex), 0));
-        fillGrad.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 1));
+        var fillGrad = Fmt.VerticalFadeGradientOf(fillHex, Color.FromArgb(0, 0, 0, 0));
         cv.Children.Add(new Polygon { Points = polyPts, Fill = fillGrad, IsHitTestVisible = false });
         cv.Children.Add(new Polyline
         {
@@ -296,7 +290,7 @@ public partial class MainWindow
         }
 
         var vals = pts.Select(getVal).ToList();
-        var rawMax = vals.Max();
+        var rawMax = _anMetricMode == "auto" ? Math.Max(vals.Max(), pts.Max(p => (double)p.Online)) : vals.Max();
         var rawMin = vals.Min();
         var maxV = _anMetricMode == "goldNet" ? (rawMax > 0 ? rawMax : Math.Max(100, Math.Abs(rawMin) * 0.12)) : Math.Max(1, rawMax);
         var minV = _anMetricMode == "auto" ? 0 : (_anMetricMode == "goldNet" ? (rawMin < 0 ? rawMin * 1.12 : 0) : Math.Min(0, rawMin));
@@ -320,7 +314,7 @@ public partial class MainWindow
             {
                 X1 = padL, X2 = w - padR, Y1 = y, Y2 = y,
                 Stroke = Fmt.BrushOf("#1C2333"), StrokeThickness = 1,
-                StrokeDashArray = g == 0 ? null : new DoubleCollection { 3, 3 }
+                StrokeDashArray = g == 0 ? null : Fmt.Dash3_3
             });
             AddCanvasText(cv, fmtVal(tickVal), 4, y - 7, 10, "#7E98BB", width: padL - 8, align: TextAlignment.Right);
         }
@@ -342,7 +336,7 @@ public partial class MainWindow
         {
             X1 = padL, X2 = w - padR, Y1 = avgY, Y2 = avgY,
             Stroke = Fmt.BrushOf("#66FFFFFF"), StrokeThickness = 1,
-            StrokeDashArray = new DoubleCollection { 5, 4 }
+            StrokeDashArray = Fmt.Dash5_4
         });
 
         var linePts = new PointCollection();
@@ -365,23 +359,20 @@ public partial class MainWindow
         }
         areaPts.Add(new Point(linePts[^1].X, zeroY));
 
-        var grad = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
-        grad.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(fillHex), 0));
-        grad.GradientStops.Add(new GradientStop(Color.FromArgb(4, 10, 20, 36), 1));
+        var grad = Fmt.VerticalFadeGradientOf(fillHex, Color.FromArgb(4, 10, 20, 36));
         cv.Children.Add(new Polygon { Points = areaPts, Fill = grad });
 
-        // Secondary overlay when in "auto" mode: draw Total Online dashed line
+        // Secondary overlay when in "auto" mode: draw Total Online dashed line on the SAME Y-axis scale
         if (_anMetricMode == "auto" && pts.Count >= 2)
         {
             var onPts = new PointCollection();
-            var onMax = Math.Max(yTop, pts.Max(p => p.Online) * 1.12);
             for (int i = 0; i < pts.Count; i++)
             {
                 var x = padL + (double)i / (pts.Count - 1) * plotW;
-                var y = padT + plotH * (1 - pts[i].Online / Math.Max(1, onMax));
+                var y = padT + plotH * (1 - (pts[i].Online - minV) / ySpan);
                 onPts.Add(new Point(x, y));
             }
-            cv.Children.Add(new Polyline { Points = onPts, Stroke = Fmt.BrushOf("#703EE0CF"), StrokeThickness = 1.4, StrokeDashArray = new DoubleCollection { 4, 3 } });
+            cv.Children.Add(new Polyline { Points = onPts, Stroke = Fmt.BrushOf("#703EE0CF"), StrokeThickness = 1.4, StrokeDashArray = Fmt.Dash4_3 });
         }
 
         cv.Children.Add(new Polyline
@@ -612,10 +603,7 @@ public partial class MainWindow
                 Height = 11,
                 CornerRadius = new CornerRadius(5),
                 Cursor = Cursors.Hand,
-                Background = new LinearGradientBrush(
-                    (Color)ColorConverter.ConvertFromString(col),
-                    (Color)ColorConverter.ConvertFromString("#2563EB"),
-                    0),
+                Background = Fmt.GradientOf(col, "#2563EB", 0),
                 ToolTip = $"點擊篩選「{g.Host}」主機角色"
             };
             var hostTag = g.HostTag;
@@ -688,10 +676,7 @@ public partial class MainWindow
                 Width = Math.Min(w - 4, barW),
                 Height = 9,
                 CornerRadius = new CornerRadius(4.5),
-                Background = new LinearGradientBrush(
-                    (Color)ColorConverter.ConvertFromString(isBest ? "#F7C948" : "#34D399"),
-                    (Color)ColorConverter.ConvertFromString(isBest ? "#F59E0B" : "#0EA5E9"),
-                    0)
+                Background = Fmt.GradientOf(isBest ? "#F7C948" : "#34D399", isBest ? "#F59E0B" : "#0EA5E9", 0)
             };
             Canvas.SetLeft(bar, 2);
             Canvas.SetTop(bar, y + 15);
@@ -901,11 +886,13 @@ public partial class MainWindow
     // =========================================================================
     // 3. Profit Tab Embedded Top-12 Visual Bar Chart
     // =========================================================================
+    private string _lastProfitBarSig = "";
+    private DateTime _lastProfitBarRenderAt = DateTime.MinValue;
+
     private void RenderProfitMiniBarChart()
     {
         var cv = ProfitBarChartCanvas;
         if (cv == null) return;
-        cv.Children.Clear();
         var w = cv.ActualWidth;
         var h = cv.ActualHeight;
         if (w < 120 || h < 50) return;
@@ -916,6 +903,14 @@ public partial class MainWindow
             .ThenByDescending(c => c.GoldPerHour)
             .Take(12)
             .ToList();
+        var sig = $"{(int)w}x{(int)h}|" + string.Join("|", top.Select(c => $"{KeyOf(c)}:{c.Gold10m}:{c.GoldPerHour}"));
+        var nowUtc = DateTime.UtcNow;
+        if (sig == _lastProfitBarSig) return;
+        if (_lastProfitBarSig.Length > 0 && (nowUtc - _lastProfitBarRenderAt).TotalMilliseconds < 1000) return;
+        _lastProfitBarSig = sig;
+        _lastProfitBarRenderAt = nowUtc;
+
+        cv.Children.Clear();
         if (top.Count == 0)
         {
             AddCanvasText(cv, "尚無在線打幣排行資料", 12, h / 2 - 8, 11.5, "#6E89AD");
@@ -941,10 +936,7 @@ public partial class MainWindow
                 Height = bh,
                 CornerRadius = new CornerRadius(4, 4, 1, 1),
                 Cursor = Cursors.Hand,
-                Background = new LinearGradientBrush(
-                    (Color)ColorConverter.ConvertFromString(i == 0 ? "#FDE047" : (i < 3 ? "#F59E0B" : "#38BDF8")),
-                    (Color)ColorConverter.ConvertFromString(i < 3 ? "#B45309" : "#1D4ED8"),
-                    90),
+                Background = Fmt.GradientOf(i == 0 ? "#FDE047" : (i < 3 ? "#F59E0B" : "#38BDF8"), i < 3 ? "#B45309" : "#1D4ED8", 90),
                 ToolTip = $"{c.CharName} · 10分 +{c.Gold10m:N0} · 時薪 {Fmt.Compact(c.GoldPerHour)}/h · 10分經驗 +{Fmt.Compact(c.Exp10m)}"
             };
             var captured = c;

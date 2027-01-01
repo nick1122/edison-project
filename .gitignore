@@ -5,15 +5,22 @@ edison-local-sync/data/secrets.enc.json
 edison-local-sync/data/remote-nodes.json
 edison-local-sync/data/group-auto-presets.json
 edison-local-sync/data/monitor-*.json
+edison-local-sync/data/chrome-shortcuts.json
+edison-local-sync/data/treasure-alerts.json
+edison-local-sync/data/*.corrupt.*
 edison-local-sync/data/backups/
 edison-local-sync/data/*.tmp
 .blender-toolkit/
 *.lnk
+*.rar
+*.zip
+node_modules/
 
 # Build outputs & binaries
-edison-monitor/bin/
-edison-monitor/obj/
+**/bin/
+**/obj/
 edison-monitor/publish/
+edison-monitor/_publish_stage/
 *.exe
 *.dll
 *.pdb

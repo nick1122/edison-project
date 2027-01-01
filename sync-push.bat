@@ -13,50 +13,67 @@ echo.
 set "MSG=%~1"
 if "!MSG!"=="" (
   for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HH:mm"') do set "TS=%%i"
-  set "MSG=sync: update edison script (!TS!)"
+  set "MSG=sync: update edison project (!TS!)"
 )
 
-REM Safe explicit allowlist: NEVER auto-stage data\profiles.json, secrets.enc.json, keys.json or remote-nodes.json!
+REM Safe explicit allowlist: NEVER auto-stage edison-local-sync/data/*, secrets, keys, or archives!
 git add -- ^
   ".gitignore" ^
+  ".gitattributes" ^
+  "sync-push.bat" ^
   "Edison修改器-latest.user.js" ^
-  "Edison-spot-navigation.test.js" ^
   "Edison修改器-GitHub自動載入殼.user.js" ^
   "Edison修改器-本機自動載入殼.user.js" ^
-  "EdisonMonitor.exe" ^
-  "sync-push.bat" ^
+  "Edison-*.test.js" ^
   "edison-local-sync/server.js" ^
-  "edison-local-sync/spot-runtime.js" ^
-  "edison-local-sync/monitor-log.js" ^
-  "edison-local-sync/test/spot.test.js" ^
   "edison-local-sync/ai-engine.js" ^
+  "edison-local-sync/spot-runtime.js" ^
+  "edison-local-sync/chrome-launcher.js" ^
+  "edison-local-sync/monitor-log.js" ^
+  "edison-local-sync/wsl-mux-win.js" ^
+  "edison-local-sync/wsl-mux-linux.pl" ^
   "edison-local-sync/monitor-web.html" ^
-  "edison-monitor/App.xaml" ^
-  "edison-monitor/App.xaml.cs" ^
-  "edison-monitor/MainWindow.xaml" ^
-  "edison-monitor/MainWindow.xaml.cs" ^
-  "edison-monitor/MainWindow.Logs.cs" ^
-  "edison-monitor/MainWindow.Analytics.cs" ^
-  "edison-monitor/MainWindow.System.cs" ^
-  "edison-monitor/CharSpotEditorWindow.xaml" ^
-  "edison-monitor/CharSpotEditorWindow.xaml.cs" ^
-  "edison-monitor/CharSpotManagerWindow.xaml" ^
-  "edison-monitor/CharSpotManagerWindow.xaml.cs" ^
-  "edison-monitor/HumanSettingsWindow.xaml" ^
-  "edison-monitor/HumanSettingsWindow.xaml.cs" ^
-  "edison-monitor/AccountVisibilityWindow.xaml" ^
-  "edison-monitor/AccountVisibilityWindow.xaml.cs" ^
-  "edison-monitor/GroupAutoSettingsWindow.xaml" ^
-  "edison-monitor/GroupAutoSettingsWindow.xaml.cs" ^
-  "edison-monitor/Models.cs" ^
-  "edison-monitor/ChromiumController.cs" ^
-  "edison-monitor/EdisonMonitor.csproj" 2>nul
+  "edison-local-sync/monitor-3d.html" ^
+  "edison-local-sync/optimize-win-chrome.ps1" ^
+  "edison-local-sync/設定開機自動啟動.bat" ^
+  "edison-local-sync/chrome-launch-silent.vbs" ^
+  "edison-local-sync/背景靜默啟動.vbs" ^
+  "edison-local-sync/test/*.js" ^
+  "edison-monitor/*.cs" ^
+  "edison-monitor/*.xaml" ^
+  "edison-monitor/EdisonMonitor.csproj" ^
+  "tests/SpotLogs/*.cs" ^
+  "tests/SpotLogs/SpotLogs.csproj"
+if errorlevel 1 (
+  echo [失敗] git add 發生錯誤，已中止同步。
+  pause
+  exit /b 1
+)
+
+REM Guard: ensure zero files under edison-local-sync/data/ are staged
+git diff --cached --name-only | findstr /I /B "edison-local-sync/data/" >nul
+if !errorlevel!==0 (
+  echo [安全攔截] 偵測到 edison-local-sync/data/ 檔案被暫存，自動取消暫存並中止！
+  git reset -- "edison-local-sync/data"
+  pause
+  exit /b 1
+)
 
 git diff --cached --quiet
 if !errorlevel!==0 (
   echo [提示] 目前沒有任何白名單檔案的新變更需要提交，檢查遠端同步...
   git pull --rebase origin main
+  if errorlevel 1 (
+    echo [失敗] git pull --rebase 發生錯誤。
+    pause
+    exit /b 1
+  )
   git push origin main
+  if errorlevel 1 (
+    echo [失敗] git push 發生錯誤。
+    pause
+    exit /b 1
+  )
   echo [完成] 已與 GitHub 同步。
   pause
   exit /b 0

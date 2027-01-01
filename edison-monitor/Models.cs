@@ -243,7 +243,7 @@ public sealed class AccountFilterConfig
 
 public sealed class MonitorHumanPolicy
 {
-    [JsonPropertyName("autoSyncClients")] public bool AutoSyncClients { get; set; } = true;
+    [JsonPropertyName("autoSyncClients")] public bool AutoSyncClients { get; set; } = false;
     [JsonPropertyName("strictSameIp")] public bool StrictSameIp { get; set; } = true;
     [JsonPropertyName("antiStackCoords")] public bool AntiStackCoords { get; set; } = true;
     [JsonPropertyName("antiStackRadius")] public int AntiStackRadius { get; set; } = 2;
@@ -254,8 +254,8 @@ public sealed class MonitorHumanPolicy
     [JsonPropertyName("humanAutoBreakOn")] public bool HumanAutoBreakOn { get; set; } = true;
     [JsonPropertyName("humanThresholdDriftOn")] public bool HumanThresholdDriftOn { get; set; } = true;
     [JsonPropertyName("humanPostKillJitterOn")] public bool HumanPostKillJitterOn { get; set; } = true;
-    [JsonPropertyName("humanCombatOn")] public bool HumanCombatOn { get; set; } = true;
-    [JsonPropertyName("humanFormationOn")] public bool HumanFormationOn { get; set; } = true;
+    [JsonPropertyName("humanCombatOn")] public bool HumanCombatOn { get; set; } = false;
+    [JsonPropertyName("humanFormationOn")] public bool HumanFormationOn { get; set; } = false;
 }
 
 public sealed class MonitorHumanRiskItem
@@ -377,6 +377,7 @@ public sealed class SpotGuardPolicy
     [JsonPropertyName("driftRadius")] public int? DriftRadius { get; set; }
     [JsonPropertyName("freeHuntReturnMin")] public int FreeHuntReturnMin { get; set; } = 10;
     [JsonPropertyName("countLeashAsDrift")] public bool CountLeashAsDrift { get; set; }
+    [JsonPropertyName("routePolicy")] public string RoutePolicy { get; set; } = "";
     [JsonPropertyName("maxReturns")] public int? MaxReturns { get; set; }
     [JsonPropertyName("retryDelaySec")] public int? RetryDelaySec { get; set; }
     [JsonPropertyName("onLimitAction")] public string OnLimitAction { get; set; } = "fallback";
@@ -1990,8 +1991,75 @@ public sealed class MonitorControlAck
     [JsonPropertyName("stepResults")] public List<MonitorAiStepResult>? StepResults { get; set; }
 }
 
+public static class AtomicJsonStore
+{
+    public static T? Read<T>(string path, out bool corrupted, JsonSerializerOptions? options = null)
+    {
+        corrupted = false;
+        if (!System.IO.File.Exists(path)) return default;
+        try
+        {
+            var text = System.IO.File.ReadAllText(path, System.Text.Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(text)) throw new JsonException("EMPTY_JSON_FILE");
+            return JsonSerializer.Deserialize<T>(text, options);
+        }
+        catch (JsonException)
+        {
+            corrupted = true;
+            TryQuarantine(path);
+            return default;
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Debug.WriteLine($"AtomicJsonStore.Read({path}): {ex.Message}");
+            return default;
+        }
+    }
+
+    public static bool Write<T>(string path, T value, JsonSerializerOptions? options = null)
+    {
+        var tmp = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            var dir = System.IO.Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(value, options);
+            using (var fs = new System.IO.FileStream(tmp, System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.None, 4096, System.IO.FileOptions.WriteThrough))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+            System.IO.File.Move(tmp, path, overwrite: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Debug.WriteLine($"AtomicJsonStore.Write({path}): {ex.Message}");
+            try { if (System.IO.File.Exists(tmp)) System.IO.File.Delete(tmp); } catch { }
+            return false;
+        }
+    }
+
+    private static void TryQuarantine(string path)
+    {
+        try
+        {
+            var bak = $"{path}.corrupt.{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
+            System.IO.File.Copy(path, bak, overwrite: true);
+        }
+        catch { }
+    }
+}
+
 public static class Fmt
 {
+    public const long MaxSafeUnixMs = 253402300799999L;
+
+    public static string UnixMsLocal(long ms, string format, string fallback = "—")
+        => ms is > 0 and <= MaxSafeUnixMs
+            ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString(format)
+            : fallback;
+
     public static string CleanCharName(string? raw)
     {
         var s = (raw ?? "").Trim();
@@ -2034,6 +2102,21 @@ public static class Fmt
     }
 
     private static readonly ConcurrentDictionary<string, SolidColorBrush> BrushCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<(string C1, string C2, double Angle), LinearGradientBrush> GradientCache = new();
+    private static readonly ConcurrentDictionary<(string TopHex, uint BottomArgb), LinearGradientBrush> VerticalFadeCache = new();
+
+    public static readonly DoubleCollection Dash3_3 = CreateFrozenDash(3, 3);
+    public static readonly DoubleCollection Dash5_4 = CreateFrozenDash(5, 4);
+    public static readonly DoubleCollection Dash4_3 = CreateFrozenDash(4, 3);
+    public static readonly DoubleCollection Dash4_4 = CreateFrozenDash(4, 4);
+    public static readonly DoubleCollection Dash5_3 = CreateFrozenDash(5, 3);
+
+    private static DoubleCollection CreateFrozenDash(params double[] values)
+    {
+        var dc = new DoubleCollection(values);
+        dc.Freeze();
+        return dc;
+    }
 
     private static readonly SolidColorBrush FallbackBrush = CreateFrozenBrush("#8DA2C0");
     private static SolidColorBrush CreateFrozenBrush(string hex)
@@ -2056,6 +2139,30 @@ public static class Fmt
             {
                 return FallbackBrush;
             }
+        });
+    }
+
+    public static LinearGradientBrush GradientOf(string c1Hex, string c2Hex, double angle = 90) =>
+        GradientCache.GetOrAdd((c1Hex, c2Hex, angle), static k =>
+        {
+            var g = new LinearGradientBrush(
+                (Color)ColorConverter.ConvertFromString(k.C1),
+                (Color)ColorConverter.ConvertFromString(k.C2),
+                k.Angle);
+            g.Freeze();
+            return g;
+        });
+
+    public static LinearGradientBrush VerticalFadeGradientOf(string topHex, Color bottomColor)
+    {
+        var bKey = ((uint)bottomColor.A << 24) | ((uint)bottomColor.R << 16) | ((uint)bottomColor.G << 8) | bottomColor.B;
+        return VerticalFadeCache.GetOrAdd((topHex, bKey), k =>
+        {
+            var g = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+            g.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(k.TopHex), 0));
+            g.GradientStops.Add(new GradientStop(bottomColor, 1));
+            g.Freeze();
+            return g;
         });
     }
 
@@ -2197,8 +2304,7 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
     public Visibility JourneyVisibility => JourneyBadge.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public SolidColorBrush JourneyBrush { get; private set; } = CMuted;
 
-    private static string ReportTime(long ms) => ms is > 0 and <= 253402300799999L
-        ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("MM/dd HH:mm:ss") : "尚無時間";
+    private static string ReportTime(long ms) => Fmt.UnixMsLocal(ms, "MM/dd HH:mm:ss", "尚無時間");
 
     private void UpdateMovementDetail(CharacterTelemetry t)
     {
@@ -2353,9 +2459,64 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
     public string DetailLine2 { get; private set; } = "";
     public string DetailLine3 { get; private set; } = "";
 
+    private string _lastRenderSig = "";
+    private string _lastSlowSig = "";
+    private static readonly PropertyChangedEventArgs EmptyPropArgs = new(string.Empty);
+    private static readonly ConcurrentDictionary<string, PropertyChangedEventArgs> PropArgsCache = new(StringComparer.Ordinal);
+
     public void Apply(CharacterTelemetry t, string? latestServerVer = null)
     {
         Raw = t;
+        var csKey = t.CharSpot;
+        var mtTick = t.ManualTakeover ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() : 0L;
+        var renderSig = string.Concat(
+            t.Server, "|", t.CharName, "|", t.RemoteNodeId, "|", t.RemoteNodeLabel, "|", t.Ver, "|", latestServerVer, "|",
+            t.Online ? "1" : "0", t.Stale ? "1" : "0", t.Reconnecting ? "1" : "0", t.InWorld ? "1" : "0", t.Dead ? "1" : "0",
+            t.PkEnabled ? "1" : "0", t.GameAutoOn ? "1" : "0", t.EdisonAutoOn ? "1" : "0", t.ManualTakeover ? "1" : "0", "|", mtTick, "|",
+            t.Hp, "/", t.MaxHp, "/", t.HpPct, "|", t.Mp, "/", t.MaxMp, "/", t.MpPct, "|",
+            t.MapId, ":", t.MapName, ":", t.X, ",", t.Y, ":", t.ZoneKind, "|",
+            t.WeightPct, ":", t.WeightWarn, ":", t.BagPct, ":", t.Ac, ":", t.Mr, "|",
+            t.ExpPct, ":", t.Exp10m, ":", t.ExpPerHour, "|",
+            t.Gold, ":", t.Gold10m, ":", t.GoldNet10m, ":", t.GoldPerHour, ":", t.GoldNetPerHour, ":", t.GoldNetSession, ":", t.GoldLootSession, ":", t.GoldSinceAuto, "|",
+            t.AutoLootCount, ":", t.Kills10m, ":", t.DeathsSession, ":", t.Level, ":", t.ClassName, "|",
+            t.StateSummary, "|", t.AutoMessage, "|", t.AutoHuntMode, "|", t.ManualTakeoverReason, "|",
+            t.SquadRole, ":", t.SquadActive ? "1" : "0", ":", t.SquadChannel, ":", t.SquadCmdLagMs, ":", t.SquadBlocker, ":", t.SquadStatus, ":", t.SquadFollowAllActive ? "1" : "0", ":", t.SquadFollowAllPhase, ":", t.SquadPendingState, ":", t.SquadHumanProfile, ":", t.HumanBreaking ? "1" : "0", ":", t.HumanBreaks, "|",
+            t.InParty ? "1" : "0", ":", t.PartyCount, ":", t.PartyIsLeader ? "1" : "0", ":", t.PartyRecruitOpen ? "1" : "0", ":", t.AutoPartyStage, "|",
+            t.DevSpec, ":", t.DevDupCount, ":", t.PublicIp, ":", t.IpDupCount, "|",
+            t.PathHuntStage, ":", t.GroupHuntStage, ":", t.GroupHuntOutcome, ":", t.GroupHuntCmdId, ":", t.GroupHuntStatus, ":", t.GroupHuntReason, "|",
+            t.FollowCharStage, ":", t.TripStage, ":", t.DeathReturnStage, ":", t.AiExecStage, ":", t.HitReturnStage, ":", t.SustainedStage, "|",
+            t.HotUpdateCap ? "1" : "0", ":", t.HotUpdateCount, ":", t.ControlCapable ? "1" : "0", ":", t.BasicOnly ? "1" : "0", ":", t.UpdatedAt / 1000, "|",
+            csKey == null ? "" : $"{csKey.Assigned}:{csKey.Enabled}:{csKey.Stage}:{csKey.StageLabel}:{csKey.ActiveSlot}:{csKey.SpotLabel}:{csKey.SpotName}:{csKey.AutoMode}:{csKey.ReturnCount}:{csKey.MaxReturns}:{csKey.Dist}:{csKey.DriftRadius}:{csKey.BackupEnabled}:{csKey.ProgressText}:{csKey.LastDriftReason}:{csKey.Note}:{csKey.RoutePolicy}");
+        if (renderSig == _lastRenderSig) return;
+        _lastRenderSig = renderSig;
+
+        var slowSig = string.Concat(
+            t.Server, "|", t.CharName, "|", t.RemoteNodeId, "|", t.RemoteNodeLabel, "|", t.Ver, "|", latestServerVer, "|",
+            t.Online ? "1" : "0", t.Stale ? "1" : "0", t.Reconnecting ? "1" : "0", t.InWorld ? "1" : "0", t.Dead ? "1" : "0",
+            t.PkEnabled ? "1" : "0", t.GameAutoOn ? "1" : "0", t.EdisonAutoOn ? "1" : "0", t.ManualTakeover ? "1" : "0",
+            t.HasRosterAlert ? "1" : "0", IsCharLowGold(t) ? "1" : "0", "|", mtTick, "|",
+            t.ZoneKind, "|", t.WeightWarn, "|", t.Level, ":", t.ClassName, "|",
+            t.StateSummary, "|", t.AutoMessage, "|", t.AutoHuntMode, "|", t.ManualTakeoverReason, "|",
+            t.SquadRole, ":", t.SquadActive ? "1" : "0", ":", t.SquadChannel, ":", t.SquadBlocker, ":", t.SquadStatus, ":", t.SquadFollowAllActive ? "1" : "0", ":", t.SquadFollowAllPhase, ":", t.SquadPendingState, ":", t.SquadRelayTransport, ":", t.SquadHumanProfile, ":", t.HumanBreaking ? "1" : "0", ":", t.HumanBreaks, "|",
+            t.InParty ? "1" : "0", ":", t.PartyCount, ":", t.PartyIsLeader ? "1" : "0", ":", t.PartyRecruitOpen ? "1" : "0", ":", t.AutoPartyStage, "|",
+            t.DevSpec, ":", t.DevDupCount, ":", t.PublicIp, ":", t.IpDupCount, "|",
+            t.PathHuntStage, ":", t.GroupHuntStage, ":", t.GroupHuntOutcome, ":", t.GroupHuntCmdId, ":", t.GroupHuntStatus, ":", t.GroupHuntReason, "|",
+            t.FollowCharStage, ":", t.TripStage, ":", t.DeathReturnStage, ":", t.AiExecStage, ":", t.HitReturnStage, ":", t.SustainedStage, "|",
+            t.HotUpdateCap ? "1" : "0", ":", t.HotUpdateCount, ":", t.ControlCapable ? "1" : "0", ":", t.BasicOnly ? "1" : "0", ":", t.BrowserId, "|",
+            csKey == null ? "" : $"{csKey.Assigned}:{csKey.Enabled}:{csKey.Stage}:{csKey.StageLabel}:{csKey.ActiveSlot}:{csKey.SpotLabel}:{csKey.SpotName}:{csKey.AutoMode}:{csKey.ReturnCount}:{csKey.MaxReturns}:{csKey.Dist}:{csKey.DriftRadius}:{csKey.BackupEnabled}:{csKey.ProgressText}:{csKey.LastDriftReason}:{csKey.Note}:{csKey.RoutePolicy}");
+        var fastOnlyDiff = slowSig == _lastSlowSig && _lastSlowSig.Length > 0;
+        var prevLoc = LocationText;
+        var prevHpT = HpText; var prevHpS = HpShortText; var prevHpP = HpPct; var prevHpB = HpBrush;
+        var prevMpT = MpText; var prevMpS = MpShortText; var prevMpP = MpPct;
+        var prevVit = VitalsExtra; var prevVitB = VitalsExtraBrush;
+        var prevExpP = ExpPctText; var prevExpV = ExpPctVal; var prevExp10 = Exp10mText; var prevExp10S = Exp10mShort; var prevExpR = ExpRateText; var prevExpF = ExpFooterLine;
+        var prevGoldEx = GoldExactText; var prevGoldSh = GoldShortText; var prevGoldHl = GoldHoldLine; var prevGoldSa = GoldSinceAutoText; var prevGoldSaB = GoldSinceAutoBrush;
+        var prevGold10 = Gold10mText; var prevGold10B = Gold10mBrush; var prevGoldHr = GoldPerHourText;
+        var prevNet10 = GoldNet10mText; var prevNet10B = GoldNet10mBrush; var prevNetHr = GoldNetPerHourText; var prevNetHrB = GoldNetPerHourBrush;
+        var prevNetIn = GoldNetInlineLine; var prevGoldTip = GoldDetailTooltip; var prevGoldSes = GoldSessionText;
+        var prevLoot = AutoLootText; var prevKd = KillsDeathsText;
+        var prevSqDet = SquadDetailText; var prevSqTr = SquadTransportText;
+        var prevD1 = DetailLine1; var prevD2 = DetailLine2; var prevD3 = DetailLine3;
 
         var srv = string.IsNullOrWhiteSpace(t.Server) ? "S2" : t.Server.ToUpperInvariant();
         ServerBadge = srv;
@@ -2814,13 +2975,13 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             {
                 CharSpotStatusBrush = CMuted; CharSpotPillBg = Fmt.BrushOf("#151C2B"); CharSpotPillBorder = Fmt.BrushOf("#2A3548");
             }
+            else if (cs.FreeHuntActive || cs.Stage == "free-hunt")
+            {
+                CharSpotStatusBrush = Fmt.BrushOf("#67E8F9"); CharSpotPillBg = Fmt.BrushOf("#0C303D"); CharSpotPillBorder = Fmt.BrushOf("#22D3EE");
+            }
             else if (cs.Stage == "hunting" || (cs.Stage == "at-spot" && cs.AutoMode == "none"))
             {
                 CharSpotStatusBrush = Fmt.BrushOf("#6EE7B7"); CharSpotPillBg = Fmt.BrushOf("#0D352A"); CharSpotPillBorder = Fmt.BrushOf("#267963");
-            }
-            else if (cs.Stage == "free-hunt")
-            {
-                CharSpotStatusBrush = Fmt.BrushOf("#67E8F9"); CharSpotPillBg = Fmt.BrushOf("#0C303D"); CharSpotPillBorder = Fmt.BrushOf("#22D3EE");
             }
             else if (cs.Stage == "fallback-active")
             {
@@ -2909,7 +3070,52 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
             CharSpotTooltip = "尚未設定此角色的專屬練功點；點擊「🎯」設點或右鍵「📌 鎖定目前位置為專屬練功點」";
         }
 
-        OnPropertyChanged(string.Empty);
+        if (fastOnlyDiff)
+        {
+            if (LocationText != prevLoc) OnPropertyChanged(nameof(LocationText));
+            if (HpText != prevHpT) OnPropertyChanged(nameof(HpText));
+            if (HpShortText != prevHpS) OnPropertyChanged(nameof(HpShortText));
+            if (Math.Abs(HpPct - prevHpP) > 0.0001) OnPropertyChanged(nameof(HpPct));
+            if (!ReferenceEquals(HpBrush, prevHpB)) OnPropertyChanged(nameof(HpBrush));
+            if (MpText != prevMpT) OnPropertyChanged(nameof(MpText));
+            if (MpShortText != prevMpS) OnPropertyChanged(nameof(MpShortText));
+            if (Math.Abs(MpPct - prevMpP) > 0.0001) OnPropertyChanged(nameof(MpPct));
+            if (VitalsExtra != prevVit) OnPropertyChanged(nameof(VitalsExtra));
+            if (!ReferenceEquals(VitalsExtraBrush, prevVitB)) OnPropertyChanged(nameof(VitalsExtraBrush));
+            if (ExpPctText != prevExpP) OnPropertyChanged(nameof(ExpPctText));
+            if (Math.Abs(ExpPctVal - prevExpV) > 0.0001) OnPropertyChanged(nameof(ExpPctVal));
+            if (Exp10mText != prevExp10) OnPropertyChanged(nameof(Exp10mText));
+            if (Exp10mShort != prevExp10S) OnPropertyChanged(nameof(Exp10mShort));
+            if (ExpRateText != prevExpR) OnPropertyChanged(nameof(ExpRateText));
+            if (ExpFooterLine != prevExpF) OnPropertyChanged(nameof(ExpFooterLine));
+            if (GoldExactText != prevGoldEx) OnPropertyChanged(nameof(GoldExactText));
+            if (GoldShortText != prevGoldSh) OnPropertyChanged(nameof(GoldShortText));
+            if (GoldHoldLine != prevGoldHl) OnPropertyChanged(nameof(GoldHoldLine));
+            if (GoldSinceAutoText != prevGoldSa) OnPropertyChanged(nameof(GoldSinceAutoText));
+            if (!ReferenceEquals(GoldSinceAutoBrush, prevGoldSaB)) OnPropertyChanged(nameof(GoldSinceAutoBrush));
+            if (Gold10mText != prevGold10) OnPropertyChanged(nameof(Gold10mText));
+            if (!ReferenceEquals(Gold10mBrush, prevGold10B)) OnPropertyChanged(nameof(Gold10mBrush));
+            if (GoldPerHourText != prevGoldHr) OnPropertyChanged(nameof(GoldPerHourText));
+            if (GoldNet10mText != prevNet10) OnPropertyChanged(nameof(GoldNet10mText));
+            if (!ReferenceEquals(GoldNet10mBrush, prevNet10B)) OnPropertyChanged(nameof(GoldNet10mBrush));
+            if (GoldNetPerHourText != prevNetHr) OnPropertyChanged(nameof(GoldNetPerHourText));
+            if (!ReferenceEquals(GoldNetPerHourBrush, prevNetHrB)) OnPropertyChanged(nameof(GoldNetPerHourBrush));
+            if (GoldNetInlineLine != prevNetIn) OnPropertyChanged(nameof(GoldNetInlineLine));
+            if (GoldDetailTooltip != prevGoldTip) OnPropertyChanged(nameof(GoldDetailTooltip));
+            if (GoldSessionText != prevGoldSes) OnPropertyChanged(nameof(GoldSessionText));
+            if (AutoLootText != prevLoot) OnPropertyChanged(nameof(AutoLootText));
+            if (KillsDeathsText != prevKd) OnPropertyChanged(nameof(KillsDeathsText));
+            if (SquadDetailText != prevSqDet) OnPropertyChanged(nameof(SquadDetailText));
+            if (SquadTransportText != prevSqTr) OnPropertyChanged(nameof(SquadTransportText));
+            if (DetailLine1 != prevD1) OnPropertyChanged(nameof(DetailLine1));
+            if (DetailLine2 != prevD2) OnPropertyChanged(nameof(DetailLine2));
+            if (DetailLine3 != prevD3) OnPropertyChanged(nameof(DetailLine3));
+        }
+        else
+        {
+            _lastSlowSig = slowSig;
+            PropertyChanged?.Invoke(this, EmptyPropArgs);
+        }
     }
 
     public CharSpotLiveInfo? CharSpotInfo { get; private set; }
@@ -2937,11 +3143,13 @@ public sealed class CharacterRowViewModel : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged([CallerMemberName] string? name = null) =>
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+        PropertyChanged?.Invoke(this, string.IsNullOrEmpty(name) ? EmptyPropArgs : PropArgsCache.GetOrAdd(name, static n => new PropertyChangedEventArgs(n)));
 }
 
 public sealed class SquadTraceRowViewModel : INotifyPropertyChanged
 {
+    private static readonly PropertyChangedEventArgs EmptyPropArgs = new(string.Empty);
+    private string _lastSig = "";
     public string CmdId { get; }
     public string TimeText { get; private set; } = "";
     public string ChannelLeaderText { get; private set; } = "";
@@ -2960,9 +3168,26 @@ public sealed class SquadTraceRowViewModel : INotifyPropertyChanged
 
     public void Apply(SquadCmdTrace t)
     {
-        TimeText = t.Ts > 0
-            ? DateTimeOffset.FromUnixTimeMilliseconds(t.Ts).ToLocalTime().ToString("HH:mm:ss.fff")
-            : DateTime.Now.ToString("HH:mm:ss");
+        var resps0 = t.Responses;
+        var respCnt = resps0?.Count ?? 0;
+        int ok0 = 0, rej0 = 0, warn0 = 0;
+        long lagSum = 0;
+        if (resps0 != null)
+        {
+            for (int i = 0; i < resps0.Count; i++)
+            {
+                var r = resps0[i];
+                lagSum += r.LagMs;
+                if (r.Status == "ok") ok0++;
+                else if (r.Status == "rejected") rej0++;
+                else if (r.Status == "warn") warn0++;
+            }
+        }
+        var sig = $"{t.Ts}|{t.Srv}|{t.Ch}|{t.LeaderName}|{t.Cmd}|{t.Detail}|{t.Via}|{t.Delivered}/{t.WsClients}|{t.StaggerSent}|{t.ExpectedMembers?.Count ?? 0}|{respCnt}:{ok0}:{rej0}:{warn0}:{lagSum}";
+        if (sig == _lastSig) return;
+        _lastSig = sig;
+
+        TimeText = Fmt.UnixMsLocal(t.Ts, "HH:mm:ss.fff", DateTime.Now.ToString("HH:mm:ss"));
         ChannelLeaderText = $"[{(t.Srv ?? "s2").ToUpperInvariant()} Ch{t.Ch}] {(string.IsNullOrWhiteSpace(t.LeaderName) ? "隊長" : t.LeaderName)}";
         CmdText = string.IsNullOrWhiteSpace(t.Detail) ? Fmt.CmdLabel(t.Cmd ?? "") : $"{Fmt.CmdLabel(t.Cmd ?? "")} ({t.Detail})";
         var stagTag = t.StaggerSent > 0 ? $" · 擬人錯峰({t.StaggerSent})" : "";
@@ -3018,7 +3243,7 @@ public sealed class SquadTraceRowViewModel : INotifyPropertyChanged
             }
         }
         MemberDetailsText = parts.Count > 0 ? string.Join(" ｜ ", parts) : "—";
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+        PropertyChanged?.Invoke(this, EmptyPropArgs);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

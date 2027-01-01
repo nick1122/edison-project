@@ -99,16 +99,36 @@
     return pageWin[CORE_ARGS_SYM] || (r0 && r0[CORE_ARGS_SYM]) || null;
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const HOT_UPDATE_CAP = makeNonce();
   const parseSemver = (v) => {
-    const m = /(\d+)\.(\d+)\.(\d+)(?:[^\d]*(\d+))?/.exec(String(v || ''));
-    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4] || 0)] : null;
+    const m = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(v || ''));
+    if (!m) return null;
+    const pre = m[4] ? m[4].split(/[.-]/).filter(Boolean) : [];
+    return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre };
   };
   const compareSemver = (a, b) => {
     const pa = parseSemver(a);
     const pb = parseSemver(b);
     if (!pa || !pb) return 0;
-    for (let i = 0; i < 4; i++) {
-      if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+    if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+    if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+    if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+    if (!pa.pre.length && !pb.pre.length) return 0;
+    if (!pa.pre.length) return 1;
+    if (!pb.pre.length) return -1;
+    const len = Math.max(pa.pre.length, pb.pre.length);
+    for (let i = 0; i < len; i++) {
+      const sa = pa.pre[i], sb = pb.pre[i];
+      if (sa === undefined) return -1;
+      if (sb === undefined) return 1;
+      const ma = /^([A-Za-z]*)(\d+)$/.exec(sa);
+      const mb = /^([A-Za-z]*)(\d+)$/.exec(sb);
+      if (ma && mb && ma[1].toLowerCase() === mb[1].toLowerCase()) {
+        const na = Number(ma[2]), nb = Number(mb[2]);
+        if (na !== nb) return na > nb ? 1 : -1;
+      } else if (sa !== sb) {
+        return sa > sb ? 1 : -1;
+      }
     }
     return 0;
   };
@@ -371,14 +391,32 @@
     throw new Error('inline script 編譯握手未完成');
   }
 
-  const isAllowedLocalXhrUrl = (u) => {
+  const resolveAllowedLocalXhrUrl = (u) => {
+    if (typeof u !== 'string' || !u) return '';
     try {
       const cfg = getGhCfg();
-      const parsed = new URL(String(u || ''), cfg.localUrl || DEFAULT_GH_CFG.localUrl);
-      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]');
-    } catch (_) { return false; }
+      const base = cfg.localUrl || DEFAULT_GH_CFG.localUrl;
+      const parsed = new URL(u, base);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      if (parsed.pathname.startsWith('/install/')) return '';
+      const allowedOrigins = new Set();
+      const addPair = (raw) => {
+        if (!raw) return;
+        try {
+          const o = new URL(String(raw));
+          if (o.hostname !== '127.0.0.1' && o.hostname !== 'localhost' && o.hostname !== '[::1]') return;
+          allowedOrigins.add(o.origin);
+          if (o.hostname === '127.0.0.1') { o.hostname = 'localhost'; allowedOrigins.add(o.origin); }
+          else if (o.hostname === 'localhost') { o.hostname = '127.0.0.1'; allowedOrigins.add(o.origin); }
+        } catch (_) {}
+      };
+      addPair(base);
+      addPair(DEFAULT_GH_CFG.localUrl);
+      if (cachedLocalSyncCfg && cachedLocalSyncCfg.url) addPair(cachedLocalSyncCfg.url);
+      return allowedOrigins.has(parsed.origin) ? parsed.href : '';
+    } catch (_) { return ''; }
   };
+  const isAllowedLocalXhrUrl = (u) => !!resolveAllowedLocalXhrUrl(u);
 
   async function computeSha1Hex(text) {
     try {
@@ -408,24 +446,47 @@
   }
 
   const scopedGet = typeof GM_getValue === 'function'
-    ? (k, d) => (isLoaderPrivateKey(k) ? d : GM_getValue(k, d))
+    ? (k, d) => ((typeof k !== 'string' || isLoaderPrivateKey(k)) ? d : GM_getValue(k, d))
     : undefined;
   const scopedSet = typeof GM_setValue === 'function'
-    ? (k, v) => { if (!isLoaderPrivateKey(k)) return GM_setValue(k, v); }
+    ? (k, v) => { if (typeof k === 'string' && !isLoaderPrivateKey(k)) return GM_setValue(k, v); }
     : undefined;
   const scopedDel = typeof GM_deleteValue === 'function'
-    ? (k) => { if (!isLoaderPrivateKey(k)) return GM_deleteValue(k); }
+    ? (k) => { if (typeof k === 'string' && !isLoaderPrivateKey(k)) return GM_deleteValue(k); }
     : undefined;
   const scopedWatch = typeof GM_addValueChangeListener === 'function'
-    ? (k, cb) => (isLoaderPrivateKey(k) ? 0 : GM_addValueChangeListener(k, cb))
+    ? (k, cb) => ((typeof k !== 'string' || isLoaderPrivateKey(k)) ? 0 : GM_addValueChangeListener(k, cb))
     : undefined;
   const scopedXhr = typeof GM_xmlhttpRequest === 'function'
     ? (details) => {
-        if (!details || typeof details !== 'object' || !isAllowedLocalXhrUrl(details.url)) {
+        const safeUrl = (details && typeof details === 'object') ? resolveAllowedLocalXhrUrl(details.url) : '';
+        if (!safeUrl) {
           try { details?.onerror?.(new Error('BLOCKED_NON_LOCAL_XHR')); } catch (_) {}
           return { abort() {} };
         }
-        return GM_xmlhttpRequest(details);
+        const safeHeaders = {};
+        if (details.headers && typeof details.headers === 'object') {
+          for (const [hk, hv] of Object.entries(details.headers)) {
+            if (typeof hk !== 'string' || typeof hv !== 'string') continue;
+            if (hk.toLowerCase() === 'x-edison-loader') continue;
+            safeHeaders[hk] = hv;
+          }
+        }
+        const cloned = {
+          method: typeof details.method === 'string' ? details.method : 'GET',
+          url: safeUrl,
+          headers: safeHeaders,
+          ...(details.data !== undefined ? { data: details.data } : {}),
+          ...(typeof details.timeout === 'number' ? { timeout: details.timeout } : {}),
+          ...(typeof details.responseType === 'string' ? { responseType: details.responseType } : {}),
+          ...(typeof details.nocache === 'boolean' ? { nocache: details.nocache } : {}),
+          ...(typeof details.onload === 'function' ? { onload: details.onload } : {}),
+          ...(typeof details.onerror === 'function' ? { onerror: details.onerror } : {}),
+          ...(typeof details.ontimeout === 'function' ? { ontimeout: details.ontimeout } : {}),
+          ...(typeof details.onabort === 'function' ? { onabort: details.onabort } : {}),
+          ...(typeof details.onprogress === 'function' ? { onprogress: details.onprogress } : {})
+        };
+        return GM_xmlhttpRequest(cloned);
       }
     : undefined;
 
@@ -813,7 +874,8 @@
     const tree = JSON.parse(treeRes.text);
     if (!tree || !Array.isArray(tree.tree)) throw new Error('無法讀取 GitHub 檔案樹');
     const treeEtag = treeRes.etag || cachedMeta?.treeEtag || '';
-    const immutableRef = String(tree.sha || cfg.branch);
+    // Note: tree.sha from /git/trees/<branch> is a Git tree SHA, which 404s on raw.githubusercontent.com; use branch ref!
+    const rawFallbackRef = String(cfg.branch || 'main');
 
     const scriptNode = tree.tree.find((x) => x && x.type === 'blob' && x.path === cfg.scriptPath);
     if (!scriptNode || !scriptNode.sha) {
@@ -850,8 +912,7 @@
           );
         } catch (err) {
           if (!cfg.token && (err?.status === 403 || err?.status === 429)) {
-            // Use immutable commit/tree ref to bypass Fastly's 5-min branch CDN cache!
-            code = await gmRequest(rawGithubUrl(cfg, immutableRef, cfg.scriptPath) + '?t=' + Date.now(), {}, 20000);
+            code = await gmRequest(rawGithubUrl(cfg, rawFallbackRef, cfg.scriptPath) + '?t=' + Date.now(), {}, 20000);
           } else {
             throw err;
           }
@@ -860,8 +921,8 @@
           throw new Error('GitHub 下載的腳本不完整（長度 ' + (code ? code.length : 0) + '）');
         }
         const actualBlobSha = await computeGitBlobSha1Hex(code);
-        if (actualBlobSha && actualBlobSha !== String(scriptNode.sha).toLowerCase()) {
-          throw new Error('GitHub 腳本 Blob SHA-1 校驗不符（預期 ' + String(scriptNode.sha).slice(0, 8) + '，實得 ' + actualBlobSha.slice(0, 8) + '）');
+        if ((!actualBlobSha && typeof crypto !== 'undefined' && crypto.subtle) || (actualBlobSha && actualBlobSha !== String(scriptNode.sha).toLowerCase())) {
+          throw new Error('GitHub 腳本 Blob SHA-1 校驗不符（預期 ' + String(scriptNode.sha).slice(0, 8) + '，實得 ' + (actualBlobSha || 'empty').slice(0, 8) + '）');
         }
         contentSha1 = await computeSha1Hex(code);
         version = extractVersionFromCode(code);
@@ -884,7 +945,7 @@
           );
         } catch (err) {
           if (!cfg.token && (err?.status === 403 || err?.status === 429)) {
-            profText = await gmRequest(rawGithubUrl(cfg, immutableRef, cfg.profilesPath) + '?t=' + Date.now(), {}, 12000);
+            profText = await gmRequest(rawGithubUrl(cfg, rawFallbackRef, cfg.profilesPath) + '?t=' + Date.now(), {}, 12000);
           } else {
             throw err;
           }
@@ -943,8 +1004,8 @@
           throw new Error('本機腳本不完整');
         }
         const actualSha = await computeSha1Hex(code);
-        if (actualSha && actualSha !== wantSha) {
-          throw new Error('本機腳本 SHA-1 校驗不符（預期 ' + wantSha.slice(0, 8) + '，實得 ' + actualSha.slice(0, 8) + '）');
+        if (wantSha && ((!actualSha && typeof crypto !== 'undefined' && crypto.subtle) || (actualSha && actualSha !== wantSha))) {
+          throw new Error('本機腳本 SHA-1 校驗不符（預期 ' + wantSha.slice(0, 8) + '，實得 ' + (actualSha || 'empty').slice(0, 8) + '）');
         }
         scriptUpdated = true;
       }
@@ -1022,12 +1083,17 @@
       acts.push({
         label: '⚡ 免重整熱更新',
         onClick: async () => {
+          if (applyingSha) return;
+          if (deferredHotTimer) { clearTimeout(deferredHotTimer); deferredHotTimer = 0; }
           removeBanner();
+          const tgtSha = String(contentSha1 || nextMeta.sha || 'manual').toLowerCase();
+          applyingSha = tgtSha;
           try {
             const rt = pageWin[ACTIVE_RT_SYM];
             const r = await rt.hotUpdate({
               codeOverride: code,
               metaOverride: Object.assign({}, nextMeta, { sha1: contentSha1 }),
+              _loaderCap: HOT_UPDATE_CAP,
               force: true,
               via: 'gh-loader-banner'
             });
@@ -1038,6 +1104,8 @@
             }
           } catch (e) {
             showBanner({ tone: 'err', title: '✗ 熱更新異常', message: String(e?.message || e), autoHideMs: 8000 });
+          } finally {
+            if (applyingSha === tgtSha) applyingSha = '';
           }
         }
       });
@@ -1058,7 +1126,11 @@
     const targetSha = String(nextMeta.contentSha1 || nextMeta.sha1 || '').toLowerCase();
     const guardSha = targetSha || String(nextMeta.sha || '');
     if (targetSha && runningState.sha1 === targetSha) return { ok: true, skipped: true };
-    if (applyingSha === guardSha) return { ok: false, busy: true };
+    if (applyingSha) {
+      pendingUpdate = { code, meta: nextMeta };
+      return { ok: false, busy: true };
+    }
+    if (deferredHotTimer) { clearTimeout(deferredHotTimer); deferredHotTimer = 0; }
     applyingSha = guardSha;
     pendingUpdate = { code, meta: nextMeta };
     try {
@@ -1092,10 +1164,14 @@
         }
         if (opts?.staggerMs > 0) await sleep(opts.staggerMs);
         if (targetSha && runningState.sha1 === targetSha) return { ok: true, skipped: true };
+        const pendingGuard = String(pendingUpdate?.meta?.contentSha1 || pendingUpdate?.meta?.sha1 || pendingUpdate?.meta?.sha || '').toLowerCase();
+        if (pendingGuard && pendingGuard !== guardSha.toLowerCase()) return { ok: true, skipped: true };
+        if (runningState.version && nextMeta.version && compareSemver(nextMeta.version, runningState.version) < 0) return { ok: true, skipped: true };
         try {
           const r = await rt.hotUpdate({
             codeOverride: code,
             metaOverride: Object.assign({}, nextMeta, { sha1: targetSha }),
+            _loaderCap: HOT_UPDATE_CAP,
             force: true,
             via: opts?.via || 'gh-loader-auto'
           });
@@ -1118,6 +1194,16 @@
       return { ok: true, prompted: true };
     } finally {
       if (applyingSha === guardSha) applyingSha = '';
+      const queued = pendingUpdate;
+      const queuedSha = String(queued?.meta?.contentSha1 || queued?.meta?.sha1 || '').toLowerCase();
+      const queuedGuard = queuedSha || String(queued?.meta?.sha || '');
+      if (!applyingSha && queued && queuedGuard && queuedGuard !== guardSha && (!queuedSha || queuedSha !== runningState.sha1)) {
+        setTimeout(() => {
+          if (!applyingSha && pendingUpdate && String(pendingUpdate.meta?.contentSha1 || pendingUpdate.meta?.sha1 || pendingUpdate.meta?.sha || '') === queuedGuard) {
+            applyUpdateToRunningTab(pendingUpdate.code, pendingUpdate.meta, {}).catch(() => {});
+          }
+        }, 50);
+      }
     }
   }
 
@@ -1145,9 +1231,10 @@
 
   try {
     Object.defineProperty(pageWin, LOADER_API_SYM, {
-      value: {
+      value: Object.freeze({
         loader: 'github',
         version: LOADER_VERSION,
+        verifyHotCap: (cap) => typeof cap === 'string' && cap === HOT_UPDATE_CAP,
         compile: compileViaInlineScript,
         invokeCompiled: (fn, syncCfg) => invokeCompiledEdison(fn, syncCfg || cachedLocalSyncCfg),
         notifyRunning: (info) => {
@@ -1163,11 +1250,12 @@
             gmSet(CODE_KEY, code);
             if (meta && typeof meta === 'object') {
               const rawSha = String(meta.contentSha1 || meta.sha1 || '').toLowerCase();
+              const parsedVer = extractVersionFromCode(code);
               cachedMeta = Object.assign({}, cachedMeta || {}, {
-                version: meta.version || extractVersionFromCode(code),
+                version: (parsedVer && parsedVer !== 'latest') ? parsedVer : (meta.version || 'latest'),
                 sha: meta.sha || cachedMeta?.sha || (rawSha ? 'local:' + rawSha : ''),
                 contentSha1: /^[0-9a-f]{40}$/.test(rawSha) ? rawSha : (cachedMeta?.contentSha1 || ''),
-                coreAbi: meta.coreAbi || extractCoreAbi(code, ''),
+                coreAbi: extractCoreAbi(code, '') || meta.coreAbi || '',
                 size: code.length,
                 updatedAt: Date.now()
               });
@@ -1245,10 +1333,10 @@
           if (!rt || typeof rt.hotUpdate !== 'function') return Promise.resolve({ ok: false, needsReload: true, detail: '目前腳本版本尚未支援免重整熱更新' });
           return rt.hotUpdate(opts || {});
         }
-      },
-      configurable: true,
+      }),
+      configurable: false,
       enumerable: false,
-      writable: true
+      writable: false
     });
   } catch (_) {}
 
@@ -1265,7 +1353,7 @@
 
       if (cfg.mode === 'local-first') {
         try {
-          res = await fetchFromLocal(cfg, cachedMeta, 1400);
+          res = await fetchFromLocal(cfg, cachedMeta, 1400, opts);
         } catch (_) {
           res = await fetchFromGitHub(cfg, cachedMeta, opts);
         }
@@ -1289,7 +1377,7 @@
           if (!booted && !cachedLocalSyncCfg) await localProbe;
         } catch (ghErr) {
           try {
-            res = await fetchFromLocal(cfg, cachedMeta, 1500);
+            res = await fetchFromLocal(cfg, cachedMeta, 1500, opts);
           } catch (_) {
             throw ghErr;
           }
@@ -1456,6 +1544,9 @@
         if (rt && typeof rt.hotUpdate === 'function') {
           try {
             const r = await rt.hotUpdate({ force: true, via: 'gh-menu' });
+            if (r && (r.swapped || r.ok) && cachedMeta) {
+              markRunning(gmGet(CODE_KEY, ''), cachedMeta);
+            }
             if (r && !r.swapped && !r.skipped) {
               showBanner({ tone: r.ok ? 'ok' : 'warn', title: r.ok ? '⚡ 熱更新狀態' : '⚠ 熱更新未套用', message: r.detail || r.error || '請稍後再試', autoHideMs: 7000 });
             }

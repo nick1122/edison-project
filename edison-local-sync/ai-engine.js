@@ -1,5 +1,6 @@
 'use strict';
 
+const dns = require('dns');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -288,26 +289,94 @@ const ALLOWED_CLI_BASENAMES = {
 };
 const SHELL_META_RE = /[&|;<>^%!\r\n"`]/;
 
+function isTrustedCliDir(dirPath) {
+  const norm = path.resolve(dirPath).toLowerCase();
+  const home = (process.env.USERPROFILE || process.env.HOME || '').toLowerCase();
+  const appData = (process.env.APPDATA || '').toLowerCase();
+  const localApp = (process.env.LOCALAPPDATA || '').toLowerCase();
+  const progFiles = (process.env.ProgramFiles || 'C:\\Program Files').toLowerCase();
+  const progX86 = (process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)').toLowerCase();
+  const trusted = [
+    appData ? path.join(appData, 'npm') : '',
+    localApp ? path.join(localApp, 'programs') : '',
+    home ? path.join(home, '.local', 'bin') : '',
+    home ? path.join(home, '.nvm') : '',
+    home ? path.join(home, '.npm-global') : '',
+    home ? path.join(home, '.volta') : '',
+    home ? path.join(home, '.cargo', 'bin') : '',
+    progFiles ? path.join(progFiles, 'nodejs') : '',
+    progX86 ? path.join(progX86, 'nodejs') : '',
+    '/usr/local/bin', '/usr/bin', '/opt/homebrew/bin'
+  ].filter(Boolean).map(p => path.resolve(p).toLowerCase());
+  return trusted.some(root => norm === root || norm.startsWith(root + path.sep));
+}
+
 function sanitizeAllowedCliPath(provider, rawPath) {
   const s = String(rawPath || '').trim().slice(0, 260);
   if (!s) return '';
   if (SHELL_META_RE.test(s)) return '';
+  // Reject UNC paths and relative traversal segments
+  if (/^(?:\\\\|\/\/)/.test(s) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) return '';
   const base = path.basename(s).toLowerCase();
   const allow = ALLOWED_CLI_BASENAMES[provider];
   if (!allow || !allow.has(base)) return '';
+  // Bare command name (resolved safely via system PATH) is allowed; explicit paths must reside in trusted install dirs
+  if (s === base) return s;
+  if (!path.isAbsolute(s)) return '';
+  const dir = path.dirname(s);
+  if (!isTrustedCliDir(dir)) return '';
+  try {
+    if (fs.existsSync(s)) {
+      const real = fs.realpathSync(s);
+      if (/^(?:\\\\|\/\/)/.test(real) || !isTrustedCliDir(path.dirname(real))) return '';
+    }
+  } catch (_) {}
   return s;
 }
 
 function isBlockedSsrfHost(hostname, port) {
-  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  let h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!h) return true;
-  if (h === 'metadata.google.internal' || h === 'metadata' || h === '169.254.169.254') return true;
+  // Normalize IPv4-mapped / IPv4-translated / IPv4-compatible IPv6 addresses
+  const v4MapDot = /^::(?:ffff:(?:0:)?)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(h);
+  if (v4MapDot) h = v4MapDot[1];
+  const v4MapHex = /^::(?:ffff:(?:0:)?)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+  if (v4MapHex) {
+    const hi = parseInt(v4MapHex[1], 16), lo = parseInt(v4MapHex[2], 16);
+    h = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+  if (h === 'metadata.google.internal' || h === 'metadata' || h === '169.254.169.254' || h === '::' || h === '0:0:0:0:0:0:0:0') return true;
   if (/^169\.254\./.test(h) || /^0\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
-  if (/^(fe80:|fc|fd)/i.test(h)) return true;
+  // Block non-global IPv6: link-local fe80::/10, site-local fec0::/10, ULA fc00::/7, NAT64 64:ff9b::/96, 6to4 2002::/16, multicast ff00::/8
+  if (/^(?:fe[89ab][0-9a-f]?:|fe[cd][0-9a-f]?:|fc|fd|64:ff9b:|2002:|ff)/i.test(h)) return true;
+  // Block non-127.0.0.1 loopback (127.0.0.2/8) unconditionally; for localhost/127.0.0.1/::1 block sync & SSH tunnel ports (38945..38999)
+  if (/^127\./.test(h) && h !== '127.0.0.1') return true;
   const isLoop = h === 'localhost' || h === '127.0.0.1' || h === '::1';
-  const edPort = Number(process.env.EDISON_PORT) || 38945;
-  if (isLoop && (Number(port) === edPort || Number(port) === 38945)) return true;
+  const edPort = Number(process.env.EDISON_SYNC_PORT || process.env.EDISON_PORT) || 38945;
+  const pNum = Number(port) || 0;
+  if (isLoop && (pNum === edPort || (pNum >= 38945 && pNum <= 38999))) return true;
   return false;
+}
+
+async function assertResolvedHostSafe(urlStr) {
+  let u;
+  try { u = new URL(urlStr); } catch (_) { throw new Error('無效的 HTTP Shim URL'); }
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  if (isBlockedSsrfHost(host, port)) throw new Error('SSRF 防護已攔截受限目標位址');
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':')) return;
+  try {
+    const addrs = await dns.promises.lookup(host, { all: true });
+    for (const a of (Array.isArray(addrs) ? addrs : [])) {
+      if (!a?.address) continue;
+      if (isBlockedSsrfHost(a.address, port) || a.address === '127.0.0.1' || a.address === '::1') {
+        throw new Error('SSRF 防護已攔截指向內網／回環的 DNS 解析結果');
+      }
+    }
+  } catch (e) {
+    if (String(e?.message || '').includes('SSRF')) throw e;
+  }
 }
 
 function sanitizeHttpShimUrl(rawUrl, fallbackUrl) {
@@ -741,7 +810,6 @@ async function callHttpShim(provider, pCfg, systemPrompt, userPrompt, timeoutMs,
     headers['anthropic-version'] = '2023-06-01';
     if (apiKey) {
       headers['x-api-key'] = apiKey;
-      headers['Authorization'] = 'Bearer ' + apiKey;
     }
     bodyObj = {
       model,
@@ -773,16 +841,23 @@ async function callHttpShim(provider, pCfg, systemPrompt, userPrompt, timeoutMs,
     if (opts.signal) opts.signal.addEventListener('abort', onExtAbort, { once: true });
     const timer = setTimeout(() => ctrl.abort(), remMs);
     try {
+      await assertResolvedHostSafe(url);
       const resp = await fetch(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(bodyObj),
+        redirect: 'error',
         signal: ctrl.signal
       });
       const raw = await readResponseTextBounded(resp, 512 * 1024);
       if (!resp.ok) {
         const retryable = [429, 502, 503, 504].includes(resp.status);
-        const err = new Error('HTTP Shim 錯誤 (' + resp.status + ')：' + raw.slice(0, 240));
+        let safeHint = '';
+        try {
+          const ej = JSON.parse(raw);
+          safeHint = String(ej?.error?.type || ej?.error?.code || ej?.code || '').slice(0, 60);
+        } catch (_) {}
+        const err = new Error('HTTP Shim 錯誤 (HTTP ' + resp.status + (safeHint ? (': ' + safeHint) : '') + ')');
         if (retryable && attempt < maxAttempts && (deadline - Date.now()) > 3000) {
           lastErr = err;
           await new Promise(r => setTimeout(r, 800));
@@ -791,7 +866,7 @@ async function callHttpShim(provider, pCfg, systemPrompt, userPrompt, timeoutMs,
         throw err;
       }
       let j;
-      try { j = JSON.parse(raw); } catch (_) { throw new Error('HTTP Shim 回傳非 JSON：' + raw.slice(0, 180)); }
+      try { j = JSON.parse(raw); } catch (_) { throw new Error('HTTP Shim 回傳非 JSON 格式'); }
       const text = extractHttpTextContent(j).trim();
       if (!text) throw new Error('HTTP Shim 回傳空白內容');
       return { text, via: provider + '-http', url, model };
@@ -877,10 +952,14 @@ function extractJsonObject(text) {
     }
   }
   if (best) return best;
-  // Balanced brace scan aware of string escapes
-  for (let start = raw.indexOf('{'); start >= 0; start = raw.indexOf('{', start + 1)) {
+  // Bounded balanced brace scan aware of string escapes (prevents O(N^2) CPU DoS on adversarial brace floods)
+  let scanAttempts = 0;
+  let totalSteps = 0;
+  for (let start = raw.indexOf('{'); start >= 0 && scanAttempts < 64 && totalSteps < 600000; start = raw.indexOf('{', start + 1)) {
+    scanAttempts++;
     let depth = 0, inStr = false, esc = false;
-    for (let i = start; i < raw.length; i++) {
+    let closedAt = -1;
+    for (let i = start; i < raw.length && totalSteps < 600000; i++, totalSteps++) {
       const ch = raw[i];
       if (inStr) {
         if (esc) esc = false;
@@ -892,6 +971,7 @@ function extractJsonObject(text) {
         else if (ch === '}') {
           depth--;
           if (depth === 0) {
+            closedAt = i;
             const parsed = tryParse(raw.slice(start, i + 1));
             if (parsed) {
               if (Array.isArray(parsed.steps) || Array.isArray(parsed.plan?.steps)) return parsed;
@@ -902,6 +982,7 @@ function extractJsonObject(text) {
         }
       }
     }
+    if (closedAt < 0) break; // unclosed outer brace — no subsequent inner brace can close cleanly either
   }
   if (best) return best;
   throw new Error('無法從 AI 回覆解析出合法 JSON 計畫：' + raw.slice(0, 180));
@@ -1108,16 +1189,23 @@ function sanitizeStep(rawStep, snapshot = null) {
     const query = String(rawStep.query || rawStep.itemName || rawStep.item || rawStep.name || '').trim().slice(0, 48);
     if (!query) return null;
     base.query = query;
-    base.qty = Math.max(1, Math.min(50, Math.round(Number(rawStep.qty ?? rawStep.count ?? rawStep.amount) || 1)));
+    base.qty = Math.max(1, Math.min(500, Math.round(Number(rawStep.qty ?? rawStep.count ?? rawStep.amount) || 1)));
     const mp = Number(rawStep.maxUnitPrice ?? rawStep.maxPrice);
     base.maxUnitPrice = (Number.isFinite(mp) && mp > 0) ? Math.min(2000000000, Math.round(mp)) : 0;
     base.autoUse = parseCoercedBool(rawStep.autoUse, true);
+    if (rawStep.tplId != null && Number(rawStep.tplId) > 0) base.tplId = Math.round(Number(rawStep.tplId));
+    if (rawStep.exact === true) base.exact = true;
+    if (rawStep.bless != null && rawStep.bless !== '' && Number.isFinite(Number(rawStep.bless))) base.bless = Number(rawStep.bless) & 3;
+    if (rawStep.allowBlessed === true) base.allowBlessed = true;
+    if (rawStep.allowCursed === true) base.allowCursed = true;
   } else if (op === 'market-claim') {
     base.onlyGold = parseCoercedBool(rawStep.onlyGold, false);
     base.relist = parseCoercedBool(rawStep.relist, false);
   } else if (op === 'market-list') {
     const itemName = String(rawStep.itemName || rawStep.query || rawStep.item || rawStep.name || '').trim().slice(0, 48);
-    const up = Math.round(Number(rawStep.unitPrice ?? rawStep.price) || 0);
+    const rawUp = rawStep.unitPrice ?? rawStep.price;
+    const up = Math.round(Number(typeof rawUp === 'string' ? rawUp.replace(/,/g, '').trim() : rawUp) || 0);
+    if (itemName && !(up > 0)) return null;
     if (itemName && up > 0) {
       base.itemName = itemName;
       base.qty = Math.max(1, Math.min(9999, Math.round(Number(rawStep.qty ?? rawStep.count ?? rawStep.amount) || 1)));
@@ -1162,32 +1250,36 @@ function sanitizeStep(rawStep, snapshot = null) {
     base.goTownIfNeeded = parseCoercedBool(rawStep.goTownIfNeeded, true);
   } else if (op === 'shop-sell') {
     const itemName = String(rawStep.itemName || rawStep.item || rawStep.name || '').trim().slice(0, 48);
+    if (rawStep.mode === 'item' && !itemName) return null;
     base.mode = rawStep.mode === 'trip' ? 'trip' : (itemName ? 'item' : 'trip');
+    if (base.mode === 'item') {
+      if (itemName.length < 2 || /召喚控制|變形控制|傳送控制|隱身斗篷|流星雨|聖結界|三重矢|雙重破壞|反擊屏障|衝擊之暈|大地屏障|烈炎之魂|暴風神射|破壞盔甲|地龍鱗|水龍鱗|火龍鱗|風龍鱗|支配傳送符|封印的傲慢|回憶蠟燭|騎士范德|克特之劍|力量手套|滅魔戒指/.test(itemName)) return null;
+    }
     base.itemName = itemName;
-    base.goTownIfNeeded = rawStep.goTownIfNeeded !== false;
+    base.goTownIfNeeded = parseCoercedBool(rawStep.goTownIfNeeded, true);
   } else if (op === 'warehouse-store') {
     base.itemName = String(rawStep.itemName || rawStep.item || rawStep.name || '').trim().slice(0, 48);
     const cat = String(rawStep.category || 'list').trim().toLowerCase();
     base.category = ['list', 'books', 'scrolls', 'equip', 'materials'].includes(cat) ? cat : 'list';
     base.qty = Math.max(0, Math.min(99999, Math.round(Number(rawStep.qty ?? rawStep.count) || 0)));
-    base.goTownIfNeeded = rawStep.goTownIfNeeded !== false;
+    base.goTownIfNeeded = parseCoercedBool(rawStep.goTownIfNeeded, true);
   } else if (op === 'warehouse-withdraw') {
     const itemName = String(rawStep.itemName || rawStep.item || rawStep.name || '').trim().slice(0, 48);
     if (!itemName) return null;
     base.itemName = itemName;
     base.qty = Math.max(1, Math.min(9999, Math.round(Number(rawStep.qty ?? rawStep.count ?? rawStep.amount) || 1)));
-    base.goTownIfNeeded = rawStep.goTownIfNeeded !== false;
+    base.goTownIfNeeded = parseCoercedBool(rawStep.goTownIfNeeded, true);
   } else if (op === 'use-item') {
     const itemName = String(rawStep.itemName || rawStep.query || rawStep.item || rawStep.name || '').trim().slice(0, 48);
     if (!itemName) return null;
     base.itemName = itemName;
     base.count = Math.max(1, Math.min(10, Math.round(Number(rawStep.count ?? rawStep.qty) || 1)));
-    base.preferBook = !!rawStep.preferBook;
+    base.preferBook = parseCoercedBool(rawStep.preferBook, false);
   } else if (op === 'equip-item') {
     const itemName = String(rawStep.itemName || rawStep.item || rawStep.name || rawStep.query || '').trim().slice(0, 48);
     if (!itemName) return null;
     base.itemName = itemName;
-    base.equip = wasUnequipAlias ? false : (rawStep.equip !== false && rawStep.unequip !== true);
+    base.equip = wasUnequipAlias ? false : (parseCoercedBool(rawStep.equip, true) && !parseCoercedBool(rawStep.unequip, false));
   } else if (op === 'gear-set') {
     base.set = Number(rawStep.set ?? rawStep.setNum ?? rawStep.index) === 2 ? 2 : 1;
   } else if (op === 'poly-use') {
@@ -1290,7 +1382,7 @@ function sanitizeStep(rawStep, snapshot = null) {
     const am = String(rawStep.autoMode ?? rawStep.auto ?? 'game').trim().toLowerCase();
     base.autoMode = ['game', 'edison', 'none'].includes(am) ? am : 'game';
     base.arriveRadius = Math.max(1, Math.min(12, Math.round(Number(rawStep.arriveRadius) || 2)));
-    base.excludeLeader = rawStep.excludeLeader !== false;
+    base.excludeLeader = parseCoercedBool(rawStep.excludeLeader, true);
   } else if (op === 'move-to-char') {
     const targetName = String(rawStep.targetName || rawStep.targetCharName || rawStep.targetChar || rawStep.charName || rawStep.target || rawStep.name || '').trim().slice(0, 48);
     if (!targetName) return null;
@@ -1298,7 +1390,7 @@ function sanitizeStep(rawStep, snapshot = null) {
     const am = String(rawStep.autoMode ?? rawStep.auto ?? 'none').trim().toLowerCase();
     base.autoMode = ['game', 'edison', 'none'].includes(am) ? am : 'none';
     base.arriveRadius = Math.max(1, Math.min(12, Math.round(Number(rawStep.arriveRadius) || 2)));
-    base.excludeTarget = rawStep.excludeTarget !== false;
+    base.excludeTarget = parseCoercedBool(rawStep.excludeTarget, true);
   } else if (op === 'follow-char') {
     const targetName = String(rawStep.targetName || rawStep.targetCharName || rawStep.targetChar || rawStep.charName || rawStep.target || rawStep.name || '').trim().slice(0, 48);
     if (!targetName) return null;
@@ -1306,11 +1398,11 @@ function sanitizeStep(rawStep, snapshot = null) {
     const fm = String(rawStep.mode ?? rawStep.followMode ?? 'strict').trim().toLowerCase();
     base.mode = ['strict', 'assist', 'edison'].includes(fm) ? fm : (fm === 'game' ? 'assist' : 'strict');
     base.followDist = Math.max(1, Math.min(6, Math.round(Number(rawStep.followDist ?? rawStep.dist) || 2)));
-    base.crossMap = rawStep.crossMap !== false;
+    base.crossMap = parseCoercedBool(rawStep.crossMap, true);
   } else if (op === 'follow-char-stop') {
     // no extra params needed
   } else if (op === 'auto-party') {
-    base.enabled = rawStep.enabled !== false;
+    base.enabled = parseCoercedBool(rawStep.enabled, true);
   } else if (op === 'squad-cmd') {
     const scmd = String(rawStep.cmd || rawStep.command || '').trim().toLowerCase();
     if (!VALID_SQUAD_CMDS.has(scmd)) return null;
@@ -1336,12 +1428,12 @@ function sanitizeStep(rawStep, snapshot = null) {
   } else if (op === 'login-recover') {
     const rm = String(rawStep.mode || rawStep.subAction || rawStep.loginMode || 'launch-all').trim().toLowerCase();
     base.mode = ['launch-all', 'retry-stuck', 'open-tabs'].includes(rm) ? rm : 'launch-all';
-    base.turbo = rawStep.turbo !== false;
-    base.force = rawStep.force === true;
+    base.turbo = parseCoercedBool(rawStep.turbo, true);
+    base.force = parseCoercedBool(rawStep.force, false);
     const ht = String(rawStep.hostTag || (Array.isArray(base.onlyHost) && base.onlyHost.length === 1 ? base.onlyHost[0] : '')).trim().slice(0, 40);
     if (ht) base.hostTag = ht;
   } else if (op === 'hot-update') {
-    base.force = rawStep.force === true;
+    base.force = parseCoercedBool(rawStep.force, false);
     base.allowFallbackReload = rawStep.allowFallbackReload === true;
   } else if (op === 'reload') {
     // no extra params needed
@@ -1596,16 +1688,24 @@ function auditPlanAgainstTargets(plan, targetChars = [], snapshot = null) {
   const hasRiskyDestructive = plan.steps.some(s => {
     if (!s) return false;
     if (s.op === 'equip-item' && s.equip === false) return true;
-    if (s.op === 'native-auto-settings' && s.patch && (s.patch.potOn === false || s.patch.homeOn === false || s.patch.escTpOn === false)) return true;
-    if (s.op === 'edison-settings' && s.patch && (s.patch.autoLowHpOn === false || s.patch.autoLowHpHomeOn === false || s.patch.autoPvpEscapeOn === false)) return true;
+    if (s.op === 'elf-attr' || s.op === 'shop-sell' || s.op === 'market-list') return true;
+    if (s.op === 'native-auto-settings' && s.patch && (
+      s.patch.potOn === false || s.patch.homeOn === false || s.patch.escTpOn === false ||
+      (Number.isFinite(Number(s.patch.hpPct)) && Number(s.patch.hpPct) < 30) ||
+      (Number.isFinite(Number(s.patch.homeHpPct)) && Number(s.patch.homeHpPct) < 20)
+    )) return true;
+    if (s.op === 'edison-settings' && s.patch && (
+      s.patch.autoLowHpOn === false || s.patch.autoLowHpHomeOn === false || s.patch.autoPvpEscapeOn === false ||
+      (Number.isFinite(Number(s.patch.autoLowHpHomePct)) && Number(s.patch.autoLowHpHomePct) < 15)
+    )) return true;
     return false;
   });
   const hasAssetMove = plan.steps.some(s => s && (s.op === 'shop-sell' || s.op === 'market-list'));
   if (hasRiskyDestructive) {
-    addWarn('⚠ 本計畫包含高風險動作（卸除裝備或關閉保命補血／逃生設定），請務必確認步驟無誤');
+    addWarn('⚠ 本計畫包含高風險動作（卸裝／賣店上架／選屬性／或調低保命補血與逃生設定），請務必確認步驟無誤');
   }
   plan.warnings = warnings;
-  const riskLevel = (hasMarketBuy && !(Number(plan.maxUnitPrice) > 0)) || hasRiskyDestructive || (deadChars.length > 0 && !hasRevive)
+  const riskLevel = (hasMarketBuy && (!(Number(plan.maxUnitPrice) > 0) || !(Number(plan.maxTotalSpend) > 0) || estMinGoldPerChar > 5000000)) || hasRiskyDestructive || (deadChars.length > 0 && !hasRevive)
     ? 'high'
     : ((hasSpendStep || hasAssetMove || hasLongTravel || plan.steps.some(s => s && (s.op === 'reload' || s.op === 'stop-all'))) ? 'medium' : 'low');
   const eligibleCount = onlineAlive.length;
@@ -1656,7 +1756,7 @@ function snapshotHostScope(snapshot, chars) {
     const hosts = new Set();
     let rest = text;
     for (const name of ordered) {
-      const escaped = name.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const re = new RegExp('(?<![\\w-])' + escaped + '(?![\\w-])', 'gi');
       if (!re.test(rest)) continue;
       const matches = aliases.get(name);
@@ -1678,7 +1778,10 @@ function tryFastLocalPlan(instruction, targetChars, snapshot, cfg) {
   if (!raw || raw.length > 88) return null;
   // Do not hijack complex multi-clause, refinement, settings, or market-buy instructions
   if (/再|接著|然後|之後|完後|順便|並且|同時|交易所買|買.*書|買.*水晶|買.*法|設定改|調成|改為|補血\d|低血\d|變身|穿戴|卸下|裝備|倉庫|領出|存倉|賣物|賣掉|尋人|找王|找人|套裝|吉倫|艾利溫|琳達|屬性|暴風之眼/.test(raw)) return null;
-  if (/[,，;；、]/.test(raw) && !/歐姆|巨蟻|傲慢|大洞穴|封號/.test(raw)) return null;
+  if (/[,，;；、]/.test(raw) && !/封號/.test(raw)) return null;
+  // Bail out to LLM on leading negation before action verbs (except explicit no-auto suffix on travel commands)
+  const hasTravelVerb = /(?:去|前往|移動到|移動至|飛到|飛去|傳送到|傳送至|帶隊去|回隊長|找隊長|歸隊)/.test(raw);
+  if (/(?:不要|別|勿|免|千萬別|不開|不回|不去|不買|不賣|不領|不學)/.test(raw) && !(hasTravelVerb && /(?:不要掛|別掛|不掛|不開(?:遊戲|內建|修改器)?\s*auto)/i.test(raw) && !/(?:不要|別|勿|千萬別)\s*(?:去|前往|移動|飛|回|歸隊)/.test(raw))) return null;
   // Multi-clause "並" bailout unless it's one of the explicitly handled compound phrases
   if (/並/.test(raw) && !/(?:復活並歸隊|領(?:錢|金幣|取)[^，,。]{0,8}並(?:重上架|重擺|重新上架))/.test(raw)) return null;
 
@@ -1763,16 +1866,19 @@ function tryFastLocalPlan(instruction, targetChars, snapshot, cfg) {
   }
   // 2.5 Hot-Update (zero-reload script upgrade)
   if (/(?:免重整|熱更新|熱重載|hot[\s-]?update|hot[\s-]?reload)/i.test(raw) && !/不要|別/.test(raw)) {
+    if (hasUnknownSubject(/(?:免重整|熱更新|熱重載|hot[\s-]?update|hot[\s-]?reload)/i)) return null;
     const force = /強制|全部執行|再執行|一次|強行/.test(raw);
     const allowFb = /自動重整|降級|含舊版/.test(raw);
     return makePlan('免重整熱更新最新腳本（不斷線）', [{ op: 'hot-update', force, allowFallbackReload: allowFb }]);
   }
   // 3. Reload / F5
   if (/(?:重整|重新整理|刷新|F5)(?:分頁|遊戲|網頁)?$/i.test(raw) && !/不要|別/.test(raw)) {
+    if (hasUnknownSubject(/(?:重整|重新整理|刷新|F5)/i)) return null;
     return makePlan('安全錯峰重整遊戲分頁 (F5)', [{ op: 'reload' }]);
   }
   // 4. Native / Edison AUTO toggle (including explicit switch: start Edison AUTO + close native AUTO)
   if (!/去|前往|回|移|隊長|歐姆|巨蟻|傲慢|大洞穴|設定|參數|補血/.test(raw) && /auto/i.test(raw)) {
+    if (hasUnknownSubject(/(?:開啟|啟動|打開|切換|關閉|停止|關掉|開|停|遊戲|內建|修改器|edison|auto)/i)) return null;
     const startEdisonMatch = /(?:開啟|啟動|打開|切換(?:至|到|為|成)?|開)\s*(?:修改器|edison)\s*auto/i.test(raw);
     const startNativeMatch = /(?:開啟|啟動|打開|切換(?:至|到|為|成)?|開)\s*(?:遊戲)?(?:內建)?\s*auto/i.test(raw) && !/修改器|edison/i.test(raw);
     const stopOnlyMatch = /^(?:.*)?(?:關閉|停止|關掉|停)(?:遊戲)?(?:內建|修改器|edison)?\s*auto$/i.test(raw) && !startEdisonMatch && !startNativeMatch;
@@ -1799,6 +1905,7 @@ function tryFastLocalPlan(instruction, targetChars, snapshot, cfg) {
   }
   // 6. Revive (+ optional return to leader)
   if (/復活/.test(raw) && !/補|買|賣|學|去/.test(raw)) {
+    if (hasUnknownSubject(/復活/)) return null;
     if (/歸隊|隊長/.test(raw)) {
       return makePlan('死亡角色復活並歸隊開遊戲內建 AUTO', [
         { op: 'revive' },
@@ -1807,32 +1914,40 @@ function tryFastLocalPlan(instruction, targetChars, snapshot, cfg) {
     }
     return makePlan('復活死亡角色回主城', [{ op: 'revive' }]);
   }
-  // 7. Return to leader OR move-to-char / follow-char for a known online character
+  // 7. Return to leader OR move-to-char / follow-char for a known online character (require target name as object, not subject!)
   if (matchedNames.length === 1 && /(?:持續跟隨|緊跟|跟著|跟隨)/.test(raw) && !/停止|取消|結束/.test(raw)) {
     const tgtNm = matchedNames[0];
-    const mode = /修改器/.test(raw) ? 'edison' : (/內建|掛機|打怪|助戰/.test(raw) ? 'assist' : 'strict');
-    const plan = sanitizeAiPlan({
-      summary: `全體持續跟隨「${tgtNm}」（${mode === 'assist' ? '停駐內建AUTO' : (mode === 'edison' ? '停駐修改器AUTO' : '專心緊跟')}）`,
-      warnings: [], maxUnitPrice: 0, maxTotalSpend: 0,
-      steps: [{ op: 'follow-char', targetName: tgtNm, mode, followDist: 2, crossMap: true, ...(onlyHost.length ? { onlyHost } : {}), ...(onlyClass.length ? { onlyClass } : {}) }]
-    }, cfg, snapshot);
-    plan.stepLabels = plan.steps.map(describeStep);
-    auditPlanAgainstTargets(plan, targetChars, snapshot);
-    return { plan, llm: { provider: 'fast-path', via: 'local-fast-path', model: '0ms-rules', latencyMs: 0, text: '' } };
+    const escNm = tgtNm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp('(?:持續跟隨|緊跟|跟著|跟隨)\\s*' + escNm, 'i').test(raw)) {
+      const mode = /修改器/.test(raw) ? 'edison' : (/內建|掛機|打怪|助戰/.test(raw) ? 'assist' : 'strict');
+      const plan = sanitizeAiPlan({
+        summary: `全體持續跟隨「${tgtNm}」（${mode === 'assist' ? '停駐內建AUTO' : (mode === 'edison' ? '停駐修改器AUTO' : '專心緊跟')}）`,
+        warnings: [], maxUnitPrice: 0, maxTotalSpend: 0,
+        steps: [{ op: 'follow-char', targetName: tgtNm, mode, followDist: 2, crossMap: true, ...(onlyHost.length ? { onlyHost } : {}), ...(onlyClass.length ? { onlyClass } : {}) }]
+      }, cfg, snapshot);
+      plan.stepLabels = plan.steps.map(describeStep);
+      auditPlanAgainstTargets(plan, targetChars, snapshot);
+      return { plan, llm: { provider: 'fast-path', via: 'local-fast-path', model: '0ms-rules', latencyMs: 0, text: '' } };
+    }
   }
   if (matchedNames.length === 1 && /(?:身邊|旁|集結到|集合到|移動到|移動至|飛到|飛去|去找|找)/.test(raw) && !/買|補|賣|學|隊長/.test(raw)) {
     const tgtNm = matchedNames[0];
-    const am = /修改器/.test(raw) ? 'edison' : (/內建|掛機|開AUTO|打怪/i.test(raw) ? 'game' : 'none');
-    const plan = sanitizeAiPlan({
-      summary: `全體移動至「${tgtNm}」身邊${am === 'none' ? '集結' : (am === 'edison' ? '並開修改器AUTO' : '並開遊戲內建AUTO')}`,
-      warnings: [], maxUnitPrice: 0, maxTotalSpend: 0,
-      steps: [{ op: 'move-to-char', targetName: tgtNm, autoMode: am, excludeTarget: true, arriveRadius: 2, ...(onlyHost.length ? { onlyHost } : {}), ...(onlyClass.length ? { onlyClass } : {}) }]
-    }, cfg, snapshot);
-    plan.stepLabels = plan.steps.map(describeStep);
-    auditPlanAgainstTargets(plan, targetChars, snapshot);
-    return { plan, llm: { provider: 'fast-path', via: 'local-fast-path', model: '0ms-rules', latencyMs: 0, text: '' } };
+    const escNm = tgtNm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const isDestObj = new RegExp('(?:集結到|集合到|移動到|移動至|飛到|飛去|去找|找)\\s*' + escNm + '|' + escNm + '\\s*(?:身邊|旁)', 'i').test(raw);
+    if (isDestObj) {
+      const am = /修改器/.test(raw) ? 'edison' : (/內建|掛機|開AUTO|打怪/i.test(raw) ? 'game' : 'none');
+      const plan = sanitizeAiPlan({
+        summary: `全體移動至「${tgtNm}」身邊${am === 'none' ? '集結' : (am === 'edison' ? '並開修改器AUTO' : '並開遊戲內建AUTO')}`,
+        warnings: [], maxUnitPrice: 0, maxTotalSpend: 0,
+        steps: [{ op: 'move-to-char', targetName: tgtNm, autoMode: am, excludeTarget: true, arriveRadius: 2, ...(onlyHost.length ? { onlyHost } : {}), ...(onlyClass.length ? { onlyClass } : {}) }]
+      }, cfg, snapshot);
+      plan.stepLabels = plan.steps.map(describeStep);
+      auditPlanAgainstTargets(plan, targetChars, snapshot);
+      return { plan, llm: { provider: 'fast-path', via: 'local-fast-path', model: '0ms-rules', latencyMs: 0, text: '' } };
+    }
   }
   if (/(?:回隊長|找隊長|到隊長身邊|至隊長身邊|跟隊長|歸隊)/.test(raw) && !/組隊|買|補|賣|學/.test(raw)) {
+    if (hasUnknownSubject(/(?:回隊長|找隊長|到隊長身邊|至隊長身邊|跟隊長|歸隊)/)) return null;
     const am = /不掛|僅移動|只移動|集結/.test(raw) ? 'none' : (/修改器/.test(raw) ? 'edison' : 'game');
     return makePlan('全體隊員移動至隊長身邊' + (am === 'none' ? '集結' : (am === 'edison' ? '開修改器AUTO' : '開遊戲內建AUTO')), [
       { op: 'group-hunt-to-leader', autoMode: am, excludeLeader: true, arriveRadius: 2 }
@@ -1840,6 +1955,7 @@ function tryFastLocalPlan(instruction, targetChars, snapshot, cfg) {
   }
   // 8. Exchange claim / relist / list
   if (/交易所/.test(raw) && !/買/.test(raw)) {
+    if (hasUnknownSubject(/交易所/)) return null;
     if (/領錢|領金幣|領取/.test(raw)) {
       const relist = /重上架|重擺|重新上架/.test(raw);
       const onlyGold = /只領錢|僅領錢|只領金幣/.test(raw);
@@ -1854,18 +1970,21 @@ function tryFastLocalPlan(instruction, targetChars, snapshot, cfg) {
   }
   // 9. Learn all magic / read bag books
   if (/(?:讀書|學全技能|學全部技能|學習全部技能|學技能)/.test(raw) && !/買|交易所/.test(raw)) {
+    if (hasUnknownSubject(/(?:回城|回主城|讀書|學全技能|學全部技能|學習全部技能|學技能)/)) return null;
     const needRecall = /回城|回主城/.test(raw);
     const steps = needRecall ? [{ op: 'town-recall' }, { op: 'learn-magic', mode: 'all', skillName: '', useBagBooks: true }] : [{ op: 'learn-magic', mode: 'all', skillName: '', useBagBooks: true }];
     return makePlan(needRecall ? '回主城讀書並學習全部可學技能' : '讀背包法書並學習全部可學技能', steps);
   }
   // 10. Pet actions
   if (/寵物/.test(raw)) {
+    if (hasUnknownSubject(/(?:餵|吃|收起|寄放|收回|收包|收取|領包|寵物)/)) return null;
     if (/餵|吃|飼料/.test(raw)) return makePlan('全體餵食身邊寵物', [{ op: 'pet-action', action: 'feed', feedBelow: 101 }]);
     if (/收起|寄放|收回/.test(raw)) return makePlan('全體寄放收起身邊寵物', [{ op: 'pet-action', action: 'stash' }]);
     if (/收包|收取|領包/.test(raw)) return makePlan('全體收取寵物背包物品', [{ op: 'pet-action', action: 'collect' }]);
   }
   // 11. Summon now
   if (/(?:施放)?召喚術|立刻召喚|現在召喚/.test(raw)) {
+    if (hasUnknownSubject(/(?:施放|召喚術|立刻召喚|現在召喚)/)) return null;
     return makePlan('法師施放召喚術並設為攻擊模式', [{ op: 'summon-now' }]);
   }
   // 11b. Set / clear character title (封號 + 顏色)
@@ -1915,6 +2034,7 @@ function tryFastLocalPlan(instruction, targetChars, snapshot, cfg) {
     || /([^\s，,。！!]{2,12})\s*(?:補滿|補到|補至)\s*(\d{1,4})/.exec(raw);
   if (topupM && !/法書|水晶|交易所|不要|別/.test(raw)) {
     const isNumFirst = /^\d+$/.test(topupM[1]);
+    if (hasUnknownSubject(isNumFirst ? /(?:補滿|補到|補買|購買|買)/ : new RegExp(topupM[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))) return null;
     const aliasRaw = String(isNumFirst ? topupM[2] : topupM[1]).replace(/^(?:的|一些)/, '').trim();
     const ITEM_MAP = [
       [/強紅|強力治癒|強力紅/, '強力治癒藥水'],
@@ -2109,17 +2229,25 @@ function tryFastCompoundPlan(instruction, targetChars, snapshot, cfg) {
   };
 
   for (const cl of clauses) {
+    const clHasTravel = /(?:去|前往|移動到|移動至|飛到|飛去|傳送到|傳送至|帶隊去|回隊長|找隊長|歸隊)/.test(cl);
+    if (/(?:不要|別|勿|免|千萬別|不開|不回|不去|不買|不賣|不領|不學)/.test(cl) && !(clHasTravel && /(?:不要掛|別掛|不掛|不開(?:遊戲|內建|修改器)?\s*auto)/i.test(cl) && !/(?:不要|別|勿|千萬別)\s*(?:去|前往|移動|飛|回|歸隊)/.test(cl))) return null;
     const cScope = extractScope(cl);
     if (cScope === null) return null;
     const isAllReset = /全部|全體|所有|大家|隊員/.test(cl);
-    const effScope = {
-      ...globalScope,
-      ...(isAllReset && !cScope.onlyClass ? {} : (cScope.onlyClass ? { onlyClass: cScope.onlyClass } : {})),
-      ...(cScope.onlyHost ? { onlyHost: cScope.onlyHost } : {}),
-      ...(cScope.onlyNames ? { onlyNames: cScope.onlyNames } : {}),
-      ...(cScope.onlyIf ? { onlyIf: cScope.onlyIf } : {})
-    };
-    if (isAllReset && !cScope.onlyClass) delete effScope.onlyClass;
+    const effScope = isAllReset
+      ? {
+        ...(cScope.onlyClass ? { onlyClass: cScope.onlyClass } : {}),
+        ...(cScope.onlyHost ? { onlyHost: cScope.onlyHost } : {}),
+        ...(cScope.onlyNames ? { onlyNames: cScope.onlyNames } : {}),
+        ...(cScope.onlyIf ? { onlyIf: cScope.onlyIf } : {})
+      }
+      : {
+        ...globalScope,
+        ...(cScope.onlyClass ? { onlyClass: cScope.onlyClass } : {}),
+        ...(cScope.onlyHost ? { onlyHost: cScope.onlyHost } : {}),
+        ...(cScope.onlyNames ? { onlyNames: cScope.onlyNames } : {}),
+        ...(cScope.onlyIf ? { onlyIf: cScope.onlyIf } : {})
+      };
 
     const pushScoped = (st) => steps.push({ ...st, ...effScope });
 
@@ -2221,14 +2349,20 @@ function tryFastCompoundPlan(instruction, targetChars, snapshot, cfg) {
       continue;
     }
     if (cScope.onlyNames && cScope.onlyNames.length === 1 && /(?:持續跟隨|緊跟|跟著|跟隨)/.test(cl) && !/停止|取消|結束/.test(cl)) {
-      const mode = /修改器/.test(cl) ? 'edison' : (/內建|掛機|打怪|助戰/.test(cl) ? 'assist' : 'strict');
-      steps.push({ op: 'follow-char', targetName: cScope.onlyNames[0], mode, followDist: 2, crossMap: true, ...(effScope.onlyHost ? { onlyHost: effScope.onlyHost } : {}), ...(effScope.onlyClass ? { onlyClass: effScope.onlyClass } : {}) });
-      continue;
+      const escClNm = cScope.onlyNames[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp('(?:持續跟隨|緊跟|跟著|跟隨)\\s*' + escClNm, 'i').test(cl)) {
+        const mode = /修改器/.test(cl) ? 'edison' : (/內建|掛機|打怪|助戰/.test(cl) ? 'assist' : 'strict');
+        steps.push({ op: 'follow-char', targetName: cScope.onlyNames[0], mode, followDist: 2, crossMap: true, ...(effScope.onlyHost ? { onlyHost: effScope.onlyHost } : {}), ...(effScope.onlyClass ? { onlyClass: effScope.onlyClass } : {}) });
+        continue;
+      }
     }
     if (cScope.onlyNames && cScope.onlyNames.length === 1 && /(?:身邊|旁|集結到|集合到|移動到|移動至|飛到|飛去)/.test(cl) && !/隊長/.test(cl)) {
-      const am = /修改器/.test(cl) ? 'edison' : (/內建|掛機|開AUTO|打怪/i.test(cl) ? 'game' : 'none');
-      steps.push({ op: 'move-to-char', targetName: cScope.onlyNames[0], autoMode: am, excludeTarget: true, arriveRadius: 2, ...(effScope.onlyHost ? { onlyHost: effScope.onlyHost } : {}), ...(effScope.onlyClass ? { onlyClass: effScope.onlyClass } : {}) });
-      continue;
+      const escClNm = cScope.onlyNames[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp('(?:集結到|集合到|移動到|移動至|飛到|飛去)\\s*' + escClNm + '|' + escClNm + '\\s*(?:身邊|旁)', 'i').test(cl)) {
+        const am = /修改器/.test(cl) ? 'edison' : (/內建|掛機|開AUTO|打怪/i.test(cl) ? 'game' : 'none');
+        steps.push({ op: 'move-to-char', targetName: cScope.onlyNames[0], autoMode: am, excludeTarget: true, arriveRadius: 2, ...(effScope.onlyHost ? { onlyHost: effScope.onlyHost } : {}), ...(effScope.onlyClass ? { onlyClass: effScope.onlyClass } : {}) });
+        continue;
+      }
     }
     if (/(?:歸隊|回隊長|找隊長|到隊長身邊|至隊長身邊|跟隊長)/.test(cl) && !/組隊/.test(cl)) {
       const am = /不掛|僅移動|只移動|集結/.test(cl) ? 'none' : (/修改器/.test(cl) ? 'edison' : 'game');
@@ -2306,6 +2440,53 @@ function isAnalyticalQuery(instruction) {
   return /(?:誰最|誰賺|誰效率|誰缺|誰沒掛|誰死了|誰在|哪個主機|哪隻|哪些|為什麼|為何|怎麼沒|多少金|賺多少|時薪|效率如何|健檢|體檢|診斷|分析艦隊|艦隊狀況|艦隊狀態|艦隊報告|目前狀況|延遲如何|連線品質|瓶頸|有沒有異常|誰快沒水|誰滿包|[？?]$)/.test(s);
 }
 
+function computeFleetHealthQuick(snapshot) {
+  const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  const allChars = Array.isArray(snap.characters) ? snap.characters : [];
+  let inWorldCnt = 0, deadCnt = 0, idleWildCnt = 0, lowPotCnt = 0, lowTpCnt = 0, heavyCnt = 0, zeroEffCnt = 0;
+  for (let i = 0; i < allChars.length; i++) {
+    const c = allChars[i];
+    if (!c || !c.online || c.stale || !c.inWorld) continue;
+    inWorldCnt++;
+    if (c.dead) { deadCnt++; continue; }
+    const hasAuto = !!(c.autoMode && c.autoMode !== 'off');
+    const mapIdNum = Number(c.mapId);
+    if (!c.pkEnabled && Number.isInteger(mapIdNum) && mapIdNum !== 4 && !hasAuto && !c.aiExecStage && !c.tripStage && !c.groupHuntStage && !c.followCharStage) {
+      idleWildCnt++;
+    }
+    if (c.aiBrief) {
+      if (Number(c.aiBrief.pot || 0) < 30) lowPotCnt++;
+      if (Number(c.aiBrief.tp || 0) < 15) lowTpCnt++;
+    }
+    if ((Number(c.weightPct) || 0) >= 78 || (Number(c.bagPct) || 0) >= 88) heavyCnt++;
+    if (hasAuto && mapIdNum !== 4 && Number(c.gold10m || 0) === 0 && Number(c.kills10m || 0) === 0 && Number(c.exp10m || 0) === 0 && Number(c.sessionMs || 0) >= 480000) {
+      zeroEffCnt++;
+    }
+  }
+  const ls = snap.loginSummary && typeof snap.loginSummary === 'object' ? snap.loginSummary : {};
+  const managedEnabled = Number(ls.enabled ?? ls.total) || 0;
+  const offlineManaged = Math.max(0, managedEnabled - (Number(ls.inWorld) || 0));
+  const kickedCnt = (Number(ls.kicked) || 0) + (Number(ls.blocked) || 0) + (Number(ls.error) || 0);
+  let score = 100;
+  score -= Math.min(30, deadCnt * 10);
+  score -= Math.min(25, idleWildCnt * 8);
+  score -= Math.min(18, lowPotCnt * 4 + lowTpCnt * 3);
+  score -= Math.min(12, heavyCnt * 3);
+  score -= Math.min(15, offlineManaged * 3 + kickedCnt * 5);
+  score -= Math.min(10, zeroEffCnt * 4);
+  const dupIpAlerts = Number(snap.deviceIpAudit?.ipOverLimitCount) || (Array.isArray(snap.deviceIpAudit?.dupIps) ? snap.deviceIpAudit.dupIps.length : 0);
+  const dupDevAlerts = Number(snap.deviceIpAudit?.deviceOverLimitCount) || (Array.isArray(snap.deviceIpAudit?.dupDevices) ? snap.deviceIpAudit.dupDevices.length : 0);
+  score -= Math.min(10, (dupIpAlerts + dupDevAlerts) * 4);
+  const remoteNodes = Array.isArray(snap.serverStats?.remoteNodes) ? snap.serverStats.remoteNodes : [];
+  let offlineNodes = 0;
+  for (let i = 0; i < remoteNodes.length; i++) if (remoteNodes[i] && !remoteNodes[i].connected) offlineNodes++;
+  score -= Math.min(20, offlineNodes * 10);
+  if (inWorldCnt === 0 && managedEnabled > 0) score = Math.min(score, 30);
+  score = Math.max(0, Math.min(100, Math.round(score)));
+  const grade = score >= 92 ? 'S' : (score >= 82 ? 'A' : (score >= 68 ? 'B' : (score >= 50 ? 'C' : 'D')));
+  return { healthScore: score, grade };
+}
+
 function analyzeFleetQuery(query, snapshot, extra = {}) {
   const q = String(query || '').trim();
   const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
@@ -2327,7 +2508,7 @@ function analyzeFleetQuery(query, snapshot, extra = {}) {
   const ls = snap.loginSummary && typeof snap.loginSummary === 'object' ? snap.loginSummary : {};
   const managedEnabled = Number(ls.enabled ?? ls.total) || 0;
   const offlineManaged = Math.max(0, managedEnabled - (Number(ls.inWorld) || 0));
-  const kickedCnt = (Number(ls.kicked) || 0) + (Number(ls.error) || 0);
+  const kickedCnt = (Number(ls.kicked) || 0) + (Number(ls.blocked) || 0) + (Number(ls.error) || 0);
 
   const totalGoldPerHour = Math.round(Number(snap.summary?.totalGoldPerHour) || inWorld.reduce((a, c) => a + Math.max(0, Number(c.goldPerHour) || 0), 0));
   const totalGold10m = Math.round(Number(snap.summary?.totalGold10m) || inWorld.reduce((a, c) => a + Math.max(0, Number(c.gold10m) || 0), 0));
@@ -2343,8 +2524,8 @@ function analyzeFleetQuery(query, snapshot, extra = {}) {
   score -= Math.min(12, heavy.length * 3);
   score -= Math.min(15, offlineManaged * 3 + kickedCnt * 5);
   score -= Math.min(10, zeroEff.length * 4);
-  const dupIpAlerts = Number(snap.deviceIpAudit?.ipOverLimitCount) || 0;
-  const dupDevAlerts = Number(snap.deviceIpAudit?.deviceOverLimitCount) || 0;
+  const dupIpAlerts = Number(snap.deviceIpAudit?.ipOverLimitCount) || (Array.isArray(snap.deviceIpAudit?.dupIps) ? snap.deviceIpAudit.dupIps.length : 0);
+  const dupDevAlerts = Number(snap.deviceIpAudit?.deviceOverLimitCount) || (Array.isArray(snap.deviceIpAudit?.dupDevices) ? snap.deviceIpAudit.dupDevices.length : 0);
   score -= Math.min(10, (dupIpAlerts + dupDevAlerts) * 4);
   const remoteNodes = Array.isArray(snap.serverStats?.remoteNodes) ? snap.serverStats.remoteNodes : [];
   const offlineNodes = remoteNodes.filter(n => n && !n.connected);
@@ -2361,7 +2542,7 @@ function analyzeFleetQuery(query, snapshot, extra = {}) {
   // Per-host breakdown
   const hostMap = new Map();
   for (const c of inWorld) {
-    const h = String(c.hostLabel || c.nodeLabel || (String(c.tabId || '').startsWith('remote:') ? String(c.tabId).split(':')[1] : '本機'));
+    const h = String(c.remoteNodeLabel || c.hostLabel || c.nodeLabel || (String(c.tabId || '').startsWith('remote:') ? String(c.tabId).split(':')[1] : '本機'));
     let g = hostMap.get(h);
     if (!g) { g = { host: h, count: 0, auto: 0, dead: 0, goldHr: 0, kills10m: 0 }; hostMap.set(h, g); }
     g.count++;
@@ -2513,7 +2694,7 @@ async function generateAiPlan({ instruction, targetChars, snapshot, cfg, provide
   const sys = buildSystemPrompt();
   const usr = buildUserPrompt(instruction, targetChars, snapshot, c, prevPlan, extraCtx);
   const primaryProv = provider === 'claude' ? 'claude' : (provider === 'codex' ? 'codex' : c.provider);
-  const totalBudgetMs = Math.max(20000, Math.min(95000, (c.timeoutSec || 90) * 1000));
+  const totalBudgetMs = Math.max(20000, Math.min(240000, (c.timeoutSec || 90) * 1000));
   const startedAt = Date.now();
   const canFailover = c.fallbackProviderOnError !== false;
   const primaryTimeoutMs = canFailover ? Math.max(15000, Math.round(totalBudgetMs * 0.58)) : totalBudgetMs;
@@ -2565,7 +2746,7 @@ async function generateLlmFleetAdvice({ query = '', analysis, snapshot, cfg, pro
     `艦隊總評：${analysis?.headline || ''}`,
     `即時洞察：${analysis?.answer || ''}`,
     '各維度診斷：',
-    ...(Array.isArray(analysis?.sections) ? analysis.sections.map(s => `[${s.title}] ${(s.lines || []).join(' ｜ ')}`) : []),
+    ...(Array.isArray(analysis?.sections) ? analysis.sections.map(s => `[${sanitizeTelemetryText(s.title, 40)}] ${(s.lines || []).map(ln => sanitizeTelemetryText(ln, 160)).join(' ｜ ')}`) : []),
     `線上角色摘要 (${chars.length} 隻)：`,
     ...chars.slice(0, 32).map(ch => {
       const nm = sanitizeTelemetryText(String(ch.charName || '').replace(/^\[☁[^\]]+\]\s*/, ''), 24);
@@ -2577,7 +2758,8 @@ async function generateLlmFleetAdvice({ query = '', analysis, snapshot, cfg, pro
   ].filter(Boolean).join('\n');
 
   const primaryProv = provider === 'claude' ? 'claude' : (provider === 'codex' ? 'codex' : c.provider);
-  const timeoutMs = Math.max(20000, Math.min(75000, (c.timeoutSec || 90) * 1000));
+  const timeoutMs = Math.max(20000, Math.min(240000, (c.timeoutSec || 90) * 1000));
+  const advStart = Date.now();
   let llm;
   try {
     llm = await invokeModel(c, primaryProv, sys, usr, timeoutMs, { signal });
@@ -2585,8 +2767,9 @@ async function generateLlmFleetAdvice({ query = '', analysis, snapshot, cfg, pro
     if (signal?.aborted || c.fallbackProviderOnError === false) throw err;
     const altProv = primaryProv === 'claude' ? 'codex' : 'claude';
     const shims = detectShims(c);
-    if (!(shims[altProv]?.mode === 'http' || shims[altProv]?.cliAvailable)) throw err;
-    llm = await invokeModel(c, altProv, sys, usr, Math.max(15000, Math.round(timeoutMs * 0.6)), { signal });
+    const remMs = Math.max(15000, timeoutMs - (Date.now() - advStart));
+    if (!(shims[altProv]?.mode === 'http' || shims[altProv]?.cliAvailable) || remMs < 15000) throw err;
+    llm = await invokeModel(c, altProv, sys, usr, remMs, { signal });
     llm.via = String(llm.via || altProv) + ' (failover)';
   }
   const obj = extractJsonObject(llm.text);
@@ -2638,6 +2821,7 @@ module.exports = {
   tryFastLocalPlan,
   tryFastCompoundPlan,
   isAnalyticalQuery,
+  computeFleetHealthQuick,
   analyzeFleetQuery,
   generateLlmFleetAdvice,
   generateAiPlan,

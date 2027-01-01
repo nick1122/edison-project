@@ -459,7 +459,7 @@
     if (c.followCharStage && c.followCharStage !== 'idle') return { key: 'moving', bucket: 'moving', short: '🔗 跟隨中', detail: c.followCharStatus || ('跟隨 ' + (c.followCharTarget || '')) };
     if (c.hitReturnStage && c.hitReturnStage !== 'idle') return { key: 'moving', bucket: 'moving', short: '🛡 受擊返場', detail: c.hitReturnReason || c.hitReturnStage };
     if (c.pathHuntStage && c.pathHuntStage !== 'idle') return { key: 'moving', bucket: 'moving', short: '🗺 路徑跑圖', detail: '路徑掛機：' + c.pathHuntStage };
-    if (spot?.assigned && (spotStage === 'traveling' || spotStage === 'returning' || spotStage === 'waiting-return' || spotStage === 'boot-wait')) {
+    if (spot?.assigned && (spotStage === 'traveling' || spotStage === 'moving' || spotStage === 'boot-deploying' || spotStage === 'returning' || spotStage === 'waiting-return' || spotStage === 'boot-wait')) {
       return { key: 'moving', bucket: 'moving', short: '🚀 前往練功點', detail: (spot.spotName || spot.spotLabel || '') + (spot.dist != null ? (' · 剩 ' + Math.round(spot.dist) + ' 格') : '') };
     }
     if (c.humanBreaking) return { key: 'idle', bucket: 'idle', short: '☕ 擬人短休', detail: '擬人化防偵測短暫休息' };
@@ -536,6 +536,7 @@
           if (c.mapId !== st.lastMap) {
             st.trail = [{ x: c.x, y: c.y, mapId: c.mapId, ts: now }];
             st.events.unshift({ ts: now, text: '切圖 → ' + (c.mapName || ('地圖 ' + c.mapId)) });
+            if (st.events.length > 24) st.events.length = 24;
             pushTicker(id, nm, '切圖 ' + (c.mapName || ('M' + c.mapId)), '');
             st.movingUntil = now + 4500;
           } else if (c.x !== st.lastX || c.y !== st.lastY) {
@@ -545,25 +546,30 @@
           }
           st.lastX = c.x; st.lastY = c.y; st.lastMap = c.mapId;
         }
+        const _pushFloat = (fe) => {
+          if (document.hidden) return;
+          floatEvents.push(fe);
+          if (floatEvents.length > 80) floatEvents.splice(0, floatEvents.length - 80);
+        };
         // Kills & Gold delta sparks
         const dk = num(c.killsSession) - st.lastKills;
         if (dk > 0 && dk < 50) {
-          floatEvents.push({ tabId: id, text: '+' + dk + ' 擊殺', color: '#34d399', bornAt: now, ttl: 2000 });
-          spawnPodSparks(st.worldPos, '#34d399', Math.min(8, dk * 3));
+          _pushFloat({ tabId: id, text: '+' + dk + ' 擊殺', color: '#34d399', bornAt: now, ttl: 2000 });
+          if (!document.hidden) spawnPodSparks(st.worldPos, '#34d399', Math.min(8, dk * 3));
         }
         st.lastKills = num(c.killsSession);
 
         const dg = num(c.goldLootSession) - st.lastGold;
         if (dg >= 1500 && dg < 5e8) {
-          floatEvents.push({ tabId: id, text: '+' + fmtN(dg) + '🪙', color: '#fbbf24', bornAt: now, ttl: 2200 });
-          spawnPodSparks(st.worldPos, '#fbbf24', 5);
+          _pushFloat({ tabId: id, text: '+' + fmtN(dg) + '🪙', color: '#fbbf24', bornAt: now, ttl: 2200 });
+          if (!document.hidden) spawnPodSparks(st.worldPos, '#fbbf24', 5);
         }
         st.lastGold = num(c.goldLootSession);
 
         // Heavy damage flash
         if (st.lastHp - hp >= 18 && hp > 0) {
-          floatEvents.push({ tabId: id, text: '-' + (st.lastHp - hp) + '% HP', color: '#fb7185', bornAt: now, ttl: 1900 });
-          spawnPodSparks(st.worldPos, '#fb7185', 6);
+          _pushFloat({ tabId: id, text: '-' + (st.lastHp - hp) + '% HP', color: '#fb7185', bornAt: now, ttl: 1900 });
+          if (!document.hidden) spawnPodSparks(st.worldPos, '#fb7185', 6);
         }
         st.lastHp = hp;
 
@@ -573,7 +579,7 @@
           if (st.events.length > 24) st.events.length = 24;
           const tone = (dyn.key === 'dead' || dyn.key === 'pk') ? 'bad' : (dyn.key === 'alert' || dyn.key === 'offline' ? 'warn' : (dyn.key === 'hunting' ? 'good' : ''));
           pushTicker(id, nm, dyn.short, tone);
-          floatEvents.push({ tabId: id, text: dyn.short, color: STATE_META[dyn.key].color, bornAt: now, ttl: 2600 });
+          _pushFloat({ tabId: id, text: dyn.short, color: STATE_META[dyn.key].color, bornAt: now, ttl: 2600 });
           st.lastStateKey = dyn.key;
         }
       }
@@ -920,17 +926,32 @@
     }
 
     ctx.restore();
-    requestAnimationFrame(renderFrame);
+    if (!document.hidden) renderRafId = requestAnimationFrame(renderFrame);
+    else renderRafId = 0;
   }
 
   // ===== MODE 1: 3D Operational Dynamic Matrix =====
+  const ZH_COLLATOR_3D = new Intl.Collator('zh-Hant');
+  const podMeasureCache = new Map();
+  let matrixSortCache = { charsRef: null, len: -1, sig: '', sorted: [] };
   function drawMatrixMode(ctx, chars, maxMetric, tSec, nowMs, w, h) {
-    const sorted = chars.slice().sort((a, b) => {
-      const da = classifyDynamic(a), db = classifyDynamic(b);
-      const pa = STATE_META[da.key].priority, pb = STATE_META[db.key].priority;
-      if (pa !== pb) return pb - pa;
-      return cleanName(a.charName).localeCompare(cleanName(b.charName), 'zh-Hant');
-    });
+    let sortSig = '';
+    for (let i = 0; i < chars.length; i++) {
+      const c = chars[i];
+      sortSig += (c.tabId || c.charKey || '') + ':' + classifyDynamic(c).key + '|';
+    }
+    let sorted;
+    if (matrixSortCache.charsRef === chars && matrixSortCache.len === chars.length && matrixSortCache.sig === sortSig) {
+      sorted = matrixSortCache.sorted;
+    } else {
+      sorted = chars.slice().sort((a, b) => {
+        const da = classifyDynamic(a), db = classifyDynamic(b);
+        const pa = STATE_META[da.key].priority, pb = STATE_META[db.key].priority;
+        if (pa !== pb) return pb - pa;
+        return ZH_COLLATOR_3D.compare(cleanName(a.charName), cleanName(b.charName));
+      });
+      matrixSortCache = { charsRef: chars, len: chars.length, sig: sortSig, sorted };
+    }
     const n = sorted.length;
     if (!n) return;
     const cols = Math.max(1, Math.ceil(Math.sqrt(n * 1.25)));
@@ -1032,25 +1053,32 @@
     const line2 = dyn.short + (isMovingNow && dyn.key !== 'moving' ? ' · 🏃' : '');
     const sc = topP.scale;
     if (sc > 0.35) {
-      ctx.font = (isSel || isHov ? 'bold 11.5px' : '700 10.5px') + ' "Microsoft JhengHei",system-ui';
+      const emph = (isSel || isHov) ? 1 : 0;
+      const mKey = emph + '|' + line1 + '|' + line2;
+      let boxW = podMeasureCache.get(mKey);
       ctx.textAlign = 'center';
-      const w1 = ctx.measureText(line1).width;
-      ctx.font = '600 9.5px "Microsoft JhengHei",system-ui';
-      const w2 = ctx.measureText(line2).width;
-      const boxW = Math.max(w1, w2) + 14;
+      if (boxW === undefined) {
+        ctx.font = (emph ? 'bold 11.5px' : '700 10.5px') + ' "Microsoft JhengHei",system-ui';
+        const w1 = ctx.measureText(line1).width;
+        ctx.font = '600 9.5px "Microsoft JhengHei",system-ui';
+        const w2 = ctx.measureText(line2).width;
+        boxW = Math.max(w1, w2) + 14;
+        if (podMeasureCache.size > 512) podMeasureCache.clear();
+        podMeasureCache.set(mKey, boxW);
+      }
       const boxH = 27;
       const bx = topP.sx - boxW * 0.5;
       const by = topP.sy - boxH - 8;
 
       ctx.fillStyle = isSel ? 'rgba(12, 48, 56, 0.94)' : 'rgba(6, 12, 24, 0.84)';
       ctx.strokeStyle = isSel ? '#5ef2e3' : meta.color;
-      ctx.lineWidth = isSel || isHov ? 1.6 : 0.9;
+      ctx.lineWidth = emph ? 1.6 : 0.9;
       ctx.beginPath();
       ctx.roundRect(bx, by, boxW, boxH, 6);
       ctx.fill();
       ctx.stroke();
 
-      ctx.font = (isSel || isHov ? 'bold 11px' : '700 10.5px') + ' "Microsoft JhengHei",system-ui';
+      ctx.font = (emph ? 'bold 11px' : '700 10.5px') + ' "Microsoft JhengHei",system-ui';
       ctx.fillStyle = isSel ? '#99f6e4' : '#f1f5f9';
       ctx.fillText(line1, topP.sx, by + 12);
 
@@ -1327,16 +1355,28 @@
     renderInspector();
   }
 
+  let lastInspectorSig = '';
   function renderInspector() {
     const el = $('inspector');
     const c = liveChars.find(x => (x.tabId || x.charKey || x.charName) === selectedTabId);
-    if (!c) { el.classList.remove('open'); return; }
+    if (!c) { el.classList.remove('open'); lastInspectorSig = ''; return; }
     el.classList.add('open');
     const dyn = classifyDynamic(c);
     const meta = STATE_META[dyn.key];
     const hp = effectiveHpPct(c);
     const mp = effectiveMpPct(c);
     const st = charDyn.get(selectedTabId);
+    const evs = st?.events || [];
+    const evHead = evs.length ? (evs[0].ts + ':' + evs.length) : '0';
+    const insSig = [
+      selectedTabId, c.charName, c.level, c.className, c.remoteNodeLabel, dyn.key, dyn.short, dyn.detail,
+      c.hp, c.maxHp, hp, c.mp, c.maxMp, mp, c.mapName, c.x, c.y,
+      c.charSpot?.assigned, c.charSpot?.spotName, c.charSpot?.dist,
+      c.gold10m, c.goldNet10m, c.exp10m, c.kills10m, c.gold,
+      Math.round(num(c.weightPct)), Math.round(num(c.bagPct)), c.nearbyMob, c.nearbyPc, c.ac, c.mr, evHead
+    ].join('|');
+    if (insSig === lastInspectorSig) return;
+    lastInspectorSig = insSig;
 
     $('ins-name').textContent = cleanName(c.charName) + (c.level ? ('  Lv.' + c.level) : '');
     $('ins-sub').textContent = String(c.server || 's2').toUpperCase() + ' · ' + (c.className || '未知職業') + ' · 💻 ' + (c.remoteNodeLabel || '本機');
@@ -1365,7 +1405,6 @@
     ];
     $('ins-grid').innerHTML = cells.map(([k, v]) => '<div class="ins-cell"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div></div>').join('');
 
-    const evs = st?.events || [];
     $('ins-log').innerHTML = evs.length
       ? evs.slice(0, 12).map(e => '<div class="ins-log-item"><span class="ins-log-t">' + fmtTime(e.ts) + '</span><span>' + esc(e.text) + '</span></div>').join('')
       : '<div style="color:#64748b">尚無狀態變動紀錄</div>';
@@ -1386,18 +1425,19 @@
       return;
     }
     try {
+      if (act === 'town-recall' && !confirm('確定要對「' + cleanName(c.charName) + '」下達「🏠 緊急回城」嗎？')) return;
       let url = '/api/monitor/control', body;
       const targets = [c.tabId];
-      if (act === 'game-auto-on') body = { action: 'game-auto', targets, payload: { enabled: true } };
-      else if (act === 'edison-auto-on') body = { action: 'edison-auto', targets, payload: { enabled: true } };
+      if (act === 'game-auto-on') body = { action: 'game-auto', targets, payload: { on: true } };
+      else if (act === 'edison-auto-on') body = { action: 'edison-auto', targets, payload: { on: true } };
       else if (act === 'auto-off') {
-        await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN }, body: JSON.stringify({ action: 'game-auto', targets, payload: { enabled: false } }) });
-        body = { action: 'edison-auto', targets, payload: { enabled: false } };
+        await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Edison-Token': TOKEN }, body: JSON.stringify({ action: 'game-auto', targets, payload: { on: false } }) });
+        body = { action: 'edison-auto', targets, payload: { on: false } };
       } else if (act === 'town-recall') body = { action: 'town-recall', targets, payload: {} };
       else if (act === 'revive') body = { action: 'revive-char', targets, payload: {} };
       else if (act === 'spot-go') {
         url = '/api/monitor/char-spots/dispatch';
-        body = { charKeys: [c.charKey], reason: '3d-inspector' };
+        body = { targets: [c.charKey || c.tabId], scope: 'targets', includeDisabled: true, reason: '3d-inspector' };
       }
       const r = await fetch(url, {
         method: 'POST',
@@ -1405,8 +1445,12 @@
         body: JSON.stringify(body)
       });
       const j = await r.json().catch(() => ({}));
-      if (j.ok === false) showToast('⚠ 指令失敗：' + (j.msg || j.error || r.status), true);
-      else showToast('✓ 已派送指令給 ' + cleanName(c.charName));
+      if (!r.ok || j.ok === false || (Number.isFinite(j.dispatchedCount) && j.dispatchedCount === 0)) {
+        const why = j.msg || j.error || (j.dispatchedCount === 0 ? '無符合派發條件的角色' : ('HTTP ' + r.status));
+        showToast('⚠ 指令失敗：' + why, true);
+      } else {
+        showToast('✓ 已派送指令給 ' + cleanName(c.charName));
+      }
     } catch (e) {
       showToast('⚠ 連線失敗：' + (e.message || e), true);
     }
@@ -1422,19 +1466,25 @@
     return null;
   }
 
+  let lastTip3dSig = '';
   function updateTip(hit, mx, my) {
     const tip = $('tip');
-    if (!hit) { tip.classList.remove('show'); return; }
+    if (!hit) { tip.classList.remove('show'); lastTip3dSig = ''; return; }
     const c = hit.c;
     const dyn = classifyDynamic(c);
-    tip.innerHTML =
-      '<div class="tip-hd"><span>' + esc(cleanName(c.charName)) + (c.level ? (' Lv.' + c.level) : '') + '</span><span>' + esc(String(c.server || 's2').toUpperCase()) + '</span></div>' +
-      '<div class="tip-r"><span>動態狀態</span><b style="color:' + STATE_META[dyn.key].color + '">' + esc(dyn.short) + '</b></div>' +
-      '<div class="tip-r"><span>HP / MP</span><b>' + effectiveHpPct(c) + '% / ' + effectiveMpPct(c) + '%</b></div>' +
-      '<div class="tip-r"><span>地圖座標</span><span>' + esc((c.mapName || '—') + (c.x != null ? (' (' + c.x + ',' + c.y + ')') : '')) + '</span></div>' +
-      '<div class="tip-r"><span>10分打幣 / 經驗</span><b>' + fmtN(c.gold10m, true) + ' / ' + fmtN(c.exp10m, true) + '</b></div>' +
-      '<div class="tip-r"><span>主機節點</span><span>' + esc(c.remoteNodeLabel || '本機') + '</span></div>' +
-      '<div class="tip-f">點擊鎖定視角並開啟即時操控面板</div>';
+    const hp = effectiveHpPct(c), mp = effectiveMpPct(c);
+    const tSig = [hit.id, dyn.key, dyn.short, hp, mp, c.mapName, c.x, c.y, c.gold10m, c.exp10m, c.level, c.remoteNodeLabel].join('|');
+    if (tSig !== lastTip3dSig) {
+      lastTip3dSig = tSig;
+      tip.innerHTML =
+        '<div class="tip-hd"><span>' + esc(cleanName(c.charName)) + (num(c.level) > 0 ? (' Lv.' + Math.round(num(c.level))) : '') + '</span><span>' + esc(String(c.server || 's2').toUpperCase()) + '</span></div>' +
+        '<div class="tip-r"><span>動態狀態</span><b style="color:' + STATE_META[dyn.key].color + '">' + esc(dyn.short) + '</b></div>' +
+        '<div class="tip-r"><span>HP / MP</span><b>' + hp + '% / ' + mp + '%</b></div>' +
+        '<div class="tip-r"><span>地圖座標</span><span>' + esc((c.mapName || '—') + (c.x != null ? (' (' + c.x + ',' + c.y + ')') : '')) + '</span></div>' +
+        '<div class="tip-r"><span>10分打幣 / 經驗</span><b>' + fmtN(c.gold10m, true) + ' / ' + fmtN(c.exp10m, true) + '</b></div>' +
+        '<div class="tip-r"><span>主機節點</span><span>' + esc(c.remoteNodeLabel || '本機') + '</span></div>' +
+        '<div class="tip-f">點擊鎖定視角並開啟即時操控面板</div>';
+    }
     tip.style.left = Math.min(window.innerWidth - 265, mx + 16) + 'px';
     tip.style.top = Math.min(window.innerHeight - 160, Math.max(66, my - 18)) + 'px';
     tip.classList.add('show');
@@ -1534,9 +1584,18 @@
     $('conn-txt').textContent = txt;
   }
 
+  let newestSnapNow = 0;
+  let snapBootId = '';
+  let httpPollAbort = null;
+  let wsConnectTimer = 0;
+
   function applyLiveSnapshot(snap) {
     if (!snap || !Array.isArray(snap.characters)) return false;
     if (demoMode) return true;
+    const sn = num(snap.now);
+    const bid = String(snap.bootId || '');
+    const restarted = !!(bid && snapBootId && bid !== snapBootId);
+    if (sn > 0 && !restarted && sn < newestSnapNow) return true;
     const nextMap = new Map();
     for (const c of snap.characters) {
       if (!c || !c.tabId) return false;
@@ -1547,25 +1606,49 @@
       }
       nextMap.set(c.tabId, c);
     }
+    if (bid) snapBootId = bid;
+    if (sn > 0) newestSnapNow = restarted ? sn : Math.max(newestSnapNow, sn);
     prevByTab = nextMap;
     if (Array.isArray(snap.serverStats?.remoteNodes)) serverNodes = snap.serverStats.remoteNodes;
     ingestCharacters(snap.characters);
     return true;
   }
 
+  function cancelHttpPoll() {
+    if (httpPollAbort) { try { httpPollAbort.abort(); } catch (_) {} httpPollAbort = null; }
+  }
+
   async function pullHttpSnapshot() {
-    if (demoMode) return;
+    if (demoMode || document.hidden || wsOk) return;
+    cancelHttpPoll();
+    const ac = new AbortController();
+    httpPollAbort = ac;
     try {
-      const r = await fetch('/api/monitor/snapshot?slim=1&tk=' + encodeURIComponent(TOKEN), { cache: 'no-store' });
+      const r = await fetch('/api/monitor/snapshot', { cache: 'no-store', headers: { 'X-Edison-Token': TOKEN }, signal: ac.signal });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
+      if (wsOk || demoMode || httpPollAbort !== ac) return;
       applyLiveSnapshot(d);
       if (!wsOk) setConn('ok', '🔄 HTTP 同步 · ' + liveChars.length + ' 隻');
-    } catch (_) {
+    } catch (e) {
+      if (e?.name === 'AbortError') return;
       if (!wsOk && !demoMode) setConn('warn', '⚠ 等待本機服務');
+    } finally {
+      if (httpPollAbort === ac) httpPollAbort = null;
     }
   }
 
+  let wsReconnectAttempt = 0;
+  let renderRafId = 0;
+  function releaseWs() {
+    clearTimeout(reconnectTimer); reconnectTimer = 0;
+    clearTimeout(wsConnectTimer); wsConnectTimer = 0;
+    clearInterval(pingTimer); pingTimer = 0;
+    if (ws) {
+      const old = ws; ws = null; wsOk = false;
+      try { old.onopen = old.onmessage = old.onclose = old.onerror = null; old.close(); } catch (_) {}
+    }
+  }
   function connectWs() {
     if (demoMode || ws) return;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1573,8 +1656,22 @@
       ws = new WebSocket(proto + '//' + location.host + '/api/monitor/ws?tk=' + encodeURIComponent(TOKEN) + '&delta=1');
     } catch (_) { scheduleWsReconnect(); return; }
     const sock = ws;
+    clearTimeout(wsConnectTimer);
+    wsConnectTimer = setTimeout(() => {
+      wsConnectTimer = 0;
+      if (ws === sock && !wsOk) {
+        releaseWs();
+        if (!demoMode) {
+          setConn('warn', '🟠 連線逾時 · HTTP 備援');
+          pullHttpSnapshot();
+          scheduleWsReconnect();
+        }
+      }
+    }, 8000);
     sock.onopen = () => {
       if (ws !== sock) return;
+      wsReconnectAttempt = 0;
+      clearInterval(pingTimer);
       pingTimer = setInterval(() => {
         if (ws !== sock || sock.readyState !== 1) return;
         lastPingAt = Date.now();
@@ -1595,13 +1692,16 @@
         if (!applyLiveSnapshot(d)) {
           try { sock.send('{"type":"refresh"}'); } catch (_) {}
         } else if (!wsOk) {
+          clearTimeout(wsConnectTimer); wsConnectTimer = 0;
           wsOk = true;
+          cancelHttpPoll();
           setConn('ok', '⚡ WS 即時 · ' + liveChars.length + ' 隻');
         }
       }
     };
     sock.onclose = sock.onerror = () => {
       if (ws !== sock) return;
+      clearTimeout(wsConnectTimer); wsConnectTimer = 0;
       clearInterval(pingTimer); pingTimer = 0;
       ws = null; wsOk = false;
       if (!demoMode) {
@@ -1613,12 +1713,15 @@
   }
   function scheduleWsReconnect() {
     clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(connectWs, 2500);
+    const delay = Math.min(20000, 2500 * Math.pow(2, Math.min(wsReconnectAttempt, 3)));
+    wsReconnectAttempt++;
+    reconnectTimer = setTimeout(() => { reconnectTimer = 0; if (!document.hidden && !demoMode) connectWs(); }, delay);
   }
 
   // ===== Demo Simulation (Optional Preview when 0 live bots or toggled) =====
   function startDemo() {
     demoMode = true;
+    releaseWs();
     $('btn-demo').classList.add('on');
     setConn('demo', '🎭 模擬艦隊運行中 (16隻)');
     const maps = [
@@ -1697,8 +1800,14 @@
     demoMode = false;
     clearInterval(demoTimer); demoTimer = 0;
     $('btn-demo').classList.remove('on');
+    selectedTabId = null;
+    $('inspector')?.classList.remove('open');
     liveChars = [];
     charDyn.clear();
+    globalTicker.length = 0;
+    floatEvents.length = 0;
+    particles.length = 0;
+    $('ticker-list')?.replaceChildren();
     updateSidebarUi();
     setConn('warn', '重連實機中…');
     connectWs();
@@ -1709,10 +1818,22 @@
   $('btn-empty-demo').onclick = () => startDemo();
 
   // Boot
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      if (!renderRafId) renderRafId = requestAnimationFrame(renderFrame);
+      if (!demoMode && !wsOk) { connectWs(); pullHttpSnapshot(); }
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (renderRafId) { cancelAnimationFrame(renderRafId); renderRafId = 0; }
+    clearInterval(httpTimer); clearInterval(demoTimer);
+    cancelHttpPoll();
+    releaseWs();
+  });
   connectWs();
   pullHttpSnapshot();
-  httpTimer = setInterval(() => { if (!wsOk && !demoMode) pullHttpSnapshot(); }, 3500);
-  requestAnimationFrame(renderFrame);
+  httpTimer = setInterval(() => { if (!wsOk && !demoMode && !document.hidden) pullHttpSnapshot(); }, 3500);
+  renderRafId = requestAnimationFrame(renderFrame);
 })();
 </script>
 </body>

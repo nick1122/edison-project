@@ -1491,7 +1491,7 @@
                                                     <Button Content="⚡ 衝等不停" Tag="rush" Style="{StaticResource DarkBtn}" Padding="6,2" FontSize="10" Click="SpotTacScenario_Click" ToolTip="同圖自由打、達上限無限重返、血≥50%、不限負重"/>
                                                 </WrapPanel>
                                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <CheckBox x:Name="SpotTacIncludeAdvChk" Content="設點時一併套用" IsChecked="True" Foreground="#7EF7D4" FontSize="10.5" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="勾選後，按「🚀 設點並出發」或「🎯 僅設點」時會自動套用下方所有進階規則"/>
+                                                    <CheckBox x:Name="SpotTacIncludeAdvChk" Content="設點時一併套用" IsChecked="False" Foreground="#7EF7D4" FontSize="10.5" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="勾選後，按「🚀 設點並出發」或「🎯 僅設點」時會自動套用下方所有進階規則"/>
                                                     <Button Content="✓ 批量套用全部規則" Style="{StaticResource SuccessBtn}" Padding="8,2.5" FontSize="10.5" Click="SpotTacApplyAdvBtn_Click" ToolTip="將下方 4 區進階規則批次寫入目前範圍內所有已設點角色（不變更各自地圖與座標）"/>
                                                 </StackPanel>
                                             </DockPanel>
@@ -2521,7 +2521,7 @@
                                 <ComboBoxItem Content="🌐 HTTP Shim" Tag="http"/>
                             </ComboBox>
                             <TextBlock Text="模型：" FontSize="11.5" Foreground="#B5C8E4" VerticalAlignment="Center" Margin="2,0,4,4"/>
-                            <TextBox x:Name="AiModelBox" Style="{StaticResource DarkInput}" Width="148" HorizontalContentAlignment="Left" Margin="0,0,6,4"
+                            <TextBox x:Name="AiModelBox" Style="{StaticResource DarkInput}" Width="148" HorizontalContentAlignment="Left" Margin="0,0,6,4" TextChanged="AiModelBox_TextChanged"
                                      ToolTip="留空使用本機 CLI 預設模型；若為 HTTP Shim 則填入對應模型名稱"/>
                             <Button x:Name="AiTestBtn" Content="🔌 測試連線" Style="{StaticResource DarkBtn}" Margin="0,0,6,4" Click="AiTestBtn_Click"/>
                             <ToggleButton x:Name="AiCfgToggle" Content="⚙ Shim 設定" Style="{StaticResource DarkToggle}" Margin="0,0,8,4"
@@ -2570,9 +2570,9 @@
                                             <TextBlock Grid.Row="1" Grid.Column="0" Text="HTTP URL：" VerticalAlignment="Center" FontSize="11.5" Foreground="#B2C5E0"/>
                                             <TextBox x:Name="AiCodexUrlBox" Grid.Row="1" Grid.Column="1" Style="{StaticResource DarkInput}" HorizontalContentAlignment="Left" Margin="0,0,0,5"/>
                                             <TextBlock Grid.Row="2" Grid.Column="0" Text="HTTP 模型：" VerticalAlignment="Center" FontSize="11.5" Foreground="#B2C5E0"/>
-                                            <TextBox x:Name="AiCodexHttpModelBox" Grid.Row="2" Grid.Column="1" Style="{StaticResource DarkInput}" HorizontalContentAlignment="Left" Margin="0,0,0,5"/>
+                                            <TextBox x:Name="AiCodexHttpModelBox" Grid.Row="2" Grid.Column="1" Style="{StaticResource DarkInput}" HorizontalContentAlignment="Left" Margin="0,0,0,5" TextChanged="AiHttpModelBox_TextChanged"/>
                                             <TextBlock Grid.Row="3" Grid.Column="0" Text="API Key：" VerticalAlignment="Center" FontSize="11.5" Foreground="#B2C5E0"/>
-                                            <TextBox x:Name="AiCodexKeyBox" Grid.Row="3" Grid.Column="1" Style="{StaticResource DarkInput}" HorizontalContentAlignment="Left"/>
+                                            <PasswordBox x:Name="AiCodexKeyBox" Grid.Row="3" Grid.Column="1" Background="#0C172A" Foreground="#EEF5FF" BorderBrush="#232D42" BorderThickness="1" Padding="6,4" ToolTip="輸入新 API Key（留空則保留已儲存的加密 Key）"/>
                                         </Grid>
                                     </StackPanel>
                                 </Border>
@@ -2591,9 +2591,9 @@
                                             <TextBlock Grid.Row="1" Grid.Column="0" Text="HTTP URL：" VerticalAlignment="Center" FontSize="11.5" Foreground="#B2C5E0"/>
                                             <TextBox x:Name="AiClaudeUrlBox" Grid.Row="1" Grid.Column="1" Style="{StaticResource DarkInput}" HorizontalContentAlignment="Left" Margin="0,0,0,5"/>
                                             <TextBlock Grid.Row="2" Grid.Column="0" Text="HTTP 模型：" VerticalAlignment="Center" FontSize="11.5" Foreground="#B2C5E0"/>
-                                            <TextBox x:Name="AiClaudeHttpModelBox" Grid.Row="2" Grid.Column="1" Style="{StaticResource DarkInput}" HorizontalContentAlignment="Left" Margin="0,0,0,5"/>
+                                            <TextBox x:Name="AiClaudeHttpModelBox" Grid.Row="2" Grid.Column="1" Style="{StaticResource DarkInput}" HorizontalContentAlignment="Left" Margin="0,0,0,5" TextChanged="AiHttpModelBox_TextChanged"/>
                                             <TextBlock Grid.Row="3" Grid.Column="0" Text="API Key：" VerticalAlignment="Center" FontSize="11.5" Foreground="#B2C5E0"/>
-                                            <TextBox x:Name="AiClaudeKeyBox" Grid.Row="3" Grid.Column="1" Style="{StaticResource DarkInput}" HorizontalContentAlignment="Left"/>
+                                            <PasswordBox x:Name="AiClaudeKeyBox" Grid.Row="3" Grid.Column="1" Background="#0C172A" Foreground="#EEF5FF" BorderBrush="#232D42" BorderThickness="1" Padding="6,4" ToolTip="輸入新 API Key（留空則保留已儲存的加密 Key）"/>
                                         </Grid>
                                     </StackPanel>
                                 </Border>

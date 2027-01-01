@@ -13,8 +13,9 @@ const levels = ['debug', 'info', 'warn', 'error'];
 const spotOps = new Set(['import', 'set', 'config']);
 function clean(value, max) {
   return String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ')
-    .replace(/(?:https?:\/\/|\bBearer\s+|\b(?:token|tk|api[_-]?key|password|secret|authorization|cookie|pwd)\b["']?\s*[:=]\s*).*$/gi, '[已隱藏]')
-    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[IP]').slice(0, max);
+    .replace(/(?:(?:https?|wss?):\/\/|\bBearer\s+|\b(?:token|tk|api[_-]?key|password|secret|authorization|cookie|pwd)\b["']?\s*[:=]\s*).*$/gi, '[已隱藏]')
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[IP]')
+    .replace(/\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{0,4}\b/gi, '[IP6]').slice(0, max);
 }
 function normalize(e, fromDisk = false) {
   const details = {};
@@ -48,14 +49,21 @@ function createMonitorLog(dir, { capacity = 5000, maxBytes = 4 * 1024 * 1024 } =
   const file = path.join(dir, 'monitor-events.log');
   const previous = path.join(dir, 'monitor-events.previous.log');
   const ring = new Array(capacity);
-  let next = 0, count = 0, seq = 0, pending = [], timer, writeError = '', separateRecord = false;
+  let next = 0, count = 0, seq = 0, pending = [], timer, timerUrgent = false, asyncFlushing = false, writeError = '', separateRecord = false;
+  let inFlightBatch = null, inFlightSep = false, flushGen = 0;
+  const MAX_VALID_TS = 4102444800000; // 2100-01-01T00:00:00Z
+  const MAX_VALID_ID = 8000000000000000; // Keep safe headroom below Number.MAX_SAFE_INTEGER
   // One terminal event per character and command, including paired nodes.
   // A snapshot is read many times per second. Never infer a failure from silence.
   const seenRoutes = new Set();
+  const lastSeenRawCmdByChar = new Map();
   const crossings = new Map();
   function rememberRoute(key) {
     seenRoutes.add(key);
-    if (seenRoutes.size > capacity) seenRoutes.delete(seenRoutes.values().next().value);
+    if (seenRoutes.size > capacity) {
+      seenRoutes.delete(seenRoutes.values().next().value);
+      if (lastSeenRawCmdByChar.size > 512) lastSeenRawCmdByChar.clear();
+    }
   }
   function routeKey(actor, id) {
     return JSON.stringify([actor.charKey, id]);
@@ -66,8 +74,15 @@ function createMonitorLog(dir, { capacity = 5000, maxBytes = 4 * 1024 * 1024 } =
     const stage = c.groupHuntStage;
     const crossing = stage === 'las-walk' || stage === 'las-settle';
     if (!crossing && (stage || !['arrived', 'failed', 'cancelled'].includes(state))) return;
+    if (!crossing && lastSeenRawCmdByChar.get(c.charKey) === id) return;
     const key = routeKey({ charKey: clean(c.charKey, 128) }, clean(id, 160));
-    if (seenRoutes.has(key)) return;
+    if (seenRoutes.has(key)) {
+      if (!crossing) {
+        lastSeenRawCmdByChar.set(c.charKey, id);
+        if (lastSeenRawCmdByChar.size > 512) lastSeenRawCmdByChar.delete(lastSeenRawCmdByChar.keys().next().value);
+      }
+      return;
+    }
     const summary = String(c.groupHuntStatus || '');
     if (crossing) {
       if (!Number.isInteger(c.mapId) || c.mapId < 0 || c.inWorld === false) return;
@@ -104,11 +119,11 @@ function createMonitorLog(dir, { capacity = 5000, maxBytes = 4 * 1024 * 1024 } =
       mapId: c.mapId, x: c.x, y: c.y
     });
   }
-  function remember(event) {
+  function remember(event, rawJson = null) {
     if (event.category === 'control' && event.code.startsWith('route-') && event.details.cmdId) {
       rememberRoute(routeKey(event, event.details.cmdId));
     }
-    ring[next] = { event, search: JSON.stringify(event).toLowerCase() };
+    ring[next] = { event, search: (rawJson != null ? rawJson : JSON.stringify(event)).toLowerCase() };
     next = (next + 1) % capacity;
     count = Math.min(count + 1, capacity);
   }
@@ -121,7 +136,8 @@ function createMonitorLog(dir, { capacity = 5000, maxBytes = 4 * 1024 * 1024 } =
         if (!line) continue;
         try {
           const e = JSON.parse(line);
-          if (!Number.isSafeInteger(e.id) || e.id <= seq || !Number.isSafeInteger(e.ts)) continue;
+          if (!Number.isSafeInteger(e.id) || e.id < 1 || e.id > MAX_VALID_ID || e.id <= seq) continue;
+          if (!Number.isSafeInteger(e.ts) || e.ts < 1 || e.ts > MAX_VALID_TS) continue;
           remember(normalize(e, true));
           seq = e.id;
         } catch (_) { /* tolerate a partial last record after power loss */ }
@@ -129,26 +145,123 @@ function createMonitorLog(dir, { capacity = 5000, maxBytes = 4 * 1024 * 1024 } =
     } catch (err) { writeError = err.code || 'LOG_READ_FAILED'; }
   }
 
+  function scheduleFlush(urgent = false) {
+    if (timer && (!urgent || timerUrgent)) return;
+    if (timer) clearTimeout(timer);
+    timerUrgent = !!urgent;
+    timer = setTimeout(() => {
+      timer = null;
+      timerUrgent = false;
+      flushAsync();
+    }, urgent ? 50 : 500);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+
+  async function flushAsync() {
+    if (asyncFlushing || !pending.length) return;
+    asyncFlushing = true;
+    const myGen = ++flushGen;
+    const batch = pending;
+    const needSep = separateRecord;
+    inFlightBatch = batch;
+    inFlightSep = needSep;
+    pending = [];
+    separateRecord = false;
+    try {
+      const chunk = (needSep ? '\n' : '') + batch.join('');
+      let curSize = 0;
+      try { curSize = (await fs.promises.stat(file)).size; } catch (_) {}
+      if (myGen !== flushGen) return;
+      if (curSize > 0 && curSize + Buffer.byteLength(chunk) > maxBytes) {
+        let rotated = false;
+        for (let a = 0; a < 3 && !rotated; a++) {
+          if (myGen !== flushGen) return;
+          try { await fs.promises.rename(file, previous); rotated = true; }
+          catch (re) {
+            if (!['EPERM', 'EBUSY', 'EACCES'].includes(re?.code)) throw re;
+            try {
+              if (myGen !== flushGen) return;
+              await fs.promises.copyFile(file, previous);
+              if (myGen !== flushGen) return;
+              await fs.promises.truncate(file, 0);
+              rotated = true;
+            } catch (_) {}
+          }
+        }
+      }
+      if (myGen !== flushGen) return;
+      await fs.promises.appendFile(file, chunk, { mode: 0o600 });
+      if (myGen === flushGen) {
+        inFlightBatch = null;
+        inFlightSep = false;
+        writeError = '';
+      }
+    } catch (err) {
+      if (myGen === flushGen) {
+        inFlightBatch = null;
+        inFlightSep = false;
+        // Restore unwritten entries at the head (bounded) and retry
+        pending = batch.concat(pending);
+        separateRecord = separateRecord || needSep;
+        if (pending.length > 512) pending = pending.slice(-512);
+        if (!writeError) {
+          writeError = err.code || 'LOG_WRITE_FAILED';
+          remember(normalize({ id: ++seq, ts: Date.now(), level: 'error', category: 'system',
+            code: 'log-write', message: '日誌寫入失敗，暫存於記憶體', details: { reason: writeError } }));
+        }
+        if (!timer) {
+          timerUrgent = false;
+          timer = setTimeout(() => { timer = null; flushAsync(); }, 1500);
+          if (typeof timer.unref === 'function') timer.unref();
+        }
+      }
+    } finally {
+      asyncFlushing = false;
+      if (pending.length >= 128) scheduleFlush(true);
+      else if (pending.length > 0 && !timer) scheduleFlush(false);
+    }
+  }
+
   function flush() {
     clearTimeout(timer);
     timer = null;
+    timerUrgent = false;
+    flushGen++;
+    if (inFlightBatch && inFlightBatch.length) {
+      pending = inFlightBatch.concat(pending);
+      separateRecord = inFlightSep || separateRecord;
+      inFlightBatch = null;
+      inFlightSep = false;
+    }
     if (!pending.length) return;
     try {
       const chunk = (separateRecord ? '\n' : '') + pending.join('');
       if (fs.existsSync(file) && fs.statSync(file).size + Buffer.byteLength(chunk) > maxBytes) {
-        fs.renameSync(file, previous);
+        let rotated = false;
+        for (let a = 0; a < 3 && !rotated; a++) {
+          try { fs.renameSync(file, previous); rotated = true; }
+          catch (re) {
+            if (!['EPERM', 'EBUSY', 'EACCES'].includes(re?.code)) throw re;
+            try { fs.copyFileSync(file, previous); fs.truncateSync(file, 0); rotated = true; } catch (_) {}
+          }
+        }
       }
       fs.appendFileSync(file, chunk, { mode: 0o600 });
       separateRecord = false;
       pending = [];
       writeError = '';
     } catch (err) {
-      // Degrade to the in-memory window if the data directory is unavailable.
-      pending = [];
+      // Retain a bounded pending buffer for transient Windows lock errors instead of dropping logs immediately
+      if (pending.length > 512) pending = pending.slice(-512);
       if (!writeError) {
         writeError = err.code || 'LOG_WRITE_FAILED';
         remember(normalize({ id: ++seq, ts: Date.now(), level: 'error', category: 'system',
           code: 'log-write', message: '日誌寫入失敗，暫存於記憶體', details: { reason: writeError } }));
+      }
+      if (!timer) {
+        timerUrgent = false;
+        timer = setTimeout(() => { timer = null; flushAsync(); }, 1500);
+        if (typeof timer.unref === 'function') timer.unref();
       }
     }
   }
@@ -157,10 +270,11 @@ function createMonitorLog(dir, { capacity = 5000, maxBytes = 4 * 1024 * 1024 } =
     seq = Math.max(seq + 1, ts);
     const e = normalize({ id: seq, ts, level, category, code, message,
       charKey: character?.charKey, charName: character?.charName, details });
-    remember(e);
-    pending.push(JSON.stringify(e) + '\n');
-    if (pending.length >= 128 || level === 'error') flush();
-    else if (!timer) timer = setTimeout(flush, 500).unref();
+    const rawJson = JSON.stringify(e);
+    remember(e, rawJson);
+    pending.push(rawJson + '\n');
+    if (pending.length >= 128 || level === 'error') scheduleFlush(true);
+    else scheduleFlush(false);
     return e;
   }
   function query(params) {

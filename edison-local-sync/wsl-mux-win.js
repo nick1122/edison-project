@@ -10,16 +10,19 @@ const TYPE_PING = 0x50;  // 'P'
 const TYPE_PONG = 0x51;  // 'Q'
 
 const conns = new Map();
+const MAX_CONNS = 512;
+const MAX_UPSTREAM_WBUF = 2 * 1024 * 1024;
+const UPSTREAM_STALL_MS = 15000;
 let outPaused = false;
 
 function sendFrame(type, id, payload) {
   const len = payload ? payload.length : 0;
-  const hdr = Buffer.allocUnsafe(9);
-  hdr[0] = type;
-  hdr.writeUInt32BE(id >>> 0, 1);
-  hdr.writeUInt32BE(len >>> 0, 5);
-  let ok = process.stdout.write(hdr);
-  if (len > 0) ok = process.stdout.write(payload) && ok;
+  const frame = Buffer.allocUnsafe(9 + len);
+  frame[0] = type;
+  frame.writeUInt32BE(id >>> 0, 1);
+  frame.writeUInt32BE(len >>> 0, 5);
+  if (len > 0) payload.copy(frame, 9);
+  const ok = process.stdout.write(frame);
   if (!ok && !outPaused) {
     outPaused = true;
     for (const s of conns.values()) { try { s.pause(); } catch (_) {} }
@@ -32,10 +35,18 @@ process.stdout.on('drain', () => {
   for (const s of conns.values()) { try { s.resume(); } catch (_) {} }
 });
 
+function clearStallTimer(s) {
+  if (s && s._edStallTimer) {
+    clearTimeout(s._edStallTimer);
+    s._edStallTimer = null;
+  }
+}
+
 function closeConn(id, notify) {
   const s = conns.get(id);
   if (!s) return;
   conns.delete(id);
+  clearStallTimer(s);
   try { s.destroy(); } catch (_) {}
   if (notify) sendFrame(TYPE_CLOSE, id, null);
 }
@@ -47,11 +58,16 @@ function handleFrame(type, id, body) {
   }
   if (type === TYPE_OPEN) {
     closeConn(id, false);
-    const s = net.connect({ host: TARGET_HOST, port: TARGET_PORT });
+    if (conns.size >= MAX_CONNS) { sendFrame(TYPE_CLOSE, id, null); return; }
+    const s = net.connect({ host: TARGET_HOST, port: TARGET_PORT, allowHalfOpen: true });
+    s._edRemoteEnd = false;
+    s._edLocalEnd = false;
     s.setNoDelay(true);
     s.setKeepAlive(true, 10000);
+    s.setTimeout(120000, () => { closeConn(id, true); });
     conns.set(id, s);
     if (outPaused) { try { s.pause(); } catch (_) {} }
+    s.on('drain', () => clearStallTimer(s));
     s.on('data', (chunk) => {
       if (conns.get(id) !== s) return;
       for (let off = 0; off < chunk.length; off += 32768) {
@@ -59,12 +75,18 @@ function handleFrame(type, id, body) {
       }
     });
     s.on('end', () => {
-      if (conns.get(id) === s) sendFrame(TYPE_EOF, id, null);
+      if (conns.get(id) !== s) return;
+      s._edRemoteEnd = true;
+      sendFrame(TYPE_EOF, id, null);
+      if (s._edLocalEnd) {
+        try { s.destroy(); } catch (_) {}
+      }
     });
     s.on('error', () => {
       closeConn(id, true);
     });
     s.on('close', () => {
+      clearStallTimer(s);
       if (conns.get(id) === s) {
         conns.delete(id);
         sendFrame(TYPE_CLOSE, id, null);
@@ -76,36 +98,68 @@ function handleFrame(type, id, body) {
   if (!s) return;
   if (type === TYPE_DATA) {
     if (body && body.length) {
-      try { s.write(body); } catch (_) { closeConn(id, true); }
+      if (s.writableLength + body.length > MAX_UPSTREAM_WBUF) { closeConn(id, true); return; }
+      try {
+        if (!s.write(body) && s.writableLength > 524288 && !s._edStallTimer) {
+          // Enforce per-connection drain timeout instead of pausing global stdin (which would starve PING/PONG)
+          s._edStallTimer = setTimeout(() => {
+            s._edStallTimer = null;
+            if (conns.get(id) === s && s.writableLength > 524288) closeConn(id, true);
+          }, UPSTREAM_STALL_MS);
+          if (typeof s._edStallTimer.unref === 'function') s._edStallTimer.unref();
+        }
+      } catch (_) { closeConn(id, true); }
     }
   } else if (type === TYPE_EOF) {
+    s._edLocalEnd = true;
     try { s.end(); } catch (_) { closeConn(id, true); }
+    if (s._edRemoteEnd && s.writableLength === 0) {
+      try { s.destroy(); } catch (_) {}
+    }
   } else if (type === TYPE_CLOSE) {
     closeConn(id, false);
   }
 }
 
-let rxBuf = Buffer.alloc(0);
+let rxChunks = [];
+let rxTotal = 0;
+function compactRx() {
+  if (rxChunks.length === 0) return Buffer.alloc(0);
+  if (rxChunks.length === 1) return rxChunks[0];
+  const merged = Buffer.concat(rxChunks, rxTotal);
+  rxChunks = [merged];
+  return merged;
+}
 process.stdin.on('data', (chunk) => {
-  rxBuf = rxBuf.length ? Buffer.concat([rxBuf, chunk]) : chunk;
-  while (rxBuf.length >= 9) {
-    const type = rxBuf[0];
-    const id = rxBuf.readUInt32BE(1);
-    const len = rxBuf.readUInt32BE(5);
+  if (!chunk || !chunk.length) return;
+  rxChunks.push(chunk);
+  rxTotal += chunk.length;
+  if (rxTotal < 9) return;
+  let rxBuf = compactRx();
+  let off = 0;
+  while (rxBuf.length - off >= 9) {
+    const type = rxBuf[off];
+    const id = rxBuf.readUInt32BE(off + 1);
+    const len = rxBuf.readUInt32BE(off + 5);
     if (len > 1048576) { process.exit(2); }
-    if (rxBuf.length < 9 + len) break;
-    const body = len > 0 ? rxBuf.subarray(9, 9 + len) : null;
-    rxBuf = rxBuf.subarray(9 + len);
+    if (rxBuf.length - off < 9 + len) break;
+    const body = len > 0 ? rxBuf.subarray(off + 9, off + 9 + len) : null;
+    off += 9 + len;
     handleFrame(type, id, body);
+  }
+  if (off > 0) {
+    const rem = rxBuf.subarray(off);
+    rxChunks = rem.length ? [rem] : [];
+    rxTotal = rem.length;
   }
 });
 
-const shutdown = () => {
+const shutdown = (code = 0) => {
   for (const s of conns.values()) { try { s.destroy(); } catch (_) {} }
   conns.clear();
-  process.exit(0);
+  process.exit(code);
 };
-process.stdin.on('end', shutdown);
-process.stdin.on('close', shutdown);
-process.stdout.on('error', shutdown);
-process.on('uncaughtException', () => {});
+process.stdin.on('end', () => shutdown(0));
+process.stdin.on('close', () => shutdown(0));
+process.stdout.on('error', () => shutdown(0));
+process.on('uncaughtException', () => shutdown(1));

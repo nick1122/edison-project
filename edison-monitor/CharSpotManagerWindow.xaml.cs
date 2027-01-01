@@ -103,6 +103,22 @@ public partial class CharSpotManagerWindow : Window
     private string _activeSpotBucketFilter = "";
     private string _lastAnchorKey = "";
     private bool _hydratingFilters;
+    private bool _busy;
+    private bool _closed;
+
+    private async Task RunActionAsync(string label, Func<Task> body)
+    {
+        if (_busy || _closed) return;
+        _busy = true;
+        try
+        {
+            await UiGuard.RunAsync(async () =>
+            {
+                await body();
+            }, label, msg => { if (!_closed) FooterStatusText.Text = msg; });
+        }
+        finally { _busy = false; }
+    }
 
     public CharSpotManagerWindow(
         MonitorCharSpotsState state,
@@ -141,6 +157,7 @@ public partial class CharSpotManagerWindow : Window
         RenderDistQueue();
         ImportMainSelBtn.Visibility = _mainInitialKeys.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ImportMainSelBtn.Content = $"📌 帶入主頁勾選 ({_mainInitialKeys.Count})";
+        Closed += (_, _) => _closed = true;
 
         HydrateState(state, true, useMainInitialSelection: _mainInitialKeys.Count > 0);
     }
@@ -178,11 +195,12 @@ public partial class CharSpotManagerWindow : Window
         BatchPresetCombo.SelectedIndex = 0;
     }
 
-    public void ShowControlResult(string text) => FooterStatusText.Text = text;
+    public void ShowControlResult(string text) { if (!_closed) FooterStatusText.Text = text; }
 
     // Keep the selection stable while the main window streams telemetry.
     public void RefreshLive(MonitorCharSpotsState state)
     {
+        if (_closed) return;
         _state = state;
         UpdateSummary(state);
         var current = new Dictionary<string, CharacterTelemetry>(StringComparer.Ordinal);
@@ -202,6 +220,7 @@ public partial class CharSpotManagerWindow : Window
 
     public void HydrateState(MonitorCharSpotsState st, bool hydrateCfg, bool useMainInitialSelection = false)
     {
+        if (_closed) return;
         _state = st;
         UpdateSummary(st);
         if (hydrateCfg)
@@ -242,16 +261,16 @@ public partial class CharSpotManagerWindow : Window
                 var sp = new StackPanel { Orientation = Orientation.Horizontal };
                 sp.Children.Add(new TextBlock { Text = $"{p.Name} ({p.SpotCount})", Foreground = Fmt.BrushOf("#FCD34D"), FontWeight = FontWeights.SemiBold, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
                 var bApp = new Button { Content = "套用", Style = (Style)FindResource("CmPriBtn"), Padding = new Thickness(5, 1, 5, 1), FontSize = 10.5, Margin = new Thickness(0, 0, 3, 0) };
-                bApp.Click += async (_, _) => { var ns = await _onPlanAsync(new Dictionary<string, object?> { ["op"] = "apply", ["id"] = p.Id, ["dispatchAfter"] = false }); if (ns != null) HydrateState(ns, false); };
+                bApp.Click += async (_, _) => await RunActionAsync("套用艦隊方案", async () => { var ns = await _onPlanAsync(new Dictionary<string, object?> { ["op"] = "apply", ["id"] = p.Id, ["dispatchAfter"] = false }); if (!_closed && ns != null) HydrateState(ns, false); });
                 var bGo = new Button { Content = "套用+出發", Style = (Style)FindResource("CmGoldBtn"), Padding = new Thickness(5, 1, 5, 1), FontSize = 10.5, Margin = new Thickness(0, 0, 3, 0) };
-                bGo.Click += async (_, _) => { var ns = await _onPlanAsync(new Dictionary<string, object?> { ["op"] = "apply", ["id"] = p.Id, ["dispatchAfter"] = true }); if (ns != null) HydrateState(ns, false); };
+                bGo.Click += async (_, _) => await RunActionAsync("套用方案並出發", async () => { var ns = await _onPlanAsync(new Dictionary<string, object?> { ["op"] = "apply", ["id"] = p.Id, ["dispatchAfter"] = true }); if (!_closed && ns != null) HydrateState(ns, false); });
                 var bDel = new Button { Content = "✕", Background = System.Windows.Media.Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Fmt.BrushOf("#FDA4AF"), FontSize = 10.5, Cursor = System.Windows.Input.Cursors.Hand };
-                bDel.Click += async (_, _) =>
+                bDel.Click += async (_, _) => await RunActionAsync("刪除艦隊方案", async () =>
                 {
                     if (MessageBox.Show($"刪除方案「{p.Name}」？", "確認", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
                     var ns = await _onPlanAsync(new Dictionary<string, object?> { ["op"] = "delete", ["id"] = p.Id });
-                    if (ns != null) HydrateState(ns, false);
-                };
+                    if (!_closed && ns != null) HydrateState(ns, false);
+                });
                 sp.Children.Add(bApp); sp.Children.Add(bGo); sp.Children.Add(bDel);
                 b.Child = sp;
                 PlansWrap.Children.Add(b);
@@ -663,7 +682,7 @@ public partial class CharSpotManagerWindow : Window
         }
     }
 
-    private async void BatchUpdateFields_Click(object sender, RoutedEventArgs e)
+    private async void BatchUpdateFields_Click(object sender, RoutedEventArgs e) => await RunActionAsync("批量更新欄位", async () =>
     {
         var fields = new Dictionary<string, object?>();
         var autoTag = (BatchAutoFieldCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
@@ -685,7 +704,7 @@ public partial class CharSpotManagerWindow : Window
         if (!string.IsNullOrEmpty(dmTag))
         {
             fields["driftMode"] = dmTag;
-            if (dmTag is "free-map" or "once") fields["driftRadius"] = 0;
+            if (dmTag is "free-map" or "guard-free" or "once") fields["driftRadius"] = 0;
             else if (dmTag == "anchor") fields["patrolRadius"] = 0;
         }
         if (int.TryParse((BatchDriftBox?.Text ?? "").Trim(), out var dr))
@@ -708,12 +727,12 @@ public partial class CharSpotManagerWindow : Window
         var keys = GetCheckedRowKeys();
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null)
+        if (!_closed && ns != null)
         {
             HydrateState(ns, false);
             FooterStatusText.Text = $"🛠 已批量套用 {fields.Count} 項欄位（保留各角色原地圖與座標）";
         }
-    }
+    });
 
     private void DistAddSpot_Click(object sender, RoutedEventArgs e)
     {
@@ -759,7 +778,14 @@ public partial class CharSpotManagerWindow : Window
         {
             SpotName = ch.Dest.SpotName, MapId = ch.Dest.MapId, MapName = ch.Dest.MapName,
             X = ch.Dest.X, Y = ch.Dest.Y, TeleportId = ch.Dest.TeleportId, ToiFloor = ch.Dest.ToiFloor,
-            AutoMode = auto, PatrolRadius = 16, ArriveRadius = 2
+            AutoMode = auto,
+            PatrolRadius = ch.Dest.PatrolRadius,
+            ArriveRadius = ch.Dest.ArriveRadius > 0 ? ch.Dest.ArriveRadius : 2,
+            TightPack = ch.Dest.TightPack,
+            NativeAutoPreset = ch.Dest.NativeAutoPreset,
+            NativeAutoConfig = ch.Dest.NativeAutoConfig.HasValue && ch.Dest.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object
+                ? ch.Dest.NativeAutoConfig.Value.Clone()
+                : null
         }).ToList();
         var keys = GetCheckedRowKeys();
         var req = new Dictionary<string, object?>
@@ -772,7 +798,7 @@ public partial class CharSpotManagerWindow : Window
         };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null)
+        if (!_closed && ns != null)
         {
             HydrateState(ns, false);
             FooterStatusText.Text = dispatchAfter
@@ -781,37 +807,37 @@ public partial class CharSpotManagerWindow : Window
         }
     }
 
-    private async void DistApply_Click(object sender, RoutedEventArgs e) => await RunDistributeAsync(false);
-    private async void DistApplyGo_Click(object sender, RoutedEventArgs e) => await RunDistributeAsync(true);
+    private async void DistApply_Click(object sender, RoutedEventArgs e) => await RunActionAsync("多點分流指派", () => RunDistributeAsync(false));
+    private async void DistApplyGo_Click(object sender, RoutedEventArgs e) => await RunActionAsync("多點分流並出發", () => RunDistributeAsync(true));
 
-    private async void BatchSwapBackup_Click(object sender, RoutedEventArgs e)
+    private async void BatchSwapBackup_Click(object sender, RoutedEventArgs e) => await RunActionAsync("互換主備用點", async () =>
     {
         var keys = GetCheckedRowKeys();
         var req = new Dictionary<string, object?> { ["op"] = "swap-backup" };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "⇄ 已互換勾選角色的主練功點與備用點"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "⇄ 已互換勾選角色的主練功點與備用點"; }
+    });
 
-    private async void BatchSwitchBackupGo_Click(object sender, RoutedEventArgs e)
+    private async void BatchSwitchBackupGo_Click(object sender, RoutedEventArgs e) => await RunActionAsync("切往備用點出發", async () =>
     {
         var keys = GetCheckedRowKeys();
         var req = new Dictionary<string, object?> { ["op"] = "switch-slot", ["slot"] = "backup", ["dispatchAfter"] = true };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🔀 已將勾選角色切往備用點並立即出發"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🔀 已將勾選角色切往備用點並立即出發"; }
+    });
 
-    private async void BatchCaptureBackup_Click(object sender, RoutedEventArgs e)
+    private async void BatchCaptureBackup_Click(object sender, RoutedEventArgs e) => await RunActionAsync("鎖定現位為備用點", async () =>
     {
         var keys = GetCheckedRowKeys();
         var req = new Dictionary<string, object?> { ["op"] = "capture-current", ["slot"] = "backup" };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "📌 已將勾選角色目前座標鎖定為備用練功點"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "📌 已將勾選角色目前座標鎖定為備用練功點"; }
+    });
 
-    private async void BatchClearSpots_Click(object sender, RoutedEventArgs e)
+    private async void BatchClearSpots_Click(object sender, RoutedEventArgs e) => await RunActionAsync("清除專屬練功點", async () =>
     {
         var keys = GetCheckedRowKeys();
         var desc = keys.Length > 0 ? $"已勾選的 {keys.Length} 隻角色" : "目前主畫面作用範圍內的角色";
@@ -819,30 +845,30 @@ public partial class CharSpotManagerWindow : Window
         var req = new Dictionary<string, object?> { ["op"] = "clear" };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🗑 已清除目標角色的專屬練功點設定"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🗑 已清除目標角色的專屬練功點設定"; }
+    });
 
-    private async void FleetGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    private async void FleetGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e) => await RunActionAsync("編輯角色練功點", async () =>
     {
         if (FindAncestor<ButtonBase>(e.OriginalSource as DependencyObject) != null) return;
         if (FleetGrid.SelectedItem is CharSpotMgrRow r)
         {
             var ns = await _onEditCharAsync(r.Telemetry);
-            if (ns != null) HydrateState(ns, false);
+            if (!_closed && ns != null) HydrateState(ns, false);
         }
-    }
+    });
 
     private CharSpotMgrRow? GetContextRow() => FleetGrid.SelectedItem as CharSpotMgrRow;
 
-    private async void CtxEdit_Click(object sender, RoutedEventArgs e)
+    private async void CtxEdit_Click(object sender, RoutedEventArgs e) => await RunActionAsync("編輯角色練功點", async () =>
     {
         var r = GetContextRow(); if (r == null) return;
         var ns = await _onEditCharAsync(r.Telemetry);
-        if (ns != null) HydrateState(ns, false);
-    }
+        if (!_closed && ns != null) HydrateState(ns, false);
+    });
 
-    private async void CtxEditPrimaryAuto_Click(object sender, RoutedEventArgs e) => await EditRowSpotAutoAsync("primary");
-    private async void CtxEditBackupAuto_Click(object sender, RoutedEventArgs e) => await EditRowSpotAutoAsync("backup");
+    private async void CtxEditPrimaryAuto_Click(object sender, RoutedEventArgs e) => await RunActionAsync("編輯主點專屬AUTO", () => EditRowSpotAutoAsync("primary"));
+    private async void CtxEditBackupAuto_Click(object sender, RoutedEventArgs e) => await RunActionAsync("編輯備用點專屬AUTO", () => EditRowSpotAutoAsync("backup"));
 
     private async Task EditRowSpotAutoAsync(string slot)
     {
@@ -860,10 +886,10 @@ public partial class CharSpotManagerWindow : Window
         if (!res.Accepted) return;
         var fields = new Dictionary<string, object?> { ["nativeAutoConfig"] = res.Cleared ? null : (object?)res.Patch };
         var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "update-fields", ["slot"] = slot, ["targets"] = new[] { r.CharKey }, ["fields"] = fields });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = res.Cleared ? $"🗑 已清除「{r.CharHost}」{slotName}專屬 AUTO" : $"⚙ 已更新「{r.CharHost}」{slotName}專屬 AUTO"; }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = res.Cleared ? $"🗑 已清除「{r.CharHost}」{slotName}專屬 AUTO" : $"⚙ 已更新「{r.CharHost}」{slotName}專屬 AUTO"; }
     }
 
-    private async void BatchEditSpotAuto_Click(object sender, RoutedEventArgs e)
+    private async void BatchEditSpotAuto_Click(object sender, RoutedEventArgs e) => await RunActionAsync("批量設定專屬AUTO", async () =>
     {
         if (_onEditSpotAuto == null) return;
         var keys = GetCheckedRowKeys();
@@ -885,51 +911,51 @@ public partial class CharSpotManagerWindow : Window
         var req = new Dictionary<string, object?> { ["op"] = "update-fields", ["slot"] = slot, ["fields"] = fields };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null)
+        if (!_closed && ns != null)
         {
             HydrateState(ns, false);
             FooterStatusText.Text = res.Cleared
                 ? $"🗑 已清除 {scopeLbl} 的{slotName}專屬 AUTO"
                 : $"⚙ 已將專屬 AUTO 批次套用至 {scopeLbl} 的{slotName}（保留各自座標）";
         }
-    }
+    });
 
-    private async void CtxGo_Click(object sender, RoutedEventArgs e)
+    private async void CtxGo_Click(object sender, RoutedEventArgs e) => await RunActionAsync("派發前往練功點", async () =>
     {
         var r = GetContextRow(); if (r == null) return;
         var ns = await _onDispatchAsync(new Dictionary<string, object?> { ["targets"] = new[] { r.CharKey }, ["scope"] = "targets", ["includeDisabled"] = true });
-        if (ns != null) HydrateState(ns, false);
-    }
+        if (!_closed && ns != null) HydrateState(ns, false);
+    });
 
-    private async void CtxSwitchBackupGo_Click(object sender, RoutedEventArgs e)
+    private async void CtxSwitchBackupGo_Click(object sender, RoutedEventArgs e) => await RunActionAsync("單角切備用點出發", async () =>
     {
         var r = GetContextRow(); if (r == null) return;
         var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "switch-slot", ["slot"] = "backup", ["targets"] = new[] { r.CharKey }, ["dispatchAfter"] = true });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🔀 已將「{r.CharHost}」切往備用點出發"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🔀 已將「{r.CharHost}」切往備用點出發"; }
+    });
 
-    private async void CtxSwapBackup_Click(object sender, RoutedEventArgs e)
+    private async void CtxSwapBackup_Click(object sender, RoutedEventArgs e) => await RunActionAsync("單角互換主備用點", async () =>
     {
         var r = GetContextRow(); if (r == null) return;
         var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "swap-backup", ["targets"] = new[] { r.CharKey } });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"⇄ 已互換「{r.CharHost}」主／備用點"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"⇄ 已互換「{r.CharHost}」主／備用點"; }
+    });
 
-    private async void CtxLockPrimary_Click(object sender, RoutedEventArgs e)
+    private async void CtxLockPrimary_Click(object sender, RoutedEventArgs e) => await RunActionAsync("鎖定現位為主點", async () =>
     {
         var r = GetContextRow(); if (r == null) return;
         var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "capture-current", ["slot"] = "primary", ["targets"] = new[] { r.CharKey } });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"📌 已鎖定「{r.CharHost}」現位為主練功點"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"📌 已鎖定「{r.CharHost}」現位為主練功點"; }
+    });
 
-    private async void CtxLockBackup_Click(object sender, RoutedEventArgs e)
+    private async void CtxLockBackup_Click(object sender, RoutedEventArgs e) => await RunActionAsync("鎖定現位為備用點", async () =>
     {
         var r = GetContextRow(); if (r == null) return;
         var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "capture-current", ["slot"] = "backup", ["targets"] = new[] { r.CharKey } });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"📌 已鎖定「{r.CharHost}」現位為備用點"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"📌 已鎖定「{r.CharHost}」現位為備用點"; }
+    });
 
-    private async void CtxCopyToChecked_Click(object sender, RoutedEventArgs e)
+    private async void CtxCopyToChecked_Click(object sender, RoutedEventArgs e) => await RunActionAsync("複製設定至勾選角色", async () =>
     {
         var r = GetContextRow(); if (r == null) return;
         var keys = GetCheckedRowKeys().Where(k => !string.Equals(k, r.CharKey, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -941,18 +967,18 @@ public partial class CharSpotManagerWindow : Window
             ["copyPrimary"] = true, ["copyBackup"] = true, ["copyGuard"] = true, ["copySchedule"] = true, ["copyGroupTag"] = true,
             ["autoSpreadRadius"] = spread
         });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"📋 已將「{r.CharHost}」練功點設定複製至 {keys.Length} 位已勾選角色"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"📋 已將「{r.CharHost}」練功點設定複製至 {keys.Length} 位已勾選角色"; }
+    });
 
-    private async void CtxClear_Click(object sender, RoutedEventArgs e)
+    private async void CtxClear_Click(object sender, RoutedEventArgs e) => await RunActionAsync("清除單角練功點", async () =>
     {
         var r = GetContextRow(); if (r == null) return;
         if (MessageBox.Show($"確定清除「{r.CharHost}」的專屬練功點？", "確認", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "clear", ["targets"] = new[] { r.CharKey } });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🗑 已清除「{r.CharHost}」練功點"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🗑 已清除「{r.CharHost}」練功點"; }
+    });
 
-    private async void BatchCopyFrom_Click(object sender, RoutedEventArgs e)
+    private async void BatchCopyFrom_Click(object sender, RoutedEventArgs e) => await RunActionAsync("從來源複製練功點", async () =>
     {
         if (CopySrcCharCombo.SelectedItem is not CopySrcItem src)
         {
@@ -974,14 +1000,14 @@ public partial class CharSpotManagerWindow : Window
         var keys = GetCheckedRowKeys();
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null)
+        if (!_closed && ns != null)
         {
             HydrateState(ns, false);
             FooterStatusText.Text = $"📋 已將來源角色練功點設定複製至目標角色（散點半徑 {spread} 格）";
         }
-    }
+    });
 
-    private async void SaveCfg_Click(object sender, RoutedEventArgs e)
+    private async void SaveCfg_Click(object sender, RoutedEventArgs e) => await RunActionAsync("儲存全域自動練功設定", async () =>
     {
         var ns = await _onSaveCfgAsync(new Dictionary<string, object?>
         {
@@ -999,8 +1025,8 @@ public partial class CharSpotManagerWindow : Window
             ["skipPk"] = CfgSkipPkChk.IsChecked == true,
             ["autoRevive"] = CfgReviveChk.IsChecked == true
         });
-        if (ns != null) { HydrateState(ns, true); FooterStatusText.Text = "✅ 已儲存全域自動練功設定（跨四主機同步）"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, true); FooterStatusText.Text = "✅ 已儲存全域自動練功設定（跨四主機同步）"; }
+    });
 
     private async Task RunBatchAssignAsync(bool dispatchAfter)
     {
@@ -1012,7 +1038,14 @@ public partial class CharSpotManagerWindow : Window
         {
             SpotName = ch.Dest.SpotName, MapId = ch.Dest.MapId, MapName = ch.Dest.MapName,
             X = ch.Dest.X, Y = ch.Dest.Y, TeleportId = ch.Dest.TeleportId, ToiFloor = ch.Dest.ToiFloor,
-            AutoMode = auto, PatrolRadius = 16, ArriveRadius = 2
+            AutoMode = auto,
+            PatrolRadius = ch.Dest.PatrolRadius,
+            ArriveRadius = ch.Dest.ArriveRadius > 0 ? ch.Dest.ArriveRadius : 2,
+            TightPack = ch.Dest.TightPack,
+            NativeAutoPreset = ch.Dest.NativeAutoPreset,
+            NativeAutoConfig = ch.Dest.NativeAutoConfig.HasValue && ch.Dest.NativeAutoConfig.Value.ValueKind == JsonValueKind.Object
+                ? ch.Dest.NativeAutoConfig.Value.Clone()
+                : null
         };
         var checkedKeys = GetCheckedRowKeys();
         var req = new Dictionary<string, object?>
@@ -1025,30 +1058,27 @@ public partial class CharSpotManagerWindow : Window
         };
         if (checkedKeys.Length > 0) req["targets"] = checkedKeys;
         var ns = await _onBatchAsync(req);
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = dispatchAfter ? "✅ 已完成批次指派並各自錯峰出發" : "✅ 已完成批次指派"; }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = dispatchAfter ? "✅ 已完成批次指派並各自錯峰出發" : "✅ 已完成批次指派"; }
     }
 
-    private async void BatchAssign_Click(object sender, RoutedEventArgs e) => await RunBatchAssignAsync(false);
-    private async void BatchAssignGo_Click(object sender, RoutedEventArgs e) => await RunBatchAssignAsync(true);
+    private async void BatchAssign_Click(object sender, RoutedEventArgs e) => await RunActionAsync("批次指派練功點", () => RunBatchAssignAsync(false));
+    private async void BatchAssignGo_Click(object sender, RoutedEventArgs e) => await RunActionAsync("批次指派並出發", () => RunBatchAssignAsync(true));
 
-    private async void ControlSelected_Click(object sender, RoutedEventArgs e)
+    private async void ControlSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync("更新練功狀態", async () =>
     {
         if (sender is not Button { Tag: string op }) return;
         var keys = GetCheckedRowKeys();
         var req = new Dictionary<string, object?> { ["op"] = op, ["dispatchAfter"] = op == "start-auto-hunt" };
         if (keys.Length > 0) req["targets"] = keys;
         FooterStatusText.Text = "正在更新練功狀態…";
-        try
-        {
-            var ns = await _onBatchAsync(req);
-            if (ns == null) { FooterStatusText.Text = "無法更新，請檢查角色範圍或本機服務連線。"; return; }
-            RefreshLive(ns);
-            if (op == "start-auto-hunt" && ns.Config != null) CfgGuardChk.IsChecked = ns.Config.GuardEnabled;
-        }
-        catch (Exception ex) { FooterStatusText.Text = $"練功操作失敗 · {ex.Message}"; }
-    }
+        var ns = await _onBatchAsync(req);
+        if (_closed) return;
+        if (ns == null) { FooterStatusText.Text = "無法更新，請檢查角色範圍或本機服務連線。"; return; }
+        RefreshLive(ns);
+        if (op == "start-auto-hunt" && ns.Config != null) CfgGuardChk.IsChecked = ns.Config.GuardEnabled;
+    });
 
-    private async void CtxEditCoords_Click(object sender, RoutedEventArgs e)
+    private async void CtxEditCoords_Click(object sender, RoutedEventArgs e) => await RunActionAsync("更新角色座標", async () =>
     {
         if (FleetGrid.SelectedItem is not CharSpotMgrRow r) return;
         var cs = r.Telemetry.CharSpot;
@@ -1073,10 +1103,10 @@ public partial class CharSpotManagerWindow : Window
             ["autoSpreadRadius"] = 0,
             ["dispatchAfter"] = dlg.Result.DispatchAfter
         });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🎯 已更新「{Fmt.CleanCharName(r.Telemetry.CharName)}」座標！"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🎯 已更新「{Fmt.CleanCharName(r.Telemetry.CharName)}」座標！"; }
+    });
 
-    private async void BatchAdjustCoords_Click(object sender, RoutedEventArgs e)
+    private async void BatchAdjustCoords_Click(object sender, RoutedEventArgs e) => await RunActionAsync("批次更新座標", async () =>
     {
         var keys = GetCheckedRowKeys();
         var first = (keys.Length > 0 ? _allRows.FirstOrDefault(r => keys.Contains(r.CharKey)) : _allRows.FirstOrDefault())?.Telemetry;
@@ -1104,107 +1134,107 @@ public partial class CharSpotManagerWindow : Window
         };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🎯 已批次更新「{scopeLbl}」座標（散點 {dlg.Result.SpreadRadius} 格）！"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = $"🎯 已批次更新「{scopeLbl}」座標（散點 {dlg.Result.SpreadRadius} 格）！"; }
+    });
 
-    private async void BatchHealIssues_Click(object sender, RoutedEventArgs e)
+    private async void BatchHealIssues_Click(object sender, RoutedEventArgs e) => await RunActionAsync("修復異常角色", async () =>
     {
         var keys = GetCheckedRowKeys();
         var req = new Dictionary<string, object?> { ["op"] = "heal-issues", ["switchBlockedToBackup"] = true, ["dispatchAfter"] = true };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🩺 已修復異常／受阻／休息中角色並重新出發！"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🩺 已修復異常／受阻／休息中角色並重新出發！"; }
+    });
 
-    private async void BatchRebalance_Click(object sender, RoutedEventArgs e)
+    private async void BatchRebalance_Click(object sender, RoutedEventArgs e) => await RunActionAsync("智慧均衡重配", async () =>
     {
         if (MessageBox.Show("確定要執行⚡智慧均衡重配嗎？\n將自動避開高危／避險冷卻點，並依練功點清單的職業適性與人數上限平衡分配。", "智慧均衡重配", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         var keys = GetCheckedRowKeys();
         var req = new Dictionary<string, object?> { ["op"] = "rebalance-spots", ["dispatchAfter"] = true };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "⚡ 已依職業適性、人數上限與安全度完成智慧均衡重配並出發！"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "⚡ 已依職業適性、人數上限與安全度完成智慧均衡重配並出發！"; }
+    });
 
-    private async void BatchMigrateLowYield_Click(object sender, RoutedEventArgs e)
+    private async void BatchMigrateLowYield_Click(object sender, RoutedEventArgs e) => await RunActionAsync("遷移低產角色", async () =>
     {
         var keys = GetCheckedRowKeys();
         var req = new Dictionary<string, object?> { ["op"] = "migrate-low-yield", ["thresholdPct"] = 65, ["dispatchAfter"] = true };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "📈 已將低產掛機角色遷移至有空位的高評級練功點並出發！"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "📈 已將低產掛機角色遷移至有空位的高評級練功點並出發！"; }
+    });
 
-    private async void CtxPartySameSpot_Click(object sender, RoutedEventArgs e)
+    private async void CtxPartySameSpot_Click(object sender, RoutedEventArgs e) => await RunActionAsync("同點全員組隊", async () =>
     {
         if (FleetGrid.SelectedItem is not CharSpotMgrRow r || string.IsNullOrWhiteSpace(r.SpotBucketName)) return;
         var same = _allRows.Where(x => string.Equals(x.SpotBucketName, r.SpotBucketName, StringComparison.OrdinalIgnoreCase)).Select(x => x.CharKey).Where(k => !string.IsNullOrWhiteSpace(k)).ToArray();
         if (same.Length < 2) { FooterStatusText.Text = $"「{r.SpotBucketName}」目前只有 {same.Length} 隻角色，無須組隊。"; return; }
         var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "party-spot", ["targets"] = same });
-        if (ns != null) { RefreshLive(ns); FooterStatusText.Text = $"🤝 已觸發「{r.SpotBucketName}」{same.Length} 隻角色自動組隊！"; }
-    }
+        if (!_closed && ns != null) { RefreshLive(ns); FooterStatusText.Text = $"🤝 已觸發「{r.SpotBucketName}」{same.Length} 隻角色自動組隊！"; }
+    });
 
-    private async void ResetAll_Click(object sender, RoutedEventArgs e)
+    private async void ResetAll_Click(object sender, RoutedEventArgs e) => await RunActionAsync("重置守衛狀態", async () =>
     {
         var keys = GetCheckedRowKeys();
         var req = new Dictionary<string, object?> { ["op"] = "reset-state" };
         if (keys.Length > 0) req["targets"] = keys;
         var ns = await _onBatchAsync(req);
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "↺ 已重置守衛狀態與受阻／休息標記（將自動重新前往練功點）"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "↺ 已重置守衛狀態與受阻／休息標記（將自動重新前往練功點）"; }
+    });
 
-    private async void SavePlan_Click(object sender, RoutedEventArgs e)
+    private async void SavePlan_Click(object sender, RoutedEventArgs e) => await RunActionAsync("儲存艦隊方案", async () =>
     {
         var nm = NewPlanNameBox.Text.Trim();
         if (string.IsNullOrEmpty(nm)) { MessageBox.Show("請輸入新方案名稱。", "提示"); return; }
         var ns = await _onPlanAsync(new Dictionary<string, object?> { ["op"] = "save", ["name"] = nm });
-        if (ns != null) { NewPlanNameBox.Text = ""; HydrateState(ns, false); FooterStatusText.Text = $"⭐ 已儲存艦隊方案「{nm}」"; }
-    }
+        if (!_closed && ns != null) { NewPlanNameBox.Text = ""; HydrateState(ns, false); FooterStatusText.Text = $"⭐ 已儲存艦隊方案「{nm}」"; }
+    });
 
-    private async void RowEdit_Click(object sender, RoutedEventArgs e)
+    private async void RowEdit_Click(object sender, RoutedEventArgs e) => await RunActionAsync("編輯角色練功點", async () =>
     {
         if ((sender as FrameworkElement)?.DataContext is CharSpotMgrRow r)
         {
             var ns = await _onEditCharAsync(r.Telemetry);
-            if (ns != null) HydrateState(ns, false);
+            if (!_closed && ns != null) HydrateState(ns, false);
         }
-    }
+    });
 
-    private async void RowGo_Click(object sender, RoutedEventArgs e)
+    private async void RowGo_Click(object sender, RoutedEventArgs e) => await RunActionAsync("派發前往練功點", async () =>
     {
         if ((sender as FrameworkElement)?.DataContext is CharSpotMgrRow r)
         {
             var ns = await _onDispatchAsync(new Dictionary<string, object?> { ["targets"] = new[] { r.CharKey }, ["scope"] = "targets", ["includeDisabled"] = true });
-            if (ns != null) HydrateState(ns, false);
+            if (!_closed && ns != null) HydrateState(ns, false);
         }
-    }
+    });
 
-    private async void RowLock_Click(object sender, RoutedEventArgs e)
+    private async void RowLock_Click(object sender, RoutedEventArgs e) => await RunActionAsync("鎖定現位為練功點", async () =>
     {
         if ((sender as FrameworkElement)?.DataContext is CharSpotMgrRow r)
         {
             var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "capture-current", ["targets"] = new[] { r.CharKey } });
-            if (ns != null) HydrateState(ns, false);
+            if (!_closed && ns != null) HydrateState(ns, false);
         }
-    }
+    });
 
-    private async void CaptureAll_Click(object sender, RoutedEventArgs e)
+    private async void CaptureAll_Click(object sender, RoutedEventArgs e) => await RunActionAsync("批次鎖定現位", async () =>
     {
         var ns = await _onBatchAsync(new Dictionary<string, object?> { ["op"] = "capture-current" });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "📌 已將作用範圍內角色現位鎖定為專屬點"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "📌 已將作用範圍內角色現位鎖定為專屬點"; }
+    });
 
-    private async void GoMissing_Click(object sender, RoutedEventArgs e)
+    private async void GoMissing_Click(object sender, RoutedEventArgs e) => await RunActionAsync("補派未到位角色", async () =>
     {
         var ns = await _onDispatchAsync(new Dictionary<string, object?> { ["scope"] = "not-at-spot", ["onlyIfNotAtSpot"] = true });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🧭 已對未到位角色補派出發"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🧭 已對未到位角色補派出發"; }
+    });
 
-    private async void GoAll_Click(object sender, RoutedEventArgs e)
+    private async void GoAll_Click(object sender, RoutedEventArgs e) => await RunActionAsync("全員各自出發", async () =>
     {
         var ns = await _onDispatchAsync(new Dictionary<string, object?> { ["scope"] = "enabled" });
-        if (ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🚀 已對全體已設點角色各自出發"; }
-    }
+        if (!_closed && ns != null) { HydrateState(ns, false); FooterStatusText.Text = "🚀 已對全體已設點角色各自出發"; }
+    });
 
     private void ExportJson_Click(object sender, RoutedEventArgs e)
     {
@@ -1217,22 +1247,18 @@ public partial class CharSpotManagerWindow : Window
         catch (Exception ex) { MessageBox.Show("複製失敗：" + ex.Message); }
     }
 
-    private async void ImportJson_Click(object sender, RoutedEventArgs e)
+    private async void ImportJson_Click(object sender, RoutedEventArgs e) => await RunActionAsync("匯入練功點 JSON", async () =>
     {
-        try
+        var raw = Clipboard.ContainsText() ? Clipboard.GetText() : "";
+        if (string.IsNullOrWhiteSpace(raw) || !raw.TrimStart().StartsWith("{"))
         {
-            var raw = Clipboard.ContainsText() ? Clipboard.GetText() : "";
-            if (string.IsNullOrWhiteSpace(raw) || !raw.TrimStart().StartsWith("{"))
-            {
-                MessageBox.Show("請先將先前匯出的 JSON 複製到剪貼簿，再點擊「📥 匯入 JSON」。", "匯入提示");
-                return;
-            }
-            if (MessageBox.Show("確定從剪貼簿匯入角色練功點與方案（合併現有設定）？", "確認匯入", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-            var ns = await _onImportJsonAsync(raw);
-            if (ns != null) { HydrateState(ns, true); FooterStatusText.Text = "📥 已成功匯入角色練功點與方案！"; }
+            MessageBox.Show("請先將先前匯出的 JSON 複製到剪貼簿，再點擊「📥 匯入 JSON」。", "匯入提示");
+            return;
         }
-        catch (Exception ex) { MessageBox.Show("匯入失敗：" + ex.Message); }
-    }
+        if (MessageBox.Show("確定從剪貼簿匯入角色練功點與方案（合併現有設定）？", "確認匯入", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        var ns = await _onImportJsonAsync(raw);
+        if (!_closed && ns != null) { HydrateState(ns, true); FooterStatusText.Text = "📥 已成功匯入角色練功點與方案！"; }
+    });
 
     private void OpenSpotLibraryBtn_Click(object sender, RoutedEventArgs e)
     {
