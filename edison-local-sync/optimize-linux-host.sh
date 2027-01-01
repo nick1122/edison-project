@@ -82,7 +82,15 @@ done
 
 echo "  Tuned: sync/mux=$node_cnt (nice=-5, oom=-500), sshd=$sshd_cnt (oom=-500), crd=$crd_cnt (nice=15), chrome_core=$chr_core (nice=0), chrome_renderers=$chr_rend (nice=2, oom=+200)"
 
-echo "[3/3] Checking /dev/shm & Swap..."
+echo "[3/4] Chrome Loopback / Local Network Access Policy..."
+lna_json='{"LoopbackNetworkAllowedForUrls":["https://[*.]webl1.com","https://s2.webl1.com","https://s3.webl1.com"],"LocalNetworkAccessAllowedForUrls":["https://[*.]webl1.com","https://s2.webl1.com","https://s3.webl1.com"]}'
+if [ "$is_root" -eq 1 ]; then
+  mkdir -p /etc/opt/chrome/policies/managed && printf '%s\n' "$lna_json" > /etc/opt/chrome/policies/managed/edison-lna.json && chmod 644 /etc/opt/chrome/policies/managed/edison-lna.json && echo "  Installed /etc/opt/chrome/policies/managed/edison-lna.json"
+elif command -v sudo >/dev/null 2>&1; then
+  sudo -n mkdir -p /etc/opt/chrome/policies/managed 2>/dev/null && printf '%s\n' "$lna_json" | sudo -n tee /etc/opt/chrome/policies/managed/edison-lna.json >/dev/null 2>&1 && sudo -n chmod 644 /etc/opt/chrome/policies/managed/edison-lna.json 2>/dev/null && echo "  Installed /etc/opt/chrome/policies/managed/edison-lna.json" || true
+fi
+
+echo "[4/4] Checking /dev/shm & Swap..."
 df -h /dev/shm 2>/dev/null | tail -n 1 || true
 /sbin/swapon --show 2>/dev/null || swapon --show 2>/dev/null || true
 echo "=== Done! Running Chrome tabs were NOT touched. ==="

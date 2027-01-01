@@ -187,7 +187,17 @@ foreach ($kv in $stringPolicies.GetEnumerator()) {
 $tabExcKey = Join-Path $polRoot 'TabDiscardingExceptions'
 if (-not (Test-Path $tabExcKey)) { New-Item -Path $tabExcKey -Force | Out-Null }
 Set-ItemProperty -Path $tabExcKey -Name '1' -Value '*' -Type String
-Write-Host "  Policies written to: $polRoot (takes effect automatically or via chrome://policy)"
+
+# Allow webl1 game origins to open native 0ms WebSocket to local sync server (127.0.0.1:38945)
+# without Chrome 136+ Local Network / Loopback Network Access autoblocking.
+foreach ($lnaSub in @('LoopbackNetworkAllowedForUrls', 'LocalNetworkAccessAllowedForUrls')) {
+  $lnaKey = Join-Path $polRoot $lnaSub
+  if (-not (Test-Path $lnaKey)) { New-Item -Path $lnaKey -Force | Out-Null }
+  Set-ItemProperty -Path $lnaKey -Name '1' -Value 'https://[*.]webl1.com' -Type String
+  Set-ItemProperty -Path $lnaKey -Name '2' -Value 'https://s2.webl1.com' -Type String
+  Set-ItemProperty -Path $lnaKey -Name '3' -Value 'https://s3.webl1.com' -Type String
+}
+Write-Host "  Policies written to: $polRoot (incl. LoopbackNetworkAllowedForUrls; takes effect automatically or via chrome://policy)"
 
 # ---------------------------------------------------------------------------
 # 4. Windows Network & Multimedia Scheduler Tuning (Admin only)
