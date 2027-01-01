@@ -2208,26 +2208,59 @@ function startServer(opts = {}) {
         : '00:00-24:00'
     };
   };
+  const ANCHOR_NATIVE_AUTO_PATCH = Object.freeze({
+    sections: ['hunt', 'escape'],
+    roamOn: true,
+    roamRange: 0,
+    chase: 1,
+    noMobTpOn: false,
+    follow: false
+  });
+  const applyAnchorNativeAutoOverride = (basePatch) => {
+    if (!basePatch || typeof basePatch !== 'object') return { ...ANCHOR_NATIVE_AUTO_PATCH, sections: [...ANCHOR_NATIVE_AUTO_PATCH.sections] };
+    const secs = new Set(Array.isArray(basePatch.sections) ? basePatch.sections : []);
+    secs.add('hunt');
+    secs.add('escape');
+    return {
+      ...basePatch,
+      sections: [...secs],
+      roamOn: true,
+      roamRange: 0,
+      chase: 1,
+      noMobTpOn: false,
+      follow: false
+    };
+  };
+  const isNativeAutoAnchorReady = (c) => !!(
+    c?.nativeAuto &&
+    c.nativeAuto.roamOn === true &&
+    Number(c.nativeAuto.roamRange) === 0 &&
+    Number(c.nativeAuto.chase) === 1 &&
+    !c.nativeAuto.noMobTpOn &&
+    !c.nativeAuto.follow
+  );
   const buildDestFromCustomLocation = (loc) => {
     if (!loc || typeof loc !== 'object') return null;
     const beh = sanitizeSpotBehavior(loc.behavior);
+    const gp = sanitizeSpotGuardPolicy(loc.guardPolicy);
+    const isAnchorLoc = beh.formation === 'anchor' || gp.driftMode === 'anchor';
     const autoMode = ['game', 'edison', 'path', 'none'].includes(loc.defaultAutoMode) && loc.defaultAutoMode !== 'none'
       ? loc.defaultAutoMode
       : (loc.defaultAutoMode === 'none' ? 'game' : 'game');
     let autoCfg = loc.nativeAutoConfig && typeof loc.nativeAutoConfig === 'object'
       ? JSON.parse(JSON.stringify(loc.nativeAutoConfig))
       : null;
-    const mergeBehaviorPatch = (patchObj, reqSecs) => {
+    const mergeBehaviorPatch = (patchObj, reqSecs, forceOverride = false) => {
       if (!autoCfg) autoCfg = { sections: [...reqSecs] };
       const secs = new Set(Array.isArray(autoCfg.sections) ? autoCfg.sections : []);
       for (const s of reqSecs) secs.add(s);
       autoCfg.sections = [...secs];
       for (const [k, v] of Object.entries(patchObj)) {
-        if (autoCfg[k] === undefined) autoCfg[k] = v;
+        if (forceOverride || autoCfg[k] === undefined) autoCfg[k] = v;
       }
     };
-    if (beh.formation === 'anchor') {
-      mergeBehaviorPatch({ roamOn: true, roamRange: 0, chase: 1, noMobTpOn: false }, ['hunt', 'escape']);
+    if (isAnchorLoc) {
+      mergeBehaviorPatch({ roamOn: true, roamRange: 0, chase: 1, noMobTpOn: false, follow: false }, ['hunt', 'escape'], true);
     } else if (beh.formation === 'roam') {
       mergeBehaviorPatch({ roamOn: false, noMobTpOn: true, teleSec: 10 }, ['hunt', 'escape']);
     }
@@ -2245,7 +2278,7 @@ function startServer(opts = {}) {
       teleportId: loc.teleportId || 0,
       toiFloor: loc.toiFloor || 0,
       autoMode: ['game', 'edison', 'path', 'none'].includes(loc.defaultAutoMode) ? loc.defaultAutoMode : autoMode,
-      patrolRadius: beh.formation === 'anchor' ? 0 : beh.patrolRadius,
+      patrolRadius: isAnchorLoc ? 0 : beh.patrolRadius,
       arriveRadius: beh.arriveRadius,
       tightPack: beh.formation === 'tight',
       nativeAutoPreset: loc.nativeAutoPreset || '',
@@ -3897,8 +3930,58 @@ function startServer(opts = {}) {
       for (const charKey of removals) forwardCharSpotsToRemotes('/api/monitor/char-spots/set', { charKey, remove: true }, nodeId);
     }
   };
+  const syncAnchorNativeAutoForProfiles = async (profiles, chars, now = Date.now(), opts = {}) => {
+    const list = Array.isArray(profiles) ? profiles : [];
+    if (!list.length || !Array.isArray(chars) || !chars.length) return 0;
+    const cfg = monitorCharSpotsState.config;
+    const skipKeys = opts.skipKeys instanceof Set ? opts.skipKeys : new Set();
+    const byKey = new Map();
+    for (const c of chars) {
+      if (!c) continue;
+      if (c.charKey) byKey.set(String(c.charKey), c);
+      if (c.tabId) byKey.set(String(c.tabId), c);
+    }
+    const targetTabs = [];
+    const seenTabs = new Set();
+    for (const prof of list) {
+      if (!prof || !prof.charKey || skipKeys.has(prof.charKey)) continue;
+      const effDrift = prof.driftMode || cfg.defaultDriftMode || 'leash';
+      if (effDrift !== 'anchor') continue;
+      const trk = getCharSpotTrack(prof.charKey);
+      const dest = getActiveCharSpotDest(prof, trk) || prof.primary;
+      if (!dest || dest.autoMode !== 'game') continue;
+      const c = byKey.get(String(prof.charKey));
+      if (!c || !c.online || c.stale || !c.inWorld || c.basicOnly || !c.controlCapable) continue;
+      if (c.dead || (c.maxHp > 0 && c.hp != null && c.hp <= 0) || c.pkEnabled) continue;
+      if (spotRuntime.active(c.groupHuntStage)) continue;
+      if (isNativeAutoAnchorReady(c)) continue;
+      if (!c.tabId || seenTabs.has(c.tabId)) continue;
+      seenTabs.add(c.tabId);
+      targetTabs.push(c.tabId);
+      trk.anchorAutoSyncAt = now;
+      spotEvent('info', 'anchor-auto-range', '嚴格原地：自動將內建 AUTO 範圍調整為 0 格', c, trk, dest, {
+        prevRoamOn: c.nativeAuto?.roamOn ?? null,
+        prevRoamRange: c.nativeAuto?.roamRange ?? null,
+        prevChase: c.nativeAuto?.chase ?? null
+      });
+    }
+    if (!targetTabs.length) return 0;
+    await dispatchMonitorControl({
+      action: 'native-auto-settings',
+      targets: targetTabs,
+      payload: { spotRun: true, ...ANCHOR_NATIVE_AUTO_PATCH, sections: [...ANCHOR_NATIVE_AUTO_PATCH.sections] },
+      skipPk: true,
+      humanStagger: targetTabs.length > 1
+    });
+    return targetTabs.length;
+  };
   const spotPayload = (dest, attempt = 0, extra = null) => {
-    const nativeAutoPatch = resolveEffectiveSpotNativeAutoPatch(dest);
+    const isAnchorMode = extra?.driftMode === 'anchor' && !extra?.freeHunt;
+    const isFreeHunt = !!extra?.freeHunt;
+    const rawNativeAutoPatch = resolveEffectiveSpotNativeAutoPatch(dest);
+    const nativeAutoPatch = (isAnchorMode && dest.autoMode === 'game')
+      ? applyAnchorNativeAutoOverride(rawNativeAutoPatch)
+      : rawNativeAutoPatch;
     const avoidLasMaps = Array.isArray(extra?.avoidLasMaps) && extra.avoidLasMaps.length ? extra.avoidLasMaps : null;
     const avoidMaps = Array.isArray(extra?.avoidMaps) && extra.avoidMaps.length ? extra.avoidMaps : null;
     const avoidDeathZones = Array.isArray(extra?.avoidDeathZones) && extra.avoidDeathZones.length ? extra.avoidDeathZones : null;
@@ -3906,8 +3989,6 @@ function startServer(opts = {}) {
     const onBackupRoute = !!extra?.onBackupRoute;
     const routePolicy = spotRuntime.normalizeRoutePolicy(extra?.routePolicy);
     const primaryRouteOnly = !!extra?.primaryRouteOnly && !onBackupRoute;
-    const isAnchorMode = extra?.driftMode === 'anchor' && !extra?.freeHunt;
-    const isFreeHunt = !!extra?.freeHunt;
     return {
       spotRun: true, routeAttempt: Math.min(8, attempt), noAntiStack: true,
       mapId: dest.mapId, x: dest.x, y: dest.y, teleportId: dest.teleportId || 0,
@@ -12940,6 +13021,24 @@ function startServer(opts = {}) {
               trk.lossSpiralTimes = [];
             }
             if (on || want === 'none') trk.diagnosis = '';
+            // Anchor guard mode: continuously ensure game built-in AUTO range stays at 0 tiles (stand in place)
+            if (on && want === 'game' && driftMode === 'anchor' && !freeHuntActive && !isSafe && !isDead && !c.pkEnabled &&
+                c.nativeAuto && !isNativeAutoAnchorReady(c) && (now - (trk.anchorAutoSyncAt || 0)) >= 15000) {
+              trk.anchorAutoSyncAt = now;
+              log('info', 'anchor-auto-range', '嚴格原地：自動將內建 AUTO 範圍調整為 0 格', {
+                prevRoamOn: c.nativeAuto.roamOn,
+                prevRoamRange: c.nativeAuto.roamRange,
+                prevChase: c.nativeAuto.chase
+              });
+              await dispatchMonitorControl({
+                action: 'native-auto-settings',
+                targets: [c.tabId],
+                payload: { spotRun: true, ...ANCHOR_NATIVE_AUTO_PATCH, sections: [...ANCHOR_NATIVE_AUTO_PATCH.sections] },
+                skipPk: true,
+                humanStagger: false
+              });
+              dirty = true;
+            }
             // R13: If current primary spot is marked as an active Danger Evacuation Zone -> evacuate immediately to Backup Spot
             const curSpotKey = `${dest.spotName}|${dest.mapId ?? ''}`;
             if (trk.activeSlot !== 'backup' && spotDangerZones.has(curSpotKey) && !isSafe) {
@@ -20808,9 +20907,14 @@ function startServer(opts = {}) {
         }
       }
       if (!body?._fromHub) forwardCharSpotsToRemotes('/api/monitor/char-spots/config', monitorCharSpotsState.config);
-      scheduleMonitorBroadcast(true);
       const chars = buildMonitorSnapshot(nowCfg).characters || [];
-      return sendJson(res, 200, { ok: true, charSpots: buildCharSpotsView(chars, nowCfg) });
+      let anchorAutoSynced = 0;
+      if (!body?._fromHub && monitorCharSpotsState.config.defaultDriftMode === 'anchor') {
+        const inherited = Object.values(monitorCharSpotsState.spots || {}).filter(p => p && !p.driftMode);
+        anchorAutoSynced = await syncAnchorNativeAutoForProfiles(inherited, chars, nowCfg);
+      }
+      scheduleMonitorBroadcast(true);
+      return sendJson(res, 200, { ok: true, ...(anchorAutoSynced ? { anchorAutoSynced } : {}), charSpots: buildCharSpotsView(chars, nowCfg) });
     }
 
     if (req.method === 'POST' && urlPath === '/api/monitor/char-spots/set') {
@@ -20876,9 +20980,13 @@ function startServer(opts = {}) {
           includeDisabled: true
         });
       }
-      scheduleMonitorBroadcast(true);
       const chars = buildMonitorSnapshot(Date.now()).characters || [];
-      return sendJson(res, 200, { ok: true, profile: clean, ...(dispatchResult ? { dispatchResult } : {}), charSpots: buildCharSpotsView(chars) });
+      let anchorAutoSynced = 0;
+      if (!body?._fromHub && !(dispatchResult?.dispatchedCount > 0)) {
+        anchorAutoSynced = await syncAnchorNativeAutoForProfiles([clean], chars, Date.now());
+      }
+      scheduleMonitorBroadcast(true);
+      return sendJson(res, 200, { ok: true, profile: clean, ...(dispatchResult ? { dispatchResult } : {}), ...(anchorAutoSynced ? { anchorAutoSynced } : {}), charSpots: buildCharSpotsView(chars) });
     }
 
     if (req.method === 'POST' && urlPath === '/api/monitor/char-spots/batch') {
@@ -20979,6 +21087,7 @@ function startServer(opts = {}) {
           if (!ck) continue;
           const prev = monitorCharSpotsState.spots[ck] || null;
           let dest = { ...baseDest };
+          if (body?.driftMode === 'anchor') dest.patrolRadius = 0;
           if (spreadRad > 0 && pool.length >= 2 && dest.x != null && dest.y != null) {
             const off = computeAntiStackOffset(idx, pool.length, Math.min(4, spreadRad), seed);
             dest.x = Math.max(1, dest.x + off.dx);
@@ -21210,12 +21319,13 @@ function startServer(opts = {}) {
           for (const k of metaKeys) {
             if (f[k] !== undefined) patch[k] = f[k];
           }
-          if (destKeys.some(k => f[k] !== undefined)) {
+          if (destKeys.some(k => f[k] !== undefined) || f.driftMode === 'anchor') {
             if (prev?.primary && (targetSlot === 'primary' || targetSlot === 'both')) {
               const nextPrimary = { ...prev.primary };
               for (const k of destKeys) {
                 if (f[k] !== undefined) nextPrimary[k] = f[k];
               }
+              if (f.driftMode === 'anchor') nextPrimary.patrolRadius = 0;
               patch.primary = nextPrimary;
             }
             if (prev?.backup && (targetSlot === 'backup' || targetSlot === 'both')) {
@@ -21223,6 +21333,7 @@ function startServer(opts = {}) {
               for (const k of destKeys) {
                 if (f[k] !== undefined) nextBackup[k] = f[k];
               }
+              if (f.driftMode === 'anchor') nextBackup.patrolRadius = 0;
               patch.backup = nextBackup;
             }
           }
@@ -21834,9 +21945,14 @@ function startServer(opts = {}) {
           slot: body?.slot || ''
         });
       }
-      scheduleMonitorBroadcast(true);
       const charsAfter = buildMonitorSnapshot(Date.now()).characters || [];
-      return sendJson(res, 200, { ok: true, op, affected, stopResult, ...(dispatchResult ? { dispatchResult } : {}), charSpots: buildCharSpotsView(charsAfter) });
+      let anchorAutoSynced = 0;
+      if (!body?._fromHub && updatedProfiles.length && ['assign-spot', 'update-fields', 'copy-from', 'apply-location', 'distribute-locations', 'rebalance-spots', 'distribute-spots', 'switch-slot', 'swap-backup'].includes(op)) {
+        const dispatchedSet = new Set((dispatchResult?.details || []).map(d => String(d?.charKey || '')).filter(Boolean));
+        anchorAutoSynced = await syncAnchorNativeAutoForProfiles(updatedProfiles, charsAfter, Date.now(), { skipKeys: dispatchedSet });
+      }
+      scheduleMonitorBroadcast(true);
+      return sendJson(res, 200, { ok: true, op, affected, stopResult, ...(dispatchResult ? { dispatchResult } : {}), ...(anchorAutoSynced ? { anchorAutoSynced } : {}), charSpots: buildCharSpotsView(charsAfter) });
     }
 
     if (req.method === 'POST' && urlPath === '/api/monitor/char-spots/dispatch') {
@@ -22052,9 +22168,15 @@ function startServer(opts = {}) {
         if (body?.dispatchAfter === true && !body?._fromHub) {
           dispatchResult = await dispatchCharSpotsBatch({ scope: 'enabled' });
         }
-        scheduleMonitorBroadcast(true);
         const chars = buildMonitorSnapshot(Date.now()).characters || [];
-        return sendJson(res, 200, { ok: true, appliedPlan: plan.name, ...(dispatchResult ? { dispatchResult } : {}), charSpots: buildCharSpotsView(chars) });
+        let anchorAutoSynced = 0;
+        if (!body?._fromHub && appliedKeys.length) {
+          const dispatchedSet = new Set((dispatchResult?.details || []).map(d => String(d?.charKey || '')).filter(Boolean));
+          const appliedProfs = appliedKeys.map(k => monitorCharSpotsState.spots[k]).filter(Boolean);
+          anchorAutoSynced = await syncAnchorNativeAutoForProfiles(appliedProfs, chars, Date.now(), { skipKeys: dispatchedSet });
+        }
+        scheduleMonitorBroadcast(true);
+        return sendJson(res, 200, { ok: true, appliedPlan: plan.name, ...(dispatchResult ? { dispatchResult } : {}), ...(anchorAutoSynced ? { anchorAutoSynced } : {}), charSpots: buildCharSpotsView(chars) });
       }
       if (op === 'delete') {
         const id = String(body?.id || '').trim();

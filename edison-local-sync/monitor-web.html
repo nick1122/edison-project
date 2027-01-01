@@ -12294,6 +12294,11 @@
     }
     const bkRaw = readCseSpotFields('cse-b', false);
     const backup = (bkEnabled && bkRaw) ? { enabled: true, ...bkRaw } : (bkRaw ? { enabled: false, ...bkRaw } : null);
+    const driftModeVal = $('cse-drift-mode')?.value || '';
+    if (driftModeVal === 'anchor') {
+      primary.patrolRadius = 0;
+      if (backup) backup.patrolRadius = 0;
+    }
     const ck = charSelKey(cseTargetChar);
     const payload = {
       charKey: ck,
@@ -12306,7 +12311,7 @@
       primary,
       backup,
       favorites: cseDraftFavs,
-      driftMode: $('cse-drift-mode')?.value || '',
+      driftMode: driftModeVal,
       driftRadius: $('cse-drift')?.value?.trim() !== '' ? parseDriftRadius($('cse-drift').value, 28) : null,
       freeHuntReturnMin: parseClampedInt($('cse-freehunt-min')?.value, 1, 720, 10),
       maxReturns: $('cse-maxret')?.value?.trim() !== '' ? parseClampedInt($('cse-maxret').value, 0, 50, 3) : null,
@@ -12816,19 +12821,32 @@
               const goNow = !!(ev && ev.shiftKey);
               const effAutoCfg = spotTacAutoCfg || (l.nativeAutoConfig || null);
               const advF = $('spot-tac-inc-adv')?.checked ? readSpotTacAdvFields() : null;
-              const spotP = advF ? advF.patrolRadius : (($('spot-tac-drift-mode')?.value === 'anchor') ? 0 : parseClampedInt($('spot-tac-patrol')?.value, 0, 60, 16));
+              const curMode = $('spot-tac-drift-mode')?.value || 'free-map';
+              const slotVal = $('spot-tac-slot')?.value || 'primary';
+              const spotP = advF ? advF.patrolRadius : (curMode === 'anchor' ? 0 : parseClampedInt($('spot-tac-patrol')?.value, 0, 60, 16));
               const spotA = advF ? advF.arriveRadius : parseClampedInt($('spot-tac-arrive')?.value, 1, 20, 2);
               const spotT = advF ? advF.tightPack : !!$('spot-tac-tight')?.checked;
-              const advExtra = advF ? (() => { const c = { ...advF }; delete c.patrolRadius; delete c.arriveRadius; delete c.tightPack; return c; })() : {};
+              const driftExtra = advF
+                ? (() => { const c = { ...advF }; delete c.patrolRadius; delete c.arriveRadius; delete c.tightPack; return c; })()
+                : (slotVal === 'primary' ? {
+                    driftMode: curMode,
+                    driftRadius: (() => {
+                      if (curMode === 'free-map' || curMode === 'guard-free' || curMode === 'once') return 0;
+                      const r = Math.round(Number($('spot-tac-drift-rad')?.value));
+                      return Number.isFinite(r) ? (r <= 0 ? 0 : Math.max(6, Math.min(300, r))) : (curMode === 'anchor' ? 10 : 28);
+                    })(),
+                    freeHuntReturnMin: parseClampedInt($('spot-tac-freehunt-min')?.value, 1, 720, 10),
+                    countLeashAsDrift: false
+                  } : {});
               batchCharSpotsApi({
                 op: 'assign-spot',
                 ...(Array.isArray(tgt.targets) ? { targets: tgt.targets } : {}),
-                slot: $('spot-tac-slot')?.value || 'primary',
+                slot: slotVal,
                 spot: { spotName: l.name, mapId: l.mapId, mapName: l.mapName || l.name, x: l.x || null, y: l.y || null, teleportId: l.teleportId || 0, toiFloor: l.toiFloor || 0, autoMode: $('spot-tac-auto')?.value || l.defaultAutoMode || 'game', nativeAutoPreset: (($('spot-tac-preset')?.value === '__active__' && l.nativeAutoPreset) ? l.nativeAutoPreset : ($('spot-tac-preset')?.value ?? '__active__')), nativeAutoConfig: effAutoCfg, patrolRadius: spotP, arriveRadius: spotA, tightPack: spotT },
-                ...advExtra,
+                ...driftExtra,
                 autoSpreadRadius: parseClampedInt($('spot-tac-spread')?.value, 0, 4, 2),
                 dispatchAfter: goNow
-              }, (goNow ? '一鍵設點並出發' : '一鍵設練功點') + ' [' + l.name + ' → ' + tgt.label + ']');
+              }, (goNow ? '一鍵設點並出發' : '一鍵設練功點') + ' [' + l.name + (slotVal === 'primary' && curMode === 'anchor' ? ' · 內建AUTO範圍=0' : '') + ' → ' + tgt.label + ']');
             };
             b.oncontextmenu = (ev) => {
               ev.preventDefault();
@@ -13136,7 +13154,7 @@
       ...(Array.isArray(tgt.targets) ? { targets: tgt.targets } : {}),
       slot: 'both',
       fields
-    }, '套用守點模式 [' + mode + (rad > 0 ? ('/' + rad + '格') : '') + (mode === 'guard-free' ? ('/' + fields.freeHuntReturnMin + '分回點') : '') + ' → ' + tgt.label + ']');
+    }, '套用守點模式 [' + mode + (rad > 0 ? ('/' + rad + '格') : '') + (mode === 'anchor' ? ' · 內建AUTO範圍=0' : '') + (mode === 'guard-free' ? ('/' + fields.freeHuntReturnMin + '分回點') : '') + ' → ' + tgt.label + ']');
   };
   if ($('btn-spot-tac-assign')) $('btn-spot-tac-assign').onclick = () => runSpotTacAssign(false);
   if ($('btn-spot-tac-go')) $('btn-spot-tac-go').onclick = () => runSpotTacAssign(true);

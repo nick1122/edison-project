@@ -7285,7 +7285,7 @@ public partial class MainWindow : Window
         var modeLbl = mode switch
         {
             "free-map" => "🗺 同圖自由打（走遠不拉回）",
-            "anchor" => $"📌 嚴格原地（限 {rad} 格）",
+            "anchor" => $"📌 嚴格原地（限 {rad} 格 · 內建AUTO範圍自動調為 0）",
             "guard-free" => $"🎯 守點+自由打（AUTO自控範圍 · 被打飛自由打 {fhMin} 分後回點）",
             "once" => "🚀 送到放手（不拉回）",
             _ => rad == 0 ? "🗺 不限距自由打" : $"📏 限距拉回（上限 {rad} 格）"
@@ -7439,9 +7439,12 @@ public partial class MainWindow : Window
     private async Task ExecuteSpotTacAssignAsync(CharSpotDest dest, string slot, int spread, bool dispatchAfter)
     {
         if (!ResolveBulkTargets(out var targets, out _, out _, out var scopeLbl)) return;
-        var applyAdv = string.Equals(slot, "primary", StringComparison.OrdinalIgnoreCase)
+        var isPrimary = string.Equals(slot, "primary", StringComparison.OrdinalIgnoreCase);
+        var applyAdv = isPrimary
             && SpotTacIncludeAdvChk?.IsChecked == true
             && SpotTacAdvDrawer?.Visibility == Visibility.Visible;
+        var (driftMode, driftRad) = ReadSpotTacDriftPolicy();
+        if (isPrimary && driftMode == "anchor") dest.PatrolRadius = 0;
         var body = new Dictionary<string, object?>
         {
             ["op"] = "assign-spot",
@@ -7450,14 +7453,15 @@ public partial class MainWindow : Window
             ["autoSpreadRadius"] = spread,
             ["dispatchAfter"] = dispatchAfter
         };
-        if (applyAdv)
+        if (isPrimary)
         {
-            var (driftMode, driftRad) = ReadSpotTacDriftPolicy();
-            if (driftMode == "anchor") dest.PatrolRadius = 0;
             body["driftMode"] = driftMode;
             body["driftRadius"] = driftRad;
             body["freeHuntReturnMin"] = int.TryParse(SpotTacFreeHuntMinBox?.Text?.Trim(), out var fhAss) ? Math.Clamp(fhAss, 1, 720) : 10;
-            body["countLeashAsDrift"] = SpotTacCountLeashChk?.IsChecked == true;
+            body["countLeashAsDrift"] = applyAdv && SpotTacCountLeashChk?.IsChecked == true;
+        }
+        if (applyAdv)
+        {
             foreach (var kv in ReadSpotTacAdvFields())
             {
                 if (kv.Key is "patrolRadius" or "arriveRadius" or "tightPack") continue;
@@ -7466,9 +7470,10 @@ public partial class MainWindow : Window
         }
         if (targets is not string) body["targets"] = targets;
         var slotLbl = slot == "backup" ? "備用點" : "專屬練功點";
+        var anchorNote = isPrimary && driftMode == "anchor" ? " · 內建AUTO範圍=0" : "";
         await PostCharSpotsApiAsync("/batch", body, dispatchAfter
-            ? $"🚀 [{scopeLbl}] 已一鍵設為{slotLbl}「{dest.SpotName}」並擬人錯峰出發！"
-            : $"🎯 [{scopeLbl}] 已一鍵設為{slotLbl}「{dest.SpotName}」" + (spread > 0 ? $"（防疊點散開 {spread} 格）" : ""));
+            ? $"🚀 [{scopeLbl}] 已一鍵設為{slotLbl}「{dest.SpotName}」並擬人錯峰出發{anchorNote}！"
+            : $"🎯 [{scopeLbl}] 已一鍵設為{slotLbl}「{dest.SpotName}」" + (spread > 0 ? $"（防疊點散開 {spread} 格）" : "") + anchorNote);
     }
 
     internal static bool TryParseSpotCoordInputs(

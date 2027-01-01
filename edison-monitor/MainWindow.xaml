@@ -1153,7 +1153,7 @@
                                             <TextBlock Text="守點" FontSize="10.5" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center" Margin="0,0,4,0"/>
                                             <ComboBox x:Name="SpotTacDriftModeCombo" Style="{StaticResource DarkCombo}" Width="140" SelectedIndex="0" Margin="0,0,3,0"
                                                       SelectionChanged="SpotTacDriftModeCombo_SelectionChanged"
-                                                      ToolTip="決定開啟 AUTO 走遠時的守點行為：&#x0a;• 同圖自由打：到點開 AUTO 後走遠不拉回，只在離開地圖／回村／死亡時返場&#x0a;• 限距拉回：超過右側格數才拉回原點（預設不扣停掛上限）&#x0a;• 嚴格原地：鎖定原地打 0 格，不追怪跑遠&#x0a;• 守點+自由打：平常按偏離格數守點，被打飛後先自由打 10 分鐘再自動回到守點&#x0a;• 送到放手：送到點開 AUTO 後即完全放手">
+                                                      ToolTip="決定開啟 AUTO 走遠時的守點行為：&#x0a;• 同圖自由打：到點開 AUTO 後走遠不拉回，只在離開地圖／回村／死亡時返場&#x0a;• 限距拉回：超過右側格數才拉回原點（預設不扣停掛上限）&#x0a;• 嚴格原地：自動將遊戲內建 AUTO 範圍調為 0 格不追怪，超過右側格數自動拉回原點&#x0a;• 守點+自由打：平常按內建 AUTO 控距，被打飛後先自由打 10 分鐘再自動回到守點&#x0a;• 送到放手：送到點開 AUTO 後即完全放手">
                                                 <ComboBoxItem Content="🗺 同圖自由打" Tag="free-map"/>
                                                 <ComboBoxItem Content="📏 限距拉回" Tag="leash"/>
                                                 <ComboBoxItem Content="📌 嚴格原地" Tag="anchor"/>

@@ -2017,5 +2017,112 @@ test('assign-spot and char-spots/set validate coordinates cleanly, parse x,y pai
   assert.match(badSet.data.msg, /主練功點無效.*同時填寫/);
 });
 
+test('anchor guard mode (嚴格原地) forces game native AUTO range to 0 on dispatch, live update-fields/set, and continuous guard tick', async (t) => {
+  const dir = scratch(t);
+  process.env.EDISON_SYNC_DATA_DIR = dir;
+  const { startServer } = require('../server');
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const instance = startServer({ dataDir: dir, port: 0, quiet: true, disableExternalIpProbe: true });
+  t.after(async () => { if (instance.server.listening) await new Promise(resolve => instance.shutdown(resolve)); });
+  await once(instance.server, 'listening');
+  const base = 'http://127.0.0.1:' + instance.server.address().port;
+  const api = async (route, body) => {
+    const r = await fetch(base + '/api/monitor/' + route, {
+      method: body ? 'POST' : 'GET',
+      body: body && JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-Edison-Token': instance.keys.token }
+    });
+    const data = await r.json();
+    assert.equal(data.ok, true, route + ' ' + data.error);
+    return data;
+  };
+  const tickLoop = async (ms) => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  await api('char-spots/config', { guardEnabled: true, autoStartOnBoot: true, respectHumanStagger: false });
+
+  // 1) Assign spot with driftMode:'anchor' + dispatchAfter:true, even with a custom nativeAutoConfig that had roamRange:20 & noMobTpOn:true
+  const charA = {
+    tabId: 'tab-anc-1', server: 's3', charId: 8801, charName: '原地甲',
+    inWorld: true, controlCapable: true, mapId: 28, x: 32720, y: 32720, hp: 1000, maxHp: 1000, hpPct: 100,
+    gameAutoOn: false, nativeAuto: { roamOn: true, roamRange: 20, chase: 0, noMobTpOn: true, follow: true }
+  };
+  await api('report', charA);
+  await api('char-spots/batch', {
+    op: 'assign-spot',
+    targets: ['s3:8801'],
+    slot: 'primary',
+    driftMode: 'anchor',
+    driftRadius: 10,
+    dispatchAfter: true,
+    spot: {
+      spotName: '四通路定點', mapId: 28, x: 32751, y: 32786, autoMode: 'game', patrolRadius: 16,
+      nativeAutoConfig: { sections: ['hunt', 'escape', 'supply'], roamOn: false, roamRange: 20, noMobTpOn: true, hpPct: 80 }
+    }
+  });
+  const rep1 = await api('report', charA);
+  const ghCmd = rep1.commands.find(c => c.action === 'group-hunt');
+  assert.ok(ghCmd, 'dispatchAfter must send group-hunt');
+  assert.equal(ghCmd.payload.patrolRadius, 0);
+  assert.equal(ghCmd.payload.inPlaceAuto, true);
+  assert.equal(ghCmd.payload.nativeAutoPatch.roamOn, true);
+  assert.equal(ghCmd.payload.nativeAutoPatch.roamRange, 0);
+  assert.equal(ghCmd.payload.nativeAutoPatch.chase, 1);
+  assert.equal(ghCmd.payload.nativeAutoPatch.noMobTpOn, false);
+  assert.equal(ghCmd.payload.nativeAutoPatch.follow, false);
+  assert.equal(ghCmd.payload.nativeAutoPatch.hpPct, 80, 'other native AUTO settings must be preserved');
+
+  // 2) Live character already hunting at spot in free-map -> user clicks "僅套用守點" (update-fields driftMode:'anchor')
+  const charB = {
+    tabId: 'tab-anc-2', server: 's3', charId: 8802, charName: '原地乙',
+    inWorld: true, controlCapable: true, mapId: 28, x: 32751, y: 32786, hp: 1000, maxHp: 1000, hpPct: 100,
+    gameAutoOn: true, nativeAuto: { roamOn: true, roamRange: 14, chase: 0, noMobTpOn: false, follow: false }
+  };
+  await api('report', charB);
+  await api('char-spots/batch', {
+    op: 'assign-spot', targets: ['s3:8802'], slot: 'primary', driftMode: 'free-map', dispatchAfter: false,
+    spot: { spotName: '四通路自由', mapId: 28, x: 32751, y: 32786, autoMode: 'game', patrolRadius: 16 }
+  });
+  await api('report', charB); // drain any unrelated commands
+  const updRes = await api('char-spots/batch', {
+    op: 'update-fields', targets: ['s3:8802'], slot: 'both',
+    fields: { driftMode: 'anchor', driftRadius: 10 }
+  });
+  assert.equal(updRes.anchorAutoSynced, 1, 'update-fields to anchor must immediately sync native AUTO range=0');
+  assert.equal(updRes.charSpots.spots['s3:8802'].primary.patrolRadius, 0, 'server must clamp patrolRadius to 0 for anchor');
+  const rep2 = await api('report', charB);
+  const naCmd = rep2.commands.find(c => c.action === 'native-auto-settings');
+  assert.ok(naCmd, 'online character must receive native-auto-settings immediately');
+  assert.equal(naCmd.payload.roamOn, true);
+  assert.equal(naCmd.payload.roamRange, 0);
+  assert.equal(naCmd.payload.chase, 1);
+  assert.equal(naCmd.payload.noMobTpOn, false);
+  assert.equal(naCmd.payload.follow, false);
+
+  // 3) Already anchor-ready character does NOT receive redundant commands on update-fields
+  const charBReady = { ...charB, nativeAuto: { roamOn: true, roamRange: 0, chase: 1, noMobTpOn: false, follow: false } };
+  await api('report', charBReady);
+  const updReady = await api('char-spots/batch', {
+    op: 'update-fields', targets: ['s3:8802'], slot: 'both',
+    fields: { driftMode: 'anchor', driftRadius: 8 }
+  });
+  assert.equal(updReady.anchorAutoSynced || 0, 0, 'already range-0 character must not get redundant native-auto-settings');
+
+  // 4) Continuous guard tick enforces range=0 if nativeAuto drifts back to non-zero while hunting in anchor mode
+  await tickLoop(16000);
+  await api('report', { ...charB, nativeAuto: { roamOn: true, roamRange: 18, chase: 0, noMobTpOn: false, follow: false } });
+  await tickLoop(3000);
+  const rep3 = await api('report', { ...charB, nativeAuto: { roamOn: true, roamRange: 18, chase: 0, noMobTpOn: false, follow: false } });
+  const guardNa = rep3.commands.find(c => c.action === 'native-auto-settings');
+  assert.ok(guardNa, 'guard tick must auto-correct drifted roamRange back to 0 in anchor mode');
+  assert.equal(guardNa.payload.roamOn, true);
+  assert.equal(guardNa.payload.roamRange, 0);
+  assert.equal(guardNa.payload.chase, 1);
+});
+
+
 
 

@@ -694,6 +694,12 @@ public partial class CharSpotEditorWindow : Window
             MessageBox.Show($"備用練功點無效：{bErr}", "提示");
             return;
         }
+        var driftModeVal = GetComboTag(DriftModeCombo, "");
+        if (driftModeVal == "anchor")
+        {
+            p.PatrolRadius = 0;
+            if (bk != null) bk.PatrolRadius = 0;
+        }
         SaveOnlyBtn.IsEnabled = false;
         SaveGoBtn.IsEnabled = false;
         if (SaveApplyCheckedBtn != null) SaveApplyCheckedBtn.IsEnabled = false;
@@ -712,7 +718,7 @@ public partial class CharSpotEditorWindow : Window
                 ["primary"] = p,
                 ["backup"] = bk,
                 ["favorites"] = _favs,
-                ["driftMode"] = GetComboTag(DriftModeCombo, ""),
+                ["driftMode"] = driftModeVal,
                 ["driftRadius"] = int.TryParse(DriftBox.Text.Trim(), out var dr) ? (object)(dr <= 0 ? 0 : Math.Clamp(dr, 6, 300)) : null,
                 ["freeHuntReturnMin"] = int.TryParse(FreeHuntMinBox.Text.Trim(), out var fhm) ? Math.Clamp(fhm, 1, 720) : 10,
                 ["countLeashAsDrift"] = ChkCountLeashAsDrift.IsChecked == true,
