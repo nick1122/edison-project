@@ -5,67 +5,21 @@
         Width="900" Height="710"
         MinWidth="760" MinHeight="560"
         WindowStartupLocation="CenterOwner"
-        Background="#07090F"
+        Background="{StaticResource WindowCanvasBrush}"
         Foreground="#F3F6FC"
         FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
         PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
-        <Style x:Key="CsBtn" TargetType="Button">
-            <Setter Property="Background" Value="#151B27"/>
-            <Setter Property="Foreground" Value="#D8E1EE"/>
-            <Setter Property="BorderBrush" Value="#252E42"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="9,4.5"/>
-            <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Background" Value="#1F3457"/>
-                                <Setter TargetName="bd" Property="BorderBrush" Value="#3EE0CF"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.45"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="CsPriBtn" TargetType="Button" BasedOn="{StaticResource CsBtn}">
-            <Setter Property="Background" Value="#13424E"/>
-            <Setter Property="BorderBrush" Value="#3EE0CF"/>
-            <Setter Property="Foreground" Value="#9EFBF0"/>
-        </Style>
-        <Style x:Key="CsGoldBtn" TargetType="Button" BasedOn="{StaticResource CsBtn}">
-            <Setter Property="Background" Value="#3A2C0E"/>
-            <Setter Property="BorderBrush" Value="#D6A432"/>
-            <Setter Property="Foreground" Value="#FFE694"/>
-        </Style>
-        <Style x:Key="CsDangerBtn" TargetType="Button" BasedOn="{StaticResource CsBtn}">
-            <Setter Property="Background" Value="#3D1622"/>
-            <Setter Property="BorderBrush" Value="#B03A52"/>
-            <Setter Property="Foreground" Value="#FFA3B2"/>
-        </Style>
-        <Style x:Key="CsInp" TargetType="TextBox">
-            <Setter Property="Background" Value="#090C14"/>
-            <Setter Property="Foreground" Value="#F3F6FC"/>
-            <Setter Property="CaretBrush" Value="#2DD4BF"/>
-            <Setter Property="BorderBrush" Value="#252E42"/>
-            <Setter Property="BorderThickness" Value="1"/>
+        <Style x:Key="CsBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}"/>
+        <Style x:Key="CsPriBtn" TargetType="Button" BasedOn="{StaticResource PrimaryBtn}"/>
+        <Style x:Key="CsGoldBtn" TargetType="Button" BasedOn="{StaticResource GoldBtn}"/>
+        <Style x:Key="CsDangerBtn" TargetType="Button" BasedOn="{StaticResource DangerBtn}"/>
+        <Style x:Key="CsInp" TargetType="TextBox" BasedOn="{StaticResource DarkInput}">
             <Setter Property="Padding" Value="6,4"/>
             <Setter Property="FontSize" Value="12"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
         <Style x:Key="CsLbl" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#94A3B8"/>
+            <Setter Property="Foreground" Value="#94A7C2"/>
             <Setter Property="FontSize" Value="11.5"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,0,4,0"/>
@@ -80,7 +34,7 @@
         </Grid.RowDefinitions>
 
         <!-- Header -->
-        <Border Grid.Row="0" Background="#0F2622" BorderBrush="#266B5B" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,10">
+        <Border Grid.Row="0" Background="{StaticResource DialogHeaderBrush}" BorderBrush="#225B59" BorderThickness="1" CornerRadius="11" Padding="14,10" Margin="0,0,0,10">
             <DockPanel LastChildFill="False">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock x:Name="TitleText" Text="🎯 設定角色專屬練功點" FontSize="14.5" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center"/>

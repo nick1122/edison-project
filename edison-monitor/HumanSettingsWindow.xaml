@@ -5,58 +5,26 @@
         Width="920" Height="700"
         MinWidth="760" MinHeight="540"
         WindowStartupLocation="CenterOwner"
-        Background="#07090F"
+        Background="{StaticResource WindowCanvasBrush}"
         Foreground="#F3F6FC"
         FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
         PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
-        <Style x:Key="HmBtn" TargetType="Button">
-            <Setter Property="Background" Value="#151B27"/>
-            <Setter Property="Foreground" Value="#D8E1EE"/>
-            <Setter Property="BorderBrush" Value="#252E42"/>
-            <Setter Property="BorderThickness" Value="1"/>
+        <Style x:Key="HmBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
             <Setter Property="Padding" Value="10,5"/>
             <Setter Property="FontSize" Value="12"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Background" Value="#1F3457"/>
-                                <Setter TargetName="bd" Property="BorderBrush" Value="#3EE0CF"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.45"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
         </Style>
-        <Style x:Key="HmPriBtn" TargetType="Button" BasedOn="{StaticResource HmBtn}">
-            <Setter Property="Background" Value="#13424E"/>
-            <Setter Property="BorderBrush" Value="#3EE0CF"/>
-            <Setter Property="Foreground" Value="#9EFBF0"/>
+        <Style x:Key="HmPriBtn" TargetType="Button" BasedOn="{StaticResource PrimaryBtn}">
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="FontSize" Value="12"/>
         </Style>
-        <Style x:Key="HmChk" TargetType="CheckBox">
+        <Style x:Key="HmChk" TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
             <Setter Property="Foreground" Value="#E2E8F0"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="Margin" Value="0,0,0,6"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
-        <Style x:Key="HmKpiCard" TargetType="Border">
-            <Setter Property="Background" Value="#0C1322"/>
-            <Setter Property="BorderBrush" Value="#1F2A40"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="8"/>
-            <Setter Property="Padding" Value="10,7"/>
+        <Style x:Key="HmKpiCard" TargetType="Border" BasedOn="{StaticResource DialogCard}">
+            <Setter Property="Padding" Value="10,8"/>
             <Setter Property="Margin" Value="0,0,6,0"/>
         </Style>
     </Window.Resources>
@@ -69,7 +37,7 @@
         </Grid.RowDefinitions>
 
         <!-- Header -->
-        <Border Grid.Row="0" Background="#0F2622" BorderBrush="#266B5B" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,10">
+        <Border Grid.Row="0" Background="{StaticResource DialogHeaderBrush}" BorderBrush="#225B59" BorderThickness="1" CornerRadius="11" Padding="14,10" Margin="0,0,0,10">
             <DockPanel LastChildFill="False">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="擬人操作與動作協調" FontSize="15" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center"/>

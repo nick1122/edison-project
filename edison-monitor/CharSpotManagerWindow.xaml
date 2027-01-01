@@ -5,73 +5,18 @@
         Width="1120" Height="740"
         MinWidth="900" MinHeight="560"
         WindowStartupLocation="CenterOwner"
-        Background="#07090F"
+        Background="{StaticResource WindowCanvasBrush}"
         Foreground="#F3F6FC"
         FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
         PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
-        <Style x:Key="CmBtn" TargetType="Button">
-            <Setter Property="Background" Value="#151B27"/>
-            <Setter Property="Foreground" Value="#D8E1EE"/>
-            <Setter Property="BorderBrush" Value="#252E42"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="9,4.5"/>
-            <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Background" Value="#1F3457"/>
-                                <Setter TargetName="bd" Property="BorderBrush" Value="#3EE0CF"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.45"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="CmPriBtn" TargetType="Button" BasedOn="{StaticResource CmBtn}">
-            <Setter Property="Background" Value="#13424E"/>
-            <Setter Property="BorderBrush" Value="#3EE0CF"/>
-            <Setter Property="Foreground" Value="#9EFBF0"/>
-        </Style>
-        <Style x:Key="CmGoldBtn" TargetType="Button" BasedOn="{StaticResource CmBtn}">
-            <Setter Property="Background" Value="#3A2C0E"/>
-            <Setter Property="BorderBrush" Value="#D6A432"/>
-            <Setter Property="Foreground" Value="#FFE694"/>
-        </Style>
-        <Style x:Key="CmPurBtn" TargetType="Button" BasedOn="{StaticResource CmBtn}">
-            <Setter Property="Background" Value="#2B1B4D"/>
-            <Setter Property="BorderBrush" Value="#8B5CF6"/>
-            <Setter Property="Foreground" Value="#DDD6FE"/>
-        </Style>
-        <Style x:Key="CmInp" TargetType="TextBox">
-            <Setter Property="Background" Value="#090C14"/>
-            <Setter Property="Foreground" Value="#F3F6FC"/>
-            <Setter Property="CaretBrush" Value="#2DD4BF"/>
-            <Setter Property="BorderBrush" Value="#252E42"/>
-            <Setter Property="BorderThickness" Value="1"/>
+        <Style x:Key="CmBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}"/>
+        <Style x:Key="CmPriBtn" TargetType="Button" BasedOn="{StaticResource PrimaryBtn}"/>
+        <Style x:Key="CmGoldBtn" TargetType="Button" BasedOn="{StaticResource GoldBtn}"/>
+        <Style x:Key="CmPurBtn" TargetType="Button" BasedOn="{StaticResource PurpleBtn}"/>
+        <Style x:Key="CmInp" TargetType="TextBox" BasedOn="{StaticResource DarkInput}">
             <Setter Property="Padding" Value="6,3.5"/>
             <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-        </Style>
-        <Style TargetType="DataGridColumnHeader">
-            <Setter Property="Background" Value="#121E34"/>
-            <Setter Property="Foreground" Value="#8DA2C0"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="Padding" Value="8,6"/>
-            <Setter Property="BorderBrush" Value="#1E304E"/>
-            <Setter Property="BorderThickness" Value="0,0,0,1"/>
         </Style>
     </Window.Resources>
 
@@ -87,7 +32,7 @@
         </Grid.RowDefinitions>
 
         <!-- Header -->
-        <Border Grid.Row="0" Background="#0F2622" BorderBrush="#266B5B" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,8">
+        <Border Grid.Row="0" Background="{StaticResource DialogHeaderBrush}" BorderBrush="#225B59" BorderThickness="1" CornerRadius="11" Padding="14,10" Margin="0,0,0,8">
             <DockPanel LastChildFill="False">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="🗺 全艦隊各角色練功點總控中心" FontSize="15" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center"/>

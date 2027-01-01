@@ -6,7 +6,7 @@
         Width="1160" Height="820"
         MinWidth="940" MinHeight="640"
         WindowStartupLocation="CenterOwner"
-        Background="#07090F"
+        Background="{StaticResource WindowCanvasBrush}"
         Foreground="#F3F6FC"
         FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
         PreviewKeyDown="Window_PreviewKeyDown">
@@ -17,7 +17,7 @@
         </Grid.RowDefinitions>
 
         <!-- Header -->
-        <Border x:Name="HeaderBanner" Grid.Row="0" Background="#12213B" BorderBrush="#2E4B78" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,8">
+        <Border x:Name="HeaderBanner" Grid.Row="0" Background="{StaticResource DialogHeaderBrush}" BorderBrush="#23546A" BorderThickness="1" CornerRadius="11" Padding="14,10" Margin="0,0,0,8">
             <DockPanel LastChildFill="False">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock x:Name="HeaderTitleText" Text="⚙ 群體內建 AUTO 完整設置" FontSize="15" FontWeight="Bold" Foreground="#7FF7EA" VerticalAlignment="Center"/>

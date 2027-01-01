@@ -4,53 +4,17 @@
         Title="📊 練功點效率排行榜・健康體檢・聯防避險與排程中心"
         Width="1120" Height="730" MinWidth="920" MinHeight="580"
         WindowStartupLocation="CenterOwner"
-        Background="#080D17" Foreground="#F3F6FC"
-        FontFamily="Segoe UI, Microsoft JhengHei UI"
+        Background="{StaticResource WindowCanvasBrush}" Foreground="#F3F6FC"
+        FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
         PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
-        <Style x:Key="SaBtn" TargetType="Button">
-            <Setter Property="Background" Value="#142034"/>
-            <Setter Property="Foreground" Value="#E2EBF8"/>
-            <Setter Property="BorderBrush" Value="#273B5E"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="9,4"/>
+        <Style x:Key="SaBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}"/>
+        <Style x:Key="SaPriBtn" TargetType="Button" BasedOn="{StaticResource PrimaryBtn}"/>
+        <Style x:Key="SaGoldBtn" TargetType="Button" BasedOn="{StaticResource GoldBtn}"/>
+        <Style x:Key="SaDangerBtn" TargetType="Button" BasedOn="{StaticResource DangerBtn}"/>
+        <Style x:Key="SaInp" TargetType="TextBox" BasedOn="{StaticResource DarkInput}">
+            <Setter Property="Padding" Value="6,3.5"/>
             <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="SaPriBtn" BasedOn="{StaticResource SaBtn}" TargetType="Button">
-            <Setter Property="Background" Value="#0F3C3D"/>
-            <Setter Property="Foreground" Value="#7EF7D4"/>
-            <Setter Property="BorderBrush" Value="#288B83"/>
-            <Setter Property="FontWeight" Value="Bold"/>
-        </Style>
-        <Style x:Key="SaGoldBtn" BasedOn="{StaticResource SaBtn}" TargetType="Button">
-            <Setter Property="Background" Value="#36280E"/>
-            <Setter Property="Foreground" Value="#FDE68A"/>
-            <Setter Property="BorderBrush" Value="#B48324"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-        </Style>
-        <Style x:Key="SaDangerBtn" BasedOn="{StaticResource SaBtn}" TargetType="Button">
-            <Setter Property="Background" Value="#3E1421"/>
-            <Setter Property="Foreground" Value="#FDA4AF"/>
-            <Setter Property="BorderBrush" Value="#9F2C45"/>
-        </Style>
-        <Style x:Key="SaInp" TargetType="TextBox">
-            <Setter Property="Background" Value="#0C1424"/>
-            <Setter Property="Foreground" Value="#F3F6FC"/>
-            <Setter Property="BorderBrush" Value="#263959"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="6,3"/>
-            <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
     </Window.Resources>
 
@@ -63,7 +27,7 @@
         </Grid.RowDefinitions>
 
         <!-- Header -->
-        <Border Grid.Row="0" Background="#0E2230" BorderBrush="#236578" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,8">
+        <Border Grid.Row="0" Background="{StaticResource DialogHeaderBrush}" BorderBrush="#23546A" BorderThickness="1" CornerRadius="11" Padding="14,10" Margin="0,0,0,8">
             <DockPanel LastChildFill="False">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="📊 練功點效率分析・體檢・避險與排程中心" FontSize="15" FontWeight="Bold" Foreground="#7EF7D4" VerticalAlignment="Center"/>

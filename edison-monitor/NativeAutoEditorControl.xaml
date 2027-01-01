@@ -5,161 +5,50 @@
              FontFamily="Microsoft JhengHei UI, Segoe UI, sans-serif"
              Loaded="Control_Loaded">
     <UserControl.Resources>
-        <Style x:Key="NaCard" TargetType="Border">
-            <Setter Property="Background" Value="#0E121C"/>
-            <Setter Property="BorderBrush" Value="#1D2434"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="10"/>
-            <Setter Property="Padding" Value="12,10"/>
+        <Style x:Key="NaCard" TargetType="Border" BasedOn="{StaticResource DialogCard}">
             <Setter Property="Margin" Value="4"/>
         </Style>
-        <Style x:Key="NaInp" TargetType="TextBox">
-            <Setter Property="Background" Value="#090C14"/>
-            <Setter Property="Foreground" Value="#F3F6FC"/>
-            <Setter Property="CaretBrush" Value="#2DD4BF"/>
-            <Setter Property="BorderBrush" Value="#252E42"/>
-            <Setter Property="BorderThickness" Value="1"/>
+        <Style x:Key="NaInp" TargetType="TextBox" BasedOn="{StaticResource DarkInput}">
             <Setter Property="Padding" Value="5,3"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="Width" Value="54"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="Margin" Value="4,0,6,0"/>
         </Style>
-        <Style x:Key="NaChk" TargetType="CheckBox">
+        <Style x:Key="NaChk" TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
             <Setter Property="Foreground" Value="#E4EFFD"/>
             <Setter Property="FontSize" Value="12"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,0,10,0"/>
-            <Setter Property="Cursor" Value="Hand"/>
         </Style>
-        <Style x:Key="NaSecChk" TargetType="CheckBox">
+        <Style x:Key="NaSecChk" TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
             <Setter Property="Foreground" Value="#FDE68A"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="FontWeight" Value="Bold"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="Cursor" Value="Hand"/>
         </Style>
-        <Style x:Key="NaCmb" TargetType="ComboBox">
-            <Setter Property="Background" Value="#0A1324"/>
-            <Setter Property="Foreground" Value="#EEF5FF"/>
-            <Setter Property="BorderBrush" Value="#2B446C"/>
-            <Setter Property="BorderThickness" Value="1"/>
+        <Style x:Key="NaCmb" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
             <Setter Property="Padding" Value="7,3"/>
             <Setter Property="FontSize" Value="12"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Margin" Value="4,0,6,0"/>
-            <Setter Property="ItemsPanel">
-                <Setter.Value>
-                    <ItemsPanelTemplate>
-                        <VirtualizingStackPanel VirtualizationMode="Recycling"/>
-                    </ItemsPanelTemplate>
-                </Setter.Value>
-            </Setter>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ComboBox">
-                        <Grid>
-                            <ToggleButton x:Name="ToggleButton" Focusable="False"
-                                          IsChecked="{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
-                                          ClickMode="Press">
-                                <ToggleButton.Template>
-                                    <ControlTemplate TargetType="ToggleButton">
-                                        <Border x:Name="bd" Background="#0A1324" BorderBrush="#2B446C" BorderThickness="1" CornerRadius="5">
-                                            <Grid>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*"/>
-                                                    <ColumnDefinition Width="22"/>
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Grid.Column="1" Text="▾" Foreground="#8DA2C0" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="11"/>
-                                            </Grid>
-                                        </Border>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="bd" Property="BorderBrush" Value="#3EE0CF"/>
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </ToggleButton.Template>
-                            </ToggleButton>
-                            <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False"
-                                              Content="{TemplateBinding SelectionBoxItem}"
-                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                                              Margin="7,3,24,3" VerticalAlignment="Center" HorizontalAlignment="Left"/>
-                            <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
-                                   AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
-                                <Border Background="#111C30" BorderBrush="#32507D" BorderThickness="1" CornerRadius="6"
-                                        MinWidth="{TemplateBinding ActualWidth}" Margin="0,2,0,0" Padding="2">
-                                    <ScrollViewer MaxHeight="260" CanContentScroll="True" VerticalScrollBarVisibility="Auto">
-                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
-                                    </ScrollViewer>
-                                </Border>
-                            </Popup>
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-            <Setter Property="ItemContainerStyle">
-                <Setter.Value>
-                    <Style TargetType="ComboBoxItem">
-                        <Setter Property="Foreground" Value="#DCE9FC"/>
-                        <Setter Property="Background" Value="Transparent"/>
-                        <Setter Property="Padding" Value="8,5"/>
-                        <Setter Property="FontSize" Value="12"/>
-                        <Setter Property="Cursor" Value="Hand"/>
-                        <Setter Property="Template">
-                            <Setter.Value>
-                                <ControlTemplate TargetType="ComboBoxItem">
-                                    <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
-                                        <ContentPresenter/>
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsHighlighted" Value="True">
-                                            <Setter TargetName="bd" Property="Background" Value="#1E365B"/>
-                                            <Setter Property="Foreground" Value="#3EE0CF"/>
-                                        </Trigger>
-                                        <Trigger Property="IsSelected" Value="True">
-                                            <Setter TargetName="bd" Property="Background" Value="#163D49"/>
-                                            <Setter Property="Foreground" Value="#3EE0CF"/>
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Setter.Value>
-                        </Setter>
-                    </Style>
-                </Setter.Value>
-            </Setter>
         </Style>
         <Style x:Key="NaBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
             <Setter Property="Padding" Value="10,4.5"/>
             <Setter Property="FontSize" Value="12"/>
         </Style>
-        <Style x:Key="NaPriBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
-            <Setter Property="Background" Value="#14454D"/>
-            <Setter Property="BorderBrush" Value="#3EE0CF"/>
-            <Setter Property="Foreground" Value="#BFFCF5"/>
-            <Setter Property="FontWeight" Value="Bold"/>
+        <Style x:Key="NaPriBtn" TargetType="Button" BasedOn="{StaticResource PrimaryBtn}">
             <Setter Property="Padding" Value="11,4.5"/>
+            <Setter Property="FontSize" Value="12"/>
         </Style>
-        <Style x:Key="NaGoldBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
-            <Setter Property="Background" Value="#3B2E12"/>
-            <Setter Property="BorderBrush" Value="#F7C948"/>
-            <Setter Property="Foreground" Value="#FDE68A"/>
-            <Setter Property="FontWeight" Value="Bold"/>
+        <Style x:Key="NaGoldBtn" TargetType="Button" BasedOn="{StaticResource GoldBtn}">
             <Setter Property="Padding" Value="11,4.5"/>
+            <Setter Property="FontSize" Value="12"/>
         </Style>
-        <Style x:Key="NaSkyBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
-            <Setter Property="Background" Value="#102C44"/>
-            <Setter Property="BorderBrush" Value="#38BDF8"/>
-            <Setter Property="Foreground" Value="#BAE6FD"/>
-            <Setter Property="FontWeight" Value="Bold"/>
+        <Style x:Key="NaSkyBtn" TargetType="Button" BasedOn="{StaticResource SkyBtn}">
             <Setter Property="Padding" Value="10,4.5"/>
+            <Setter Property="FontSize" Value="12"/>
         </Style>
-        <Style x:Key="NaDangerBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
-            <Setter Property="Background" Value="#3D1924"/>
-            <Setter Property="BorderBrush" Value="#FF5D6C"/>
-            <Setter Property="Foreground" Value="#FFD2D7"/>
+        <Style x:Key="NaDangerBtn" TargetType="Button" BasedOn="{StaticResource DangerBtn}">
             <Setter Property="Padding" Value="10,4.5"/>
+            <Setter Property="FontSize" Value="12"/>
         </Style>
     </UserControl.Resources>
 
