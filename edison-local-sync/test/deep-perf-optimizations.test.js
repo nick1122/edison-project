@@ -228,6 +228,8 @@ test('userscript and local loader performance hardening invariants hold', () => 
   assert.ok(userSrc.includes("(!o.isPc&&o.type!=='pc')"), 'spotTelemetry must check o.isPc');
   assert.ok(userSrc.includes('webglcontextlost'), 'WebGL context loss monitoring must be installed');
   assert.ok(userSrc.includes('const stepBytes=stride*4') && userSrc.includes('idx+=stepBytes'), 'perturbPixels must step directly by stride*4');
+  assert.ok(userSrc.includes("loader!=='local'") && userSrc.includes('if(!txt&&hasFetch){txt=await fetchGet(u);}'),
+    'monitorProbeOutboundIp must fall back to native fetch under local loader where scopedXhr blocks non-local URLs');
 });
 
 test('Zero-handshake bridge WS control fast-path skips HTTP POST and fails closed on mid-RPC socket drop', async t => {
